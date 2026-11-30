@@ -238,6 +238,19 @@ async fn a_device_copies_a_file_it_plays_as_it_is_with_its_subtitles() {
         text.starts_with("WEBVTT") && text.contains("Hello"),
         "{text}"
     );
+
+    // So does one whose file was replaced before the library noticed.
+    use std::io::Write;
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(server._temp.path().join("media").join("Copy (2020).mp4"))
+        .unwrap()
+        .write_all(b"replaced")
+        .unwrap();
+    let (status, _, bytes) = server.call("GET", &file, None, Some("bytes=0-999")).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let error: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(error["error"]["code"], "media_replaced");
 }
 
 #[tokio::test]
@@ -376,6 +389,13 @@ async fn playback_away_from_the_server_is_recorded_once_and_never_over_newer_pro
             .read::<i64>("SELECT COUNT(*) FROM playback_history")
             .await,
         2
+    );
+    // So do when it was first and last played.
+    assert_eq!(
+        server
+            .read::<String>("SELECT first_played_at||':'||last_played_at FROM playback_statistics")
+            .await,
+        format!("{}:{}", (ended - 590_000) / 1000, ended / 1000)
     );
 
     // Playback of media the server no longer has is dropped.

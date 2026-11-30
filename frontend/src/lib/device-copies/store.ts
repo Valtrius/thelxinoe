@@ -80,7 +80,8 @@ async function writeFile(
   await writable.close();
 }
 
-export async function listCopies(): Promise<DeviceCopy[]> {
+/** The copies stored here; `clean` also deletes what a transfer wrote after its copy was deleted. */
+export async function listCopies(clean = true): Promise<DeviceCopy[]> {
   const copies: DeviceCopy[] = [];
   for await (const handle of (await root()).values()) {
     if (handle.kind !== 'directory') continue;
@@ -89,10 +90,16 @@ export async function listCopies(): Promise<DeviceCopy[]> {
       'copy.json',
     );
     if (copy) copies.push(copy);
-    // What a transfer wrote after its copy was deleted.
-    else await removeCopy(decodeURIComponent(handle.name));
+    else if (clean) await removeCopy(decodeURIComponent(handle.name));
   }
   return copies.sort((a, b) => b.saved_at - a.saved_at);
+}
+export async function readCopy(id: string) {
+  try {
+    return await readJson<DeviceCopy>(await folder(id), 'copy.json');
+  } catch {
+    return undefined;
+  }
 }
 export async function saveCopy(copy: DeviceCopy) {
   await writeFile(
@@ -108,11 +115,28 @@ export async function removeCopy(id: string) {
     .removeEntry(folderName(id), { recursive: true })
     .catch(() => {});
 }
+/**
+ * Deletes every copy, then whom they belonged to: copies that can't be deleted keep
+ * their owner, so the next account to sign in deletes them before it sees any.
+ */
 export async function clearCopies() {
+  const copies = await root();
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const names: string[] = [];
+      for await (const handle of copies.values())
+        if (handle.kind === 'directory') names.push(handle.name);
+      for (const name of names)
+        await copies.removeEntry(name, { recursive: true });
+      break;
+    } catch (error) {
+      if (attempt === 5) throw error;
+      // A closed transfer's worker lets go of its file shortly after.
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+  }
   const storage = await navigator.storage.getDirectory();
-  await storage
-    .removeEntry('device-copies', { recursive: true })
-    .catch(() => {});
+  await storage.removeEntry('device-copies', { recursive: true });
 }
 
 /** The copy's media file, as far as it arrived. */

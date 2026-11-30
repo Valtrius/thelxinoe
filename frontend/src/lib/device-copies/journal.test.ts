@@ -89,3 +89,13 @@ it('sends spans one at a time and keeps those the server did not receive', async
   await syncPlayback();
   expect(pendingSpans()).toEqual([]);
 });
+
+it('syncs again after a sync that found nothing to send', async () => {
+  const fetch = vi.fn(async () => answer(200));
+  vi.stubGlobal('fetch', fetch);
+  await syncPlayback();
+  recordSpan(span('later'));
+  await syncPlayback();
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(pendingSpans()).toEqual([]);
+});

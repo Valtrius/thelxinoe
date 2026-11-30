@@ -77,26 +77,24 @@ export function forgetPlayback() {
   }
 }
 
+async function drain() {
+  for (;;) {
+    const [span] = pendingSpans();
+    if (!span) return;
+    // Only this browser follows whether a span is still open.
+    const item = { ...span, open: undefined };
+    try {
+      await api('/device-copies/played', 'POST', { items: [item] });
+    } catch (error) {
+      // A span the server can't read never will.
+      if (!(error instanceof ApiError && error.status === 400)) return;
+    }
+    dropSpan(span.id);
+  }
+}
+
 let syncing: Promise<void> | undefined;
 /** Sends the spans the server has not recorded, one at a time; those it took or refused are dropped. */
 export function syncPlayback() {
-  return (syncing ??= (async () => {
-    try {
-      for (;;) {
-        const [span] = pendingSpans();
-        if (!span) return;
-        // Only this browser follows whether a span is still open.
-        const item = { ...span, open: undefined };
-        try {
-          await api('/device-copies/played', 'POST', { items: [item] });
-        } catch (error) {
-          // A span the server can't read never will.
-          if (!(error instanceof ApiError && error.status === 400)) return;
-        }
-        dropSpan(span.id);
-      }
-    } finally {
-      syncing = undefined;
-    }
-  })());
+  return (syncing ??= drain().finally(() => (syncing = undefined)));
 }

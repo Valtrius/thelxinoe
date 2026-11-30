@@ -122,7 +122,11 @@ async fn current(state: &AppState, p: &Principal, file: &File) -> Result<Source>
     } else {
         playback::source(state, &file.media, Some(&file.file)).await?
     };
-    if source.id != file.file || source.generation != file.generation {
+    // A file replaced on disk before the library noticed would mix two files in one copy.
+    if source.id != file.file
+        || source.generation != file.generation
+        || source.validate().await.is_err()
+    {
         return Err(ApiError(
             StatusCode::CONFLICT,
             "media_replaced",

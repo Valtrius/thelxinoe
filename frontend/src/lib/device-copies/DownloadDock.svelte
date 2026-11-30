@@ -19,6 +19,13 @@
   let { play }: { play: (choice: MediaChoice) => void } = $props();
   let expanded = $state(false);
   let confirming = $state<string>();
+  // The copy whose confirmation was kept: its button takes the focus back.
+  let refocus = $state<string>();
+  const restore = (id: string) => (element: HTMLElement) => {
+    if (refocus !== id) return;
+    element.focus();
+    refocus = undefined;
+  };
 
   const unfinished = $derived(deviceCopies.unfinished);
   const current = $derived(
@@ -65,8 +72,14 @@
         void deviceCopies.remove(copy.media_id);
       }}>Cancel</Button
     >
-    <Button variant="ghost" size="sm" onclick={() => (confirming = undefined)}
-      >Keep</Button
+    <Button
+      variant="ghost"
+      size="sm"
+      {@attach (element) => element.focus()}
+      onclick={() => {
+        confirming = undefined;
+        refocus = copy.media_id;
+      }}>Keep</Button
     >
   {:else}
     {#if copy.paused}<Button
@@ -92,6 +105,7 @@
       class="size-8"
       aria-label={`Cancel ${copy.title}`}
       title="Cancel"
+      {@attach restore(copy.media_id)}
       onclick={() => cancel(copy)}><X class="size-4" /></Button
     >
   {/if}

@@ -5,6 +5,7 @@ import {
   clearCopies,
   deviceStorageSupported,
   listCopies,
+  readCopy,
   readOwner,
   removeCopy,
   saveCopy,
@@ -53,6 +54,16 @@ const settingsKey = 'thelxinoe:device-copies:settings';
 const retryDelay = 15_000;
 const finishedFor = 5000;
 const transferLock = 'thelxinoe:device-copies';
+const noSpace = 'Not enough space on this device';
+
+/** What the tabs of this browser tell each other about its copies. */
+type CopiesMessage =
+  /** The copies on disk changed. */
+  | { type: 'changed' }
+  /** Asks the tab that transfers to delete copy `id`, whose file it may hold. */
+  | { type: 'remove'; id: string };
+const full = (error: unknown) =>
+  error instanceof DOMException && error.name === 'QuotaExceededError';
 
 type NetworkInformation = EventTarget & { type?: string };
 const connection = () =>
@@ -131,6 +142,11 @@ class DeviceCopies {
   private chunk?: { request: number; copy: DeviceCopy };
   private finishedTimer?: ReturnType<typeof setTimeout>;
   private unlock?: () => void;
+  private channel?: BroadcastChannel;
+  /** Copies the transferring tab was asked to delete, hidden until they are gone. */
+  private removing = new Set<string>();
+  /** Reads and writes of the copies on disk that must not interleave. */
+  private reading = Promise.resolve();
 
   get(id: string) {
     return this.items.find((copy) => copy.media_id === id);
@@ -176,6 +192,7 @@ class DeviceCopies {
     this.active = true;
     this.items = items;
     this.listen();
+    this.connect();
     void this.measure();
     void syncPlayback();
     this.claim(epoch);
@@ -197,6 +214,9 @@ class DeviceCopies {
     this.transfers = false;
     this.unlock?.();
     this.unlock = undefined;
+    this.channel?.close();
+    this.channel = undefined;
+    this.removing.clear();
     this.current = null;
     this.rate = null;
     this.finished = null;
@@ -229,8 +249,18 @@ class DeviceCopies {
       received: 0,
     };
     this.items = [copy, ...this.items];
-    await this.persist(this.get(copy.media_id)!);
-    if (source.artwork) void this.saveArtwork(copy.media_id, source.artwork);
+    if (this.transfers) {
+      await this.persist(this.get(copy.media_id)!);
+      if (source.artwork) void this.saveArtwork(copy.media_id, source.artwork);
+    } else {
+      // The tab that transfers takes it from the disk, artwork included.
+      await this.serially(async () => {
+        await this.persist(this.get(copy.media_id)!);
+        if (source.artwork)
+          await this.saveArtwork(copy.media_id, source.artwork);
+      });
+      this.announce();
+    }
     // Without persistence the browser may clear copies when space runs low.
     void navigator.storage.persist?.().catch(() => false);
     this.start();
@@ -256,11 +286,23 @@ class DeviceCopies {
     this.wake?.();
   }
   async remove(id: string) {
-    this.items = this.items.filter((copy) => copy.media_id !== id);
+    const copy = this.get(id);
+    this.items = this.items.filter((item) => item !== copy);
+    // A request only this copy filed goes with it; a complete copy withdrew it already.
+    if (copy?.requested && copy.state !== 'complete')
+      void api('/device-copies/withdraw', 'POST', { media_id: id }).catch(
+        () => {},
+      );
+    if (!this.transfers && (await this.transferredElsewhere())) {
+      this.removing.add(id);
+      this.channel?.postMessage({ type: 'remove', id } satisfies CopiesMessage);
+      return;
+    }
     this.hold(id);
     await this.release(id);
     await this.write(id, () => removeCopy(id));
     void this.measure();
+    this.announce();
     this.wake?.();
   }
   /** Playback of copy `id` reached its end. */
@@ -293,6 +335,60 @@ class DeviceCopies {
     window.addEventListener('online', wake);
     connection()?.addEventListener('change', wake);
   }
+  /** Follows what the browser's other tabs do with the copies. */
+  private connect() {
+    if (this.channel || typeof BroadcastChannel === 'undefined') return;
+    const channel = new BroadcastChannel(transferLock);
+    channel.addEventListener(
+      'message',
+      ({ data }: MessageEvent<CopiesMessage>) => {
+        if (data.type === 'remove') {
+          if (this.transfers) void this.remove(data.id);
+        } else void this.serially(() => this.reread());
+      },
+    );
+    this.channel = channel;
+  }
+  private announce() {
+    this.channel?.postMessage({ type: 'changed' } satisfies CopiesMessage);
+  }
+  private serially(task: () => Promise<unknown>) {
+    const done = this.reading.then(task);
+    this.reading = done.then(
+      () => {},
+      () => {},
+    );
+    return done;
+  }
+  /** Takes the copies another tab changed on disk. */
+  private async reread() {
+    const epoch = this.epoch;
+    if (!this.transfers) {
+      const items = await listCopies(false);
+      if (epoch !== this.epoch || this.transfers) return;
+      for (const id of this.removing)
+        if (!items.some((copy) => copy.media_id === id))
+          this.removing.delete(id);
+      this.items = items.filter((copy) => !this.removing.has(copy.media_id));
+      return;
+    }
+    // The copies this tab transfers stay as they are; another tab only adds copies.
+    for (const { media_id: id } of await listCopies(false)) {
+      if (this.get(id)) continue;
+      // After a deletion of it still in progress.
+      const copy = await this.write(id, () => readCopy(id));
+      if (epoch !== this.epoch) return;
+      if (copy && !this.get(id)) this.items = [copy, ...this.items];
+    }
+    this.start();
+    this.wake?.();
+  }
+  /** Another tab holds the transfer lock, and with it the files it writes. */
+  private async transferredElsewhere() {
+    if (!navigator.locks || !this.active) return false;
+    const { held } = await navigator.locks.query();
+    return Boolean(held?.some((lock) => lock.name === transferLock));
+  }
   private mobileDataBlocked() {
     return (
       this.knowsConnection &&
@@ -313,7 +409,7 @@ class DeviceCopies {
     const transfer = async () => {
       if (epoch !== this.epoch) return;
       // Another tab may have moved the copies on.
-      const items = await listCopies();
+      const items = await listCopies(true);
       if (epoch !== this.epoch) return;
       this.items = items;
       this.transfers = true;
@@ -369,7 +465,17 @@ class DeviceCopies {
         this.meter.reset();
         this.rate = null;
       }
-      const delay = await this.step(due, epoch);
+      let delay: number;
+      try {
+        delay = await this.step(due, epoch);
+      } catch (error) {
+        // What this device can't store waits, and the next copy goes on.
+        this.hold(
+          due.media_id,
+          full(error) ? noSpace : "Couldn't write to this device",
+        );
+        delay = retryDelay;
+      }
       if (delay) this.retryAt.set(due.media_id, Date.now() + delay);
     }
   }
@@ -430,7 +536,12 @@ class DeviceCopies {
       await this.persist(copy);
       return 0;
     }
-    this.hold(copy.media_id, 'Waiting for the server');
+    this.hold(
+      copy.media_id,
+      reply.type === 'failed' && reply.full
+        ? noSpace
+        : 'Waiting for the server',
+    );
     return retryDelay;
   }
   private async describe(copy: DeviceCopy, epoch: number) {
@@ -495,10 +606,22 @@ class DeviceCopies {
       ).catch(() => null);
       if (epoch !== this.epoch) return;
       if (!response?.ok) {
-        if (response?.status === 409) {
+        const answer = await response?.json().catch(() => null);
+        if (epoch !== this.epoch) return;
+        if (answer?.error?.code === 'media_replaced') {
           copy.state = 'queued';
           copy.received = 0;
           await this.persist(copy);
+        } else if (
+          response &&
+          response.status < 500 &&
+          response.status !== 401
+        ) {
+          // A track the server can't give any more: the copy plays without it.
+          copy.subtitles = copy.subtitles!.filter(
+            (item) => item.id !== subtitle.id,
+          );
+          continue;
         } else {
           this.hold(copy.media_id, 'Waiting for the server');
           this.retryAt.set(copy.media_id, Date.now() + retryDelay);
@@ -547,7 +670,7 @@ class DeviceCopies {
    * Runs `task` after the earlier writes of copy `id`, so deleting a copy never races
    * a write that would bring its folder back.
    */
-  private write(id: string, task: () => Promise<unknown>) {
+  private write<T>(id: string, task: () => Promise<T>) {
     const result = (this.writes.get(id) ?? Promise.resolve()).then(task);
     this.writes.set(
       id,
@@ -557,8 +680,10 @@ class DeviceCopies {
   }
   private persist(copy: DeviceCopy) {
     return this.write(copy.media_id, async () => {
-      if (this.get(copy.media_id) === copy)
-        await saveCopy($state.snapshot(copy));
+      if (this.get(copy.media_id) !== copy) return;
+      await saveCopy($state.snapshot(copy));
+      // The other tabs show how far it got.
+      if (this.transfers) this.announce();
     });
   }
   private async saveArtwork(id: string, url: string) {

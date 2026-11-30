@@ -552,6 +552,11 @@
     teardownSession();
     void deviceCopies.close(true);
   }
+  // Ending this browser's own session signs it out, like signing out does.
+  function sessionRevoked() {
+    teardownSession();
+    void deviceCopies.close(true);
+  }
   function teardownSession() {
     void deviceCopies.close(false);
     pageTransition.cancel();
@@ -1264,7 +1269,7 @@
             updateFilters={(destination, replace) => {
               if (pageIsCurrent()) updateFilters(destination, replace);
             }}
-            sessionEnded={teardownSession}
+            sessionEnded={sessionRevoked}
             {switchServer}
             profileChanged={(id, avatar) => {
               if (user?.id === id) user = { ...user, avatar };

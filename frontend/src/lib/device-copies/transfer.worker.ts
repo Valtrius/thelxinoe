@@ -18,32 +18,61 @@ const scope = self as unknown as {
   ): void;
 };
 const progressInterval = 250;
-let open:
-  { id: string; handle: SyncHandle; transfer: AbortController } | undefined;
+type Open = {
+  id: string;
+  transfer: AbortController;
+  opening: Promise<SyncHandle>;
+};
+let open: Open | undefined;
 
+/** The open file of copy `id`; undefined when it closed while opening. */
 async function handleFor(id: string) {
-  if (open?.id === id) return open;
-  close();
-  const file = (await mediaHandle(id)) as FileSystemFileHandle & {
-    createSyncAccessHandle(): Promise<SyncHandle>;
-  };
-  open = {
-    id,
-    handle: await file.createSyncAccessHandle(),
-    transfer: new AbortController(),
-  };
-  return open;
+  if (open?.id !== id) {
+    void close();
+    open = {
+      id,
+      transfer: new AbortController(),
+      opening: mediaHandle(id).then((file) =>
+        (
+          file as FileSystemFileHandle & {
+            createSyncAccessHandle(): Promise<SyncHandle>;
+          }
+        ).createSyncAccessHandle(),
+      ),
+    };
+  }
+  const current = open;
+  try {
+    const handle = await current.opening;
+    return current.transfer.signal.aborted
+      ? undefined
+      : { handle, transfer: current.transfer };
+  } catch (error) {
+    if (open === current) open = undefined;
+    throw error;
+  }
 }
-function close() {
-  open?.transfer.abort();
-  open?.handle.close();
+/** Closes the open file, once it finished opening. */
+async function close() {
+  const closing = open;
   open = undefined;
+  if (!closing) return;
+  closing.transfer.abort();
+  (await closing.opening.catch(() => undefined))?.close();
 }
 
 async function chunk(
   request: Extract<TransferRequest, { type: 'chunk' }>,
 ): Promise<TransferReply> {
-  const { handle, transfer } = await handleFor(request.id);
+  const opened = await handleFor(request.id);
+  // Closed before it opened: nothing arrived.
+  if (!opened)
+    return {
+      type: 'written',
+      request: request.request,
+      received: request.position,
+    };
+  const { handle, transfer } = opened;
   let at = Math.min(handle.getSize(), request.position);
   handle.truncate(at);
   try {
@@ -94,7 +123,7 @@ scope.addEventListener('message', ({ data }) => {
   void (async (): Promise<TransferReply> => {
     try {
       if (data.type === 'close') {
-        if (open?.id === data.id) close();
+        if (open?.id === data.id) await close();
         return { type: 'closed', request: data.request };
       }
       return await chunk(data);
@@ -103,6 +132,8 @@ scope.addEventListener('message', ({ data }) => {
         type: 'failed',
         request: data.request,
         message: error instanceof Error ? error.message : String(error),
+        full:
+          error instanceof DOMException && error.name === 'QuotaExceededError',
       };
     }
   })().then((reply) => scope.postMessage(reply));

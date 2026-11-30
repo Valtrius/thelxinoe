@@ -12,6 +12,7 @@ import {
   localPosition,
   recordSpan,
   rememberPosition,
+  syncPlayback,
   type PlayedSpan,
 } from './journal';
 import { deviceCopies } from './copies.svelte';
@@ -118,6 +119,7 @@ export function copySessions(
       open: report.state !== 'stopped',
     };
     recordSpan(span);
+    if (!span.open) void syncPlayback();
   }
   // A server that no longer knows the session hears nothing more from it.
   function lost(error: unknown) {
@@ -199,12 +201,21 @@ export function copySessions(
         setTimeout(() => void deviceCopies.watched(copy.media_id), 1000);
       if (online)
         try {
-          await api(`/playback/${id}/progress`, 'POST', report, signal);
-          recordedAt = Date.now();
-          recordedSeconds = report.active_seconds ?? recordedSeconds;
-          if (span) dropSpan(span.id);
-          span = undefined;
-          return;
+          const { accepted } = await api<{ accepted: boolean }>(
+            `/playback/${id}/progress`,
+            'POST',
+            report,
+            signal,
+          );
+          if (accepted) {
+            recordedAt = Date.now();
+            recordedSeconds = report.active_seconds ?? recordedSeconds;
+            if (span) dropSpan(span.id);
+            span = undefined;
+            return;
+          }
+          // The server stopped the session, as it does one that went quiet.
+          online = false;
         } catch (error) {
           lost(error);
         }

@@ -13,6 +13,13 @@
 
   let { play }: { play: (choice: MediaChoice) => void } = $props();
   let confirming = $state<string>();
+  // The copy whose confirmation was kept: its button takes the focus back.
+  let refocus = $state<string>();
+  const restore = (id: string) => (element: HTMLElement) => {
+    if (refocus !== id) return;
+    element.focus();
+    refocus = undefined;
+  };
 </script>
 
 <div class="mx-auto grid max-w-240 gap-5">
@@ -55,7 +62,11 @@
               <Button
                 variant="ghost"
                 size="sm"
-                onclick={() => (confirming = undefined)}>Keep</Button
+                {@attach (element) => element.focus()}
+                onclick={() => {
+                  confirming = undefined;
+                  refocus = copy.media_id;
+                }}>Keep</Button
               >
             {:else}
               {#if copy.state === 'complete'}<Button
@@ -71,6 +82,7 @@
                 size="icon"
                 aria-label={`Delete ${copy.title} from this device`}
                 title="Delete from this device"
+                {@attach restore(copy.media_id)}
                 onclick={() => (confirming = copy.media_id)}
                 ><Trash2 class="size-4" /></Button
               >

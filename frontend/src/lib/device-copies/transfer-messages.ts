@@ -23,7 +23,13 @@ export type TransferReply =
       code: string;
       message: string;
     }
-  | { type: 'failed'; request: number; message: string }
+  | {
+      type: 'failed';
+      request: number;
+      message: string;
+      /** The device has no room for more. */
+      full?: boolean;
+    }
   | { type: 'closed'; request: number }
   /** How far a chunk in flight got; its request is still answered once it ends. */
   | { type: 'progress'; request: number; received: number };

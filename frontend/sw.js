@@ -29,7 +29,12 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET' || url.origin !== self.location.origin) return;
   if (request.mode === 'navigate' && url.pathname === '/') {
     event.respondWith(
-      fetch(request).catch(
+      fetch(request).then(
+        // A proxy answers for a server that is down.
+        async (response) =>
+          ([502, 503, 504].includes(response.status) &&
+            (await cached('/index.html'))) ||
+          response,
         async () =>
           (await cached('/index.html')) ||
           (await cached('/offline.html')) ||

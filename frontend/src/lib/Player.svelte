@@ -756,7 +756,12 @@
         await start(retryPosition, revision);
         return;
       }
-      const copy = deviceCopies.playable(current.id);
+      // A copy holds one edition; another one chosen plays from the server.
+      const saved = deviceCopies.playable(current.id);
+      const copy =
+        !current.fileId || current.fileId === saved?.file_id
+          ? saved
+          : undefined;
       copySession = undefined;
       if (copy) {
         const preferences = await copyPreferences();

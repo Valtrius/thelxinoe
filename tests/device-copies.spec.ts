@@ -210,9 +210,26 @@ test('only the tab that transfers shows the dock', async ({
   await expect(
     other.getByRole('region', { name: 'Saving to device' }),
   ).toHaveCount(0);
+
+  // What the other tab saves and deletes, the transferring tab does.
+  await save(other, 'movie-1', 'Nightfall');
+  await expect(
+    dock.getByRole('button', { name: '1 more queued' }),
+  ).toBeVisible();
+  await other.goto('/#device');
+  await other
+    .getByRole('button', { name: 'Delete Beyond the Horizon from this device' })
+    .click();
+  await other.getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect(dock).toContainText('Nightfall');
+  await expect(dock).not.toContainText('Beyond the Horizon');
+  await expect(
+    other.getByRole('listitem').filter({ hasText: 'Beyond the Horizon' }),
+  ).toHaveCount(0);
+
   // The other tab takes over once the first closes.
   await page.close();
   await expect(
     other.getByRole('region', { name: 'Saving to device' }),
-  ).toContainText('Beyond the Horizon');
+  ).toContainText('Nightfall');
 });
