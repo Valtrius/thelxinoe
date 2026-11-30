@@ -212,6 +212,10 @@ _Avoid_: Seek preview, preview, scrubbing thumbnails
 A short-lived token that lets a player fetch the media of one playback session.
 _Avoid_: Ticket, token, signed URL
 
+**Device copy**:
+A movie, episode or YouTube video a browser keeps so it plays without the server; the server keeps no list of them.
+_Avoid_: Download, offline copy, offline video
+
 ### Media services
 
 **Media service**:

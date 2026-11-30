@@ -14,6 +14,7 @@ import { mediaApi, onlineApi } from './media.mjs';
 import { titleDiscover, titleSeed, titlesApi } from './titles.mjs';
 import { servicesApi, settingsApi, settingsSeed } from './settings.mjs';
 import { playbackApi } from './playback.mjs';
+import { deviceCopiesApi } from './device-copies.mjs';
 import { scenarioSeed, serviceAttention } from './scenarios.mjs';
 import { waitForServerAction } from './timing.mjs';
 
@@ -213,6 +214,8 @@ export function createMockState() {
     kick: streams('kick'),
     approvals: {},
     playback: {},
+    // Playback a device copy reported after the fact.
+    deviceCopiesPlayed: [],
     segmentsByMedia: {},
     operations: {},
     preferences: { timezone_override: null, time_format_override: null },
@@ -391,6 +394,7 @@ export async function installMockApi(page, currentState, events) {
       settingsApi,
       servicesApi,
       playbackApi,
+      deviceCopiesApi,
       titlesApi,
       mediaApi,
       onlineApi,

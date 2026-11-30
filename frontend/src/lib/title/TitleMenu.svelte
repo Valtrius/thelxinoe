@@ -12,6 +12,7 @@
     ExternalLink,
     Eye,
     EyeOff,
+    HardDriveDownload,
     Heart,
     HeartOff,
     ListVideo,
@@ -22,6 +23,7 @@
     Search,
     Timer,
     Trash2,
+    X,
     Zap,
   } from '@lucide/svelte';
   import Button from '../ui/Button.svelte';
@@ -32,6 +34,7 @@
   import { relativeTime } from '../providers/utils';
   import { showToast } from '../providers/toasts';
   import ReleaseSearch from './ReleaseSearch.svelte';
+  import { deviceCopies } from '../device-copies/copies.svelte';
   import TitleDialog, { type TitleDialogKind } from './TitleDialog.svelte';
   import { mediaFacts } from './media-facts';
   import {
@@ -59,6 +62,7 @@
     id,
     kind,
     title,
+    show,
     admin,
     variant = 'button',
     watchLater = true,
@@ -75,6 +79,8 @@
     id: string | null;
     kind: string;
     title: string;
+    /** The show of an episode. */
+    show?: string;
     admin: boolean;
     /** card: poster overlay, button: page header, row: episode row */
     variant?: 'card' | 'button' | 'row';
@@ -109,6 +115,7 @@
     generation = 0;
   const present = $derived(item?.files?.filter((file) => file.present) ?? []);
   const facts = $derived(present[0] ? mediaFacts(present[0].probe) : null);
+  const deviceCopy = $derived(id ? deviceCopies.get(id) : undefined);
   // A season or show's Keep covers this item; its own switch has no effect.
   const inherited = $derived(item?.kept_by ?? null);
   const kept = $derived(item ? keptReason(item) : '');
@@ -386,6 +393,24 @@
                     >{/each}
                 </MenuSubContent>
               </DropdownMenu.Sub>
+            {/if}
+            {#if playable && id && deviceCopies.active && (deviceCopy || present.length)}
+              <DropdownMenu.Item
+                class={itemClass}
+                onSelect={() =>
+                  deviceCopy
+                    ? void deviceCopies.remove(deviceCopy.media_id)
+                    : void deviceCopies.save({
+                        id: id!,
+                        kind: kind === 'episode' ? 'episode' : 'movie',
+                        title,
+                        detail: show,
+                        artwork:
+                          item?.backdrop_url ?? item?.artwork_url ?? undefined,
+                      })}
+                >{#if !deviceCopy}<HardDriveDownload />Save to device{:else if deviceCopy.state === 'complete'}<Trash2
+                  />Delete from device{:else}<X />Stop saving to device{/if}</DropdownMenu.Item
+              >
             {/if}
             {#if tmdbLink && tmdb && manageable}
               <DropdownMenu.Item class={itemClass}>

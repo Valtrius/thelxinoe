@@ -17,6 +17,7 @@ mod bounded;
 mod compression_tests;
 pub mod config;
 mod cookies;
+pub mod device_copies;
 pub mod error;
 mod grants;
 mod history;
@@ -341,6 +342,18 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/v1/playback/{id}/fonts/{index}", get(playback::font))
         .route("/api/v1/catalog/{id}/playback", get(playback::media_info))
+        .route("/api/v1/device-copies", post(device_copies::start))
+        .route("/api/v1/device-copies/file", get(device_copies::file))
+        .route(
+            "/api/v1/device-copies/subtitles/{track}",
+            get(device_copies::subtitle),
+        )
+        .route(
+            "/api/v1/device-copies/withdraw",
+            post(device_copies::withdraw),
+        )
+        .route("/api/v1/device-copies/playback", post(device_copies::play))
+        .route("/api/v1/device-copies/played", post(device_copies::played))
         .route("/api/v1/admin/jobs", get(realtime::jobs))
         .route(
             "/api/v1/admin/settings",

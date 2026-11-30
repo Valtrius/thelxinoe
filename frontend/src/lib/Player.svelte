@@ -51,8 +51,15 @@
     Heartbeat,
     PlaybackSession,
     type ProgressState,
+    type SessionApi,
     type SessionSetup,
   } from './playback-session';
+  import { deviceCopies } from './device-copies/copies.svelte';
+  import {
+    copyInfo,
+    copyPreferences,
+    copySessions,
+  } from './device-copies/session';
   let {
     choice,
     closed,
@@ -716,6 +723,8 @@
     untrack(() => void open(current));
   });
   let retryPosition: number | undefined;
+  // The device copy that plays instead of the server's stream, when there is one.
+  let copySession: SessionApi | undefined;
   async function open(current: MediaChoice, retry = false) {
     if (!retry) retryPosition = undefined;
     else if (active) retryPosition = active.live ? 0 : position;
@@ -745,6 +754,23 @@
     try {
       if (retry && info) {
         await start(retryPosition, revision);
+        return;
+      }
+      const copy = deviceCopies.playable(current.id);
+      copySession = undefined;
+      if (copy) {
+        const preferences = await copyPreferences();
+        if (revision !== generation) return;
+        info = copyInfo(copy, preferences);
+        copySession = copySessions(copy, preferences);
+        quality = preferences.quality;
+        audio = null;
+        subtitle = '';
+        subtitleChosen = false;
+        subtitleOffset = 0;
+        subtitleSize = preferences.subtitle_size ?? 1;
+        unstyled = [];
+        await start(undefined, revision);
         return;
       }
       if (current.resolveYoutube)
@@ -863,7 +889,7 @@
         },
         orientation: $streamOrientation,
       },
-      sessionSetup,
+      copySession ? { ...sessionSetup, api: copySession } : sessionSetup,
     );
     if (revision === generation && session) await stop();
     if (revision !== generation) {
@@ -1433,14 +1459,17 @@
         {#if active}<span
             class="playback-mode truncate text-[10px] font-[650] tracking-[0.12em] text-muted uppercase player-small:hidden"
             title={active.conversion_reason ?? undefined}
-            >{deliveredQuality ? `${deliveredQuality} · ` : ''}{active.mode ===
-            'direct'
-              ? 'Direct play'
-              : active.mode === 'remux'
-                ? 'Remuxed'
-                : active.encoding?.video !== false
-                  ? 'Video transcoded'
-                  : 'Audio transcoded'}{info?.watched ? ' · Watched' : ''}</span
+            >{deliveredQuality ? `${deliveredQuality} · ` : ''}{active.local
+              ? 'On this device'
+              : active.mode === 'direct'
+                ? 'Direct play'
+                : active.mode === 'remux'
+                  ? 'Remuxed'
+                  : active.encoding?.video !== false
+                    ? 'Video transcoded'
+                    : 'Audio transcoded'}{info?.watched
+              ? ' · Watched'
+              : ''}</span
           >{/if}
       </div>
       <div class="control-spacer flex-1"></div>
@@ -1482,43 +1511,51 @@
           >
             {#snippet icon()}<ListVideo size={20} />{/snippet}
           </PlayerOption>{/if}
-        <PlayerOption
-          label="Quality"
-          value={menuQuality}
-          options={qualityOptions(active, info, menuQuality, deliveredQuality)}
-          disabled={busy || !active}
-          open={optionMenu === 'quality'}
-          setOpen={(open) => (optionMenu = open ? 'quality' : null)}
-          select={(value) => {
-            quality = value;
-            void changeOptions();
-          }}
-        >
-          {#snippet icon()}<Settings2 size={20} />{/snippet}
-        </PlayerOption>
-        <PlayerOption
-          label="Audio"
-          value={audio === null ? 'default' : String(audio)}
-          options={[
-            { value: 'default', label: 'Default' },
-            ...(
-              active?.tracks.filter((track) => track.kind === 'audio') ?? []
-            ).map((track) => ({
-              value: String(track.index),
-              label:
-                `${track.language ?? ''} ${track.title ?? ''} (${track.codec})`.trim(),
-            })),
-          ]}
-          disabled={busy || !active}
-          open={optionMenu === 'audio'}
-          setOpen={(open) => (optionMenu = open ? 'audio' : null)}
-          select={(value) => {
-            audio = value === 'default' ? null : Number(value);
-            void changeOptions();
-          }}
-        >
-          {#snippet icon()}<AudioLines size={20} />{/snippet}
-        </PlayerOption>
+        <!-- A device copy is one file, with the quality and audio it was saved with. -->
+        {#if !active?.local}
+          <PlayerOption
+            label="Quality"
+            value={menuQuality}
+            options={qualityOptions(
+              active,
+              info,
+              menuQuality,
+              deliveredQuality,
+            )}
+            disabled={busy || !active}
+            open={optionMenu === 'quality'}
+            setOpen={(open) => (optionMenu = open ? 'quality' : null)}
+            select={(value) => {
+              quality = value;
+              void changeOptions();
+            }}
+          >
+            {#snippet icon()}<Settings2 size={20} />{/snippet}
+          </PlayerOption>
+          <PlayerOption
+            label="Audio"
+            value={audio === null ? 'default' : String(audio)}
+            options={[
+              { value: 'default', label: 'Default' },
+              ...(
+                active?.tracks.filter((track) => track.kind === 'audio') ?? []
+              ).map((track) => ({
+                value: String(track.index),
+                label:
+                  `${track.language ?? ''} ${track.title ?? ''} (${track.codec})`.trim(),
+              })),
+            ]}
+            disabled={busy || !active}
+            open={optionMenu === 'audio'}
+            setOpen={(open) => (optionMenu = open ? 'audio' : null)}
+            select={(value) => {
+              audio = value === 'default' ? null : Number(value);
+              void changeOptions();
+            }}
+          >
+            {#snippet icon()}<AudioLines size={20} />{/snippet}
+          </PlayerOption>
+        {/if}
         <PlayerOption
           label="Subtitles"
           value={subtitle}

@@ -65,6 +65,8 @@ export type Playback = {
   file_id?: string;
   generation?: string;
   live?: boolean;
+  /** A device copy, played from this browser. */
+  local?: boolean;
   id: string;
   url: string;
   mode: string;

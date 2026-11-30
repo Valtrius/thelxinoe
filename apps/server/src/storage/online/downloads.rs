@@ -217,8 +217,21 @@ pub(crate) fn record_state(
     duration: f64,
     stopped: bool,
 ) -> anyhow::Result<()> {
+    record_state_at(tx, user, video, position, duration, stopped, now())
+}
+
+/// [`record_state`] for playback that was last reported at `at`.
+pub(crate) fn record_state_at(
+    tx: &rusqlite::Transaction<'_>,
+    user: &str,
+    video: &str,
+    position: f64,
+    duration: f64,
+    stopped: bool,
+    at: i64,
+) -> anyhow::Result<()> {
     let finished = stopped && duration > 0.0 && crate::watching::finished(position, duration);
-    tx.execute("INSERT INTO youtube_state(user_id,video_id,watched,position,updated_at) SELECT ?1,?2,?3,?4,?5 WHERE EXISTS(SELECT 1 FROM youtube_videos WHERE user_id=?1 AND video_id=?2) ON CONFLICT(user_id,video_id) DO UPDATE SET watched=MAX(watched,excluded.watched),position=excluded.position,updated_at=excluded.updated_at",params![user,video,finished,if duration>0.0 {position}else{0.0},now()])?;
+    tx.execute("INSERT INTO youtube_state(user_id,video_id,watched,position,updated_at) SELECT ?1,?2,?3,?4,?5 WHERE EXISTS(SELECT 1 FROM youtube_videos WHERE user_id=?1 AND video_id=?2) ON CONFLICT(user_id,video_id) DO UPDATE SET watched=MAX(watched,excluded.watched),position=excluded.position,updated_at=excluded.updated_at",params![user,video,finished,if duration>0.0 {position}else{0.0},at])?;
     if finished {
         super::super::watchlists::finish_playback(tx, user, video)?;
     }

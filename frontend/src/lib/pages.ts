@@ -22,6 +22,7 @@ export const pages = {
   music: cached(() => import('./music/MusicSection.svelte')),
   title: cached(() => import('./title/TitlePage.svelte')),
   statistics: cached(() => import('./statistics/StatisticsView.svelte')),
+  device: cached(() => import('./device-copies/DevicePage.svelte')),
   providers: cached(() => import('./providers/ProviderView.svelte')),
   settings: cached(() => import('./settings/SettingsPage.svelte')),
 };
@@ -141,6 +142,7 @@ export async function preloadPage(route: AppRoute) {
   else if (route.section === 'Music') await pages.music();
   else if (['Movies', 'Shows'].includes(route.section)) await pages.library();
   else if (route.section === 'Statistics') await pages.statistics();
+  else if (route.section === 'On this device') await pages.device();
   // The provider's view loads beside its page, not once the account arrives.
   else
     await Promise.all([

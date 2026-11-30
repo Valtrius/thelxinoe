@@ -78,6 +78,20 @@ pub(crate) fn record(
     state: &str,
     seconds: f64,
 ) -> anyhow::Result<()> {
+    let at = now();
+    record_between(tx, playback, position, state, seconds, at, at)
+}
+
+/// Records playback `playback` that started at `started` and was last reported at `at`.
+pub(crate) fn record_between(
+    tx: &rusqlite::Transaction<'_>,
+    playback: &str,
+    position: f64,
+    state: &str,
+    seconds: f64,
+    started: i64,
+    at: i64,
+) -> anyhow::Result<()> {
     tx.execute(
         "INSERT INTO playback_history(playback_id,user_id,platform,media_id,media_title,content_type,edition,device_name,started_at,updated_at,ended_at,position,duration,played_seconds,state)
          SELECT p.id,p.user_id,
@@ -101,7 +115,7 @@ pub(crate) fn record(
                     END
                   ELSE 'live'
                 END,
-                p.edition,s.name,?2,?2,CASE WHEN ?4='stopped' THEN ?2 ELSE NULL END,?3,p.duration,?5,?4
+                p.edition,s.name,?6,?2,CASE WHEN ?4='stopped' THEN ?2 ELSE NULL END,?3,p.duration,?5,?4
          FROM playback_sessions p
          JOIN sessions s ON s.id=p.auth_session_id
          LEFT JOIN media_cards c ON c.id=p.media_id
@@ -114,7 +128,7 @@ pub(crate) fn record(
            position=excluded.position,
            played_seconds=playback_history.played_seconds+excluded.played_seconds,
            state=excluded.state",
-        params![playback, now(), position, state, seconds],
+        params![playback, at, position, state, seconds, started],
     )?;
     Ok(())
 }

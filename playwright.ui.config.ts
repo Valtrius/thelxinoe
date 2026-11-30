@@ -55,6 +55,8 @@ export default defineConfig({
     connectOptions: browserConnection(),
     baseURL: `http://127.0.0.1:${port}`,
     headless: true,
+    // The service worker answers asset requests that tests route themselves.
+    serviceWorkers: 'block',
     viewport: { width: 1440, height: 1000 },
   },
   webServer: [

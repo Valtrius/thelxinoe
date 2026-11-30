@@ -90,6 +90,11 @@ const server = await preview({
       configurePreviewServer(vite) {
         // Run before the SPA fallback and never forward requests to real services.
         vite.middlewares.use(async (req, res, next) => {
+          // A device copy receives the preview sample and its subtitles.
+          if (req.url?.startsWith('/api/v1/device-copies/file?'))
+            req.url = '/mock-media/sample.mp4';
+          if (req.url?.startsWith('/api/v1/device-copies/subtitles/'))
+            req.url = '/mock-media/english.vtt';
           if (req.url?.startsWith('/mock-media/')) {
             if (req.url === '/mock-media/english.vtt') {
               res.writeHead(200, { 'Content-Type': 'text/vtt' });

@@ -246,6 +246,7 @@
       id={episode.id}
       kind="episode"
       title={label}
+      {show}
       {admin}
       variant="row"
       sonarr={series && episode.manager_id

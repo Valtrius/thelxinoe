@@ -212,7 +212,7 @@ pub(crate) async fn source(state: &AppState, video: &str) -> Result<Source> {
     Ok(source)
 }
 
-pub(crate) use storage::record_state;
+pub(crate) use storage::{record_state, record_state_at};
 
 pub async fn run(state: AppState) -> anyhow::Result<()> {
     // The exclusive server state lock means a prior downloading owner is gone.

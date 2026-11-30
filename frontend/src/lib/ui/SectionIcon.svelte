@@ -6,6 +6,7 @@
     Tv,
     Music,
     ChartNoAxesCombined,
+    HardDriveDownload,
     Settings,
   } from '@lucide/svelte';
   import type { Section } from '../navigation';
@@ -29,6 +30,7 @@
     Twitch: 'twitch',
     Kick: 'kick',
     Statistics: ChartNoAxesCombined,
+    'On this device': HardDriveDownload,
     Settings,
   } satisfies Record<Section, typeof House | 'youtube' | 'twitch' | 'kick'>;
   const Icon = $derived(icons[section]);
