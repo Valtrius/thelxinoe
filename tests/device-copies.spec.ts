@@ -36,7 +36,9 @@ test('a movie saved to the device plays from it, with or without the server', as
     .click();
   await page.getByRole('menuitem', { name: 'Save to device' }).click();
   await page.getByRole('link', { name: 'On this device' }).click();
-  const play = page.getByRole('button', { name: `Play ${title}` });
+  const play = page
+    .getByRole('listitem')
+    .getByRole('button', { name: `Play ${title}` });
   await expect(play).toBeVisible();
   await expect(
     page.getByRole('menuitem', { name: 'Save to device' }),
@@ -87,7 +89,7 @@ test('deleting a copy frees it from the device', async ({ page }) => {
   await page.getByRole('menuitem', { name: 'Save to device' }).click();
   await page.getByRole('link', { name: 'On this device' }).click();
   await expect(
-    page.getByRole('button', { name: `Play ${title}` }),
+    page.getByRole('listitem').getByRole('button', { name: `Play ${title}` }),
   ).toBeVisible();
   await page
     .getByRole('button', { name: `Delete ${title} from this device` })
@@ -105,4 +107,112 @@ test('deleting a copy frees it from the device', async ({ page }) => {
       }),
     )
     .toEqual([]);
+});
+
+test('a title menu taller than the space above its button scrolls inside the screen', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 354, height: 520 });
+  const title = 'Beyond the Horizon';
+  await page.goto('/#library/movies/movie-0');
+  const trigger = page.getByRole('button', {
+    name: `More actions for ${title}`,
+    exact: true,
+  });
+  await trigger.click();
+  const menu = page.getByRole('menu', { name: `Actions for ${title}` });
+  await expect(menu.getByRole('menuitem').first()).toBeVisible();
+  const box = (await menu.boundingBox())!;
+  expect(box.y).toBeGreaterThanOrEqual(0);
+  expect(box.y + box.height).toBeLessThanOrEqual(520);
+});
+
+async function save(page: Page, id: string, title: string) {
+  await page.goto(`/#library/movies/${id}`);
+  await page
+    .getByRole('button', { name: `More actions for ${title}`, exact: true })
+    .click();
+  await page.getByRole('menuitem', { name: 'Save to device' }).click();
+}
+
+test('the download dock follows saving across pages, and pauses, queues and finishes', async ({
+  page,
+  request,
+}) => {
+  await request.post('/__mock/device-copies', { data: { rate: 1_000_000 } });
+  await save(page, 'movie-0', 'Beyond the Horizon');
+  const dock = page.getByRole('region', { name: 'Saving to device' });
+  await expect(dock).toContainText('Beyond the Horizon');
+  await expect(dock).toContainText(/\d+% · .+ of .+ · .+\/s/);
+
+  await dock.getByRole('button', { name: 'Pause Beyond the Horizon' }).click();
+  await expect(dock).toContainText(/Paused · \d+%/);
+  // What the stopped chunk wrote is counted once it stops.
+  await page.waitForTimeout(500);
+  const paused = await dock.textContent();
+  await page.waitForTimeout(1500);
+  expect(await dock.textContent()).toBe(paused);
+  await dock.getByRole('button', { name: 'Resume Beyond the Horizon' }).click();
+  await expect(dock).toContainText(/\d+% · /);
+  await expect(dock).not.toContainText('Paused');
+
+  // A copy saved meanwhile waits for the first, on any page.
+  await save(page, 'movie-1', 'Nightfall');
+  await page.goto('/#library/shows');
+  await expect(dock).toContainText('Beyond the Horizon');
+  await dock.getByRole('button', { name: '1 more queued' }).click();
+  const queued = dock.getByRole('list', { name: 'Queued' });
+  await expect(queued).toContainText('Nightfall');
+  await expect(queued).toContainText('Queued');
+  await queued.getByRole('button', { name: 'Cancel Nightfall' }).click();
+  await expect(dock.getByRole('button', { name: /more queued/ })).toHaveCount(
+    0,
+  );
+
+  await expect(dock).toContainText('Saved to this device', { timeout: 30000 });
+  await expect(
+    dock.getByRole('button', { name: 'Play Beyond the Horizon' }),
+  ).toBeVisible();
+  await expect(dock).toHaveCount(0, { timeout: 10000 });
+});
+
+test('cancelling a copy in the dock deletes what arrived', async ({
+  page,
+  request,
+}) => {
+  await request.post('/__mock/device-copies', { data: { rate: 500_000 } });
+  await save(page, 'movie-0', 'Beyond the Horizon');
+  const dock = page.getByRole('region', { name: 'Saving to device' });
+  await expect(dock).toContainText(/[1-9]\d*% · /);
+  await dock.getByRole('button', { name: 'Cancel Beyond the Horizon' }).click();
+  await dock
+    .getByRole('button', { name: 'Cancel saving Beyond the Horizon' })
+    .click();
+  await expect(dock).toHaveCount(0);
+  await page.goto('/#device');
+  await expect(page.getByText('Nothing saved on this device')).toBeVisible();
+});
+
+test('only the tab that transfers shows the dock', async ({
+  page,
+  context,
+  request,
+}) => {
+  await request.post('/__mock/device-copies', { data: { rate: 500_000 } });
+  await save(page, 'movie-0', 'Beyond the Horizon');
+  const dock = page.getByRole('region', { name: 'Saving to device' });
+  await expect(dock).toContainText(/\d+% · /);
+  const other = await context.newPage();
+  await other.goto('/#library/movies');
+  await expect(
+    other.getByRole('navigation', { name: 'Main navigation' }),
+  ).toBeVisible();
+  await expect(
+    other.getByRole('region', { name: 'Saving to device' }),
+  ).toHaveCount(0);
+  // The other tab takes over once the first closes.
+  await page.close();
+  await expect(
+    other.getByRole('region', { name: 'Saving to device' }),
+  ).toContainText('Beyond the Horizon');
 });

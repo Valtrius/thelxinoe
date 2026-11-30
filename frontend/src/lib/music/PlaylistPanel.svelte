@@ -87,7 +87,7 @@
     {open}
     side="right"
     aria-label="Music playlists"
-    class="fixed inset-x-0 top-(--mobile-player-height) z-60 h-[calc(100dvh-var(--mobile-player-height,0px)-var(--music-dock-height,0px))] w-full max-w-none desktop-shell:h-[calc(100dvh-var(--mobile-player-height,0px)-var(--music-dock-height,0px)-32px)]"
+    class="fixed inset-x-0 top-(--mobile-player-height) z-60 h-[calc(100dvh-var(--mobile-player-height,0px)-var(--docks-height,0px))] w-full max-w-none desktop-shell:h-[calc(100dvh-var(--mobile-player-height,0px)-var(--docks-height,0px)-32px)]"
     onClose={() => playlists.setOpen(false)}
   >
     {@render sidebar(() => playlists.setOpen(false))}

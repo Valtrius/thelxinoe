@@ -144,6 +144,7 @@
   import { forgetSeerrStatus } from './lib/seerr/status';
   import { playbackProgress } from './lib/providers/youtube-progress';
   import { deviceCopies } from './lib/device-copies/copies.svelte';
+  import DownloadDock from './lib/device-copies/DownloadDock.svelte';
   import {
     providers,
     loadProviders,
@@ -154,6 +155,7 @@
   // beside MPV videos.
   let music = $state<MediaChoice | null>(null);
   let dockHeight = $state(0);
+  let downloadsHeight = $state(0);
   // Counts music launches, so one still loading the dock can be superseded.
   let musicLaunch = 0;
   // Desktop videos play in their own MPV windows; `playing` is the page's
@@ -1156,7 +1158,7 @@
       class="content flex min-w-0 flex-1 flex-col overflow-hidden compact:pt-(--mobile-player-height)"
       bind:this={main}
       style:--mobile-player-height={`${compact ? pinnedPlayerHeight : 0}px`}
-      style:--music-dock-height={`${music ? dockHeight : 0}px`}
+      style:--docks-height={`${(music ? dockHeight : 0) + (deviceCopies.docked ? downloadsHeight : 0)}px`}
     >
       <header
         class="page-header hidden shrink-0 items-center gap-2.5 border-b border-line bg-background/88 px-3 py-1.5 compact:flex"
@@ -1286,6 +1288,13 @@
             />{:catch error}<Notice role="alert" variant="error"
               >{String(error)}</Notice
             >{/await}
+        </div>{/if}
+      {#if deviceCopies.docked}<div
+          class="grid shrink-0 grid-cols-[minmax(0,1fr)] grid-rows-[1fr] items-start"
+          bind:clientHeight={downloadsHeight}
+          transition:dockReveal
+        >
+          <DownloadDock play={playMedia} />
         </div>{/if}
     </main>
   </div>

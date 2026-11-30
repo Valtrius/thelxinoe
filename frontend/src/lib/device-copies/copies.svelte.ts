@@ -1,5 +1,5 @@
 import { api, ApiError, serverUrl, clientApi } from '../api';
-import { capabilities, type Preferences } from '../playback';
+import { capabilities, type MediaChoice, type Preferences } from '../playback';
 import type { Chapter } from '../chapters';
 import {
   clearCopies,
@@ -15,6 +15,7 @@ import {
   type Owner,
 } from './store';
 import { forgetPlayback, syncPlayback } from './journal';
+import { TransferRate } from './rate';
 import type { TransferReply, TransferRequest } from './transfer-messages';
 
 /** What a device copy is saved from. */
@@ -50,6 +51,8 @@ export type CopySettings = {
 const chunkSize = 16 * 1024 * 1024;
 const settingsKey = 'thelxinoe:device-copies:settings';
 const retryDelay = 15_000;
+const finishedFor = 5000;
+const transferLock = 'thelxinoe:device-copies';
 
 type NetworkInformation = EventTarget & { type?: string };
 const connection = () =>
@@ -79,6 +82,16 @@ function query(copy: DeviceCopy) {
 }
 const offline = (error: unknown) => !(error instanceof ApiError);
 
+/** What plays copy `copy`. */
+export function copyChoice(copy: DeviceCopy): MediaChoice {
+  return {
+    id: copy.media_id,
+    kind: copy.kind,
+    title: copy.detail ? `${copy.detail} · ${copy.title}` : copy.title,
+    fileId: copy.file_id,
+  };
+}
+
 /**
  * The device copies of this browser, and the transfers that fill them: one file at a
  * time, in chunks that continue where the last one stopped.
@@ -92,6 +105,14 @@ class DeviceCopies {
   holds = $state<Record<string, string>>({});
   settings = $state(readSettings());
   usage = $state<{ used: number; quota: number } | null>(null);
+  /** This tab transfers the copies; the browser's other tabs wait for it to close. */
+  transfers = $state(false);
+  /** The copy that transfers, or the next one to. */
+  current = $state<string | null>(null);
+  /** Bytes per second the current copy arrives at. */
+  rate = $state<number | null>(null);
+  /** The copy that just completed or failed, for a few seconds. */
+  finished = $state<string | null>(null);
   /** The browser tells whether it uses mobile data. */
   readonly knowsConnection =
     typeof connection()?.type === 'string' && connection()?.type !== 'unknown';
@@ -105,6 +126,11 @@ class DeviceCopies {
   private replies = new Map<number, (reply: TransferReply) => void>();
   private requests = 0;
   private listening = false;
+  private writes = new Map<string, Promise<unknown>>();
+  private meter = new TransferRate();
+  private chunk?: { request: number; copy: DeviceCopy };
+  private finishedTimer?: ReturnType<typeof setTimeout>;
+  private unlock?: () => void;
 
   get(id: string) {
     return this.items.find((copy) => copy.media_id === id);
@@ -113,6 +139,20 @@ class DeviceCopies {
   playable(id: string) {
     const copy = this.get(id);
     return copy?.state === 'complete' ? copy : undefined;
+  }
+  /** This tab shows its transfers until they end. */
+  get docked() {
+    return (
+      this.transfers &&
+      (this.unfinished.length > 0 ||
+        Boolean(this.finished && this.get(this.finished)))
+    );
+  }
+  /** The copies still to transfer, in the order they were saved. */
+  get unfinished() {
+    return this.items
+      .filter((copy) => copy.state !== 'complete' && copy.state !== 'failed')
+      .sort((a, b) => a.saved_at - b.saved_at);
   }
 
   /** Opens the copies of `owner`, who signed in; another account's copies are deleted. */
@@ -138,7 +178,7 @@ class DeviceCopies {
     this.listen();
     void this.measure();
     void syncPlayback();
-    this.start();
+    this.claim(epoch);
   }
   /** Opens the copies stored here without the server: they play, nothing transfers. */
   async openOffline() {
@@ -154,6 +194,13 @@ class DeviceCopies {
     this.epoch++;
     this.owner = undefined;
     this.active = false;
+    this.transfers = false;
+    this.unlock?.();
+    this.unlock = undefined;
+    this.current = null;
+    this.rate = null;
+    this.finished = null;
+    this.chunk = undefined;
     this.wake?.();
     this.worker?.terminate();
     this.worker = undefined;
@@ -164,6 +211,7 @@ class DeviceCopies {
     this.holds = {};
     if (!forget) return;
     this.items = [];
+    await Promise.all(this.writes.values());
     await clearCopies().catch(() => {});
     forgetPlayback();
   }
@@ -181,17 +229,37 @@ class DeviceCopies {
       received: 0,
     };
     this.items = [copy, ...this.items];
-    await saveCopy(copy);
+    await this.persist(this.get(copy.media_id)!);
     if (source.artwork) void this.saveArtwork(copy.media_id, source.artwork);
     // Without persistence the browser may clear copies when space runs low.
     void navigator.storage.persist?.().catch(() => false);
     this.start();
   }
+  /** Stops copy `id` where it is, until it is resumed. */
+  async pause(id: string) {
+    const copy = this.get(id);
+    if (!copy || copy.paused) return;
+    copy.paused = true;
+    this.hold(id);
+    this.retryAt.delete(id);
+    await this.persist(copy);
+    await this.release(id);
+    this.wake?.();
+  }
+  async resume(id: string) {
+    const copy = this.get(id);
+    if (!copy?.paused) return;
+    copy.paused = undefined;
+    this.retryAt.delete(id);
+    await this.persist(copy);
+    this.start();
+    this.wake?.();
+  }
   async remove(id: string) {
     this.items = this.items.filter((copy) => copy.media_id !== id);
     this.hold(id);
     await this.release(id);
-    await removeCopy(id);
+    await this.write(id, () => removeCopy(id));
     void this.measure();
     this.wake?.();
   }
@@ -233,23 +301,49 @@ class DeviceCopies {
     );
   }
   private hold(id: string, reason?: string) {
+    if (reason && id === this.current) this.rate = null;
     if (this.holds[id] === reason) return;
     const holds = { ...this.holds };
     if (reason) holds[id] = reason;
     else delete holds[id];
     this.holds = holds;
   }
+  /** Transfers once no other tab of this browser does: they share the files. */
+  private claim(epoch: number) {
+    const transfer = async () => {
+      if (epoch !== this.epoch) return;
+      // Another tab may have moved the copies on.
+      const items = await listCopies();
+      if (epoch !== this.epoch) return;
+      this.items = items;
+      this.transfers = true;
+      this.start();
+    };
+    if (!navigator.locks) {
+      void transfer();
+      return;
+    }
+    const released = new Promise<void>((resolve) => (this.unlock = resolve));
+    void navigator.locks
+      .request(transferLock, async () => {
+        await transfer();
+        await released;
+      })
+      .catch(() => {});
+  }
   private start() {
-    if (this.running || !this.owner) return;
+    if (this.running || !this.owner || !this.transfers) return;
     this.running = true;
     void this.run(this.epoch).finally(() => (this.running = false));
   }
   private async run(epoch: number) {
     while (epoch === this.epoch) {
-      const pending = this.items.filter(
-        (copy) => copy.state !== 'complete' && copy.state !== 'failed',
-      );
-      if (!pending.length) return;
+      const pending = this.unfinished.filter((copy) => !copy.paused);
+      if (!pending.length) {
+        this.current = null;
+        this.rate = null;
+        return;
+      }
       const now = Date.now();
       const due = pending.find(
         (copy) => (this.retryAt.get(copy.media_id) ?? 0) <= now,
@@ -270,6 +364,11 @@ class DeviceCopies {
       for (const copy of pending)
         if (this.holds[copy.media_id] === 'Waiting for Wi-Fi')
           this.hold(copy.media_id);
+      if (this.current !== due.media_id) {
+        this.current = due.media_id;
+        this.meter.reset();
+        this.rate = null;
+      }
       const delay = await this.step(due, epoch);
       if (delay) this.retryAt.set(due.media_id, Date.now() + delay);
     }
@@ -292,22 +391,28 @@ class DeviceCopies {
       await this.finish(copy, epoch);
       return 0;
     }
-    const reply = await this.send({
-      type: 'chunk',
-      id: copy.media_id,
-      url: `${serverUrl()}/api/v1/device-copies/file?${query(copy)}`,
-      headers,
-      position: copy.received,
-      end: Math.min(copy.size!, copy.received + chunkSize) - 1,
-    });
-    if (epoch !== this.epoch || !this.get(copy.media_id)) return 0;
+    const reply = await this.send(
+      {
+        type: 'chunk',
+        id: copy.media_id,
+        url: `${serverUrl()}/api/v1/device-copies/file?${query(copy)}`,
+        headers,
+        position: copy.received,
+        end: Math.min(copy.size!, copy.received + chunkSize) - 1,
+      },
+      copy,
+    );
+    if (epoch !== this.epoch || this.get(copy.media_id) !== copy) return 0;
     if (reply.type === 'written') {
       copy.received = reply.received;
       this.hold(copy.media_id);
+      this.measureRate(copy);
       await this.persist(copy);
       void this.measure();
       return 0;
     }
+    // Paused meanwhile.
+    if (copy.paused) return 0;
     if (reply.type === 'refused') {
       if (reply.status === 401) {
         window.dispatchEvent(new Event('thelxinoe-session-expired'));
@@ -400,14 +505,19 @@ class DeviceCopies {
         }
         return;
       }
-      await writeExtra(
-        copy.media_id,
-        `subtitle-${encodeURIComponent(subtitle.id)}.vtt`,
-        await response.blob(),
-      );
+      const vtt = await response.blob();
+      await this.write(copy.media_id, async () => {
+        if (this.get(copy.media_id) === copy)
+          await writeExtra(
+            copy.media_id,
+            `subtitle-${encodeURIComponent(subtitle.id)}.vtt`,
+            vtt,
+          );
+      });
     }
     copy.state = 'complete';
     this.hold(copy.media_id);
+    this.flash(copy.media_id);
     await this.persist(copy);
     if (copy.requested)
       void api('/device-copies/withdraw', 'POST', {
@@ -419,18 +529,49 @@ class DeviceCopies {
     copy.state = 'failed';
     copy.error = message;
     this.hold(copy.media_id);
+    this.flash(copy.media_id);
   }
-  private async persist(copy: DeviceCopy) {
-    if (this.get(copy.media_id)) await saveCopy($state.snapshot(copy));
+  private flash(id: string) {
+    this.finished = id;
+    clearTimeout(this.finishedTimer);
+    this.finishedTimer = setTimeout(() => {
+      if (this.finished === id) this.finished = null;
+    }, finishedFor);
+  }
+  private measureRate(copy: DeviceCopy) {
+    if (copy.paused) return;
+    this.meter.add(performance.now(), copy.received);
+    this.rate = this.meter.get();
+  }
+  /**
+   * Runs `task` after the earlier writes of copy `id`, so deleting a copy never races
+   * a write that would bring its folder back.
+   */
+  private write(id: string, task: () => Promise<unknown>) {
+    const result = (this.writes.get(id) ?? Promise.resolve()).then(task);
+    this.writes.set(
+      id,
+      result.catch(() => {}),
+    );
+    return result;
+  }
+  private persist(copy: DeviceCopy) {
+    return this.write(copy.media_id, async () => {
+      if (this.get(copy.media_id) === copy)
+        await saveCopy($state.snapshot(copy));
+    });
   }
   private async saveArtwork(id: string, url: string) {
     // Same-origin artwork carries the session; YouTube's images allow any origin.
     const response = await fetch(url).catch(() => null);
-    if (!response?.ok || !this.get(id)) return;
-    await writeExtra(id, 'artwork', await response.blob());
     const copy = this.get(id);
-    if (!copy) return;
-    copy.artwork = true;
+    if (!response?.ok || !copy) return;
+    const artwork = await response.blob();
+    await this.write(id, async () => {
+      if (this.get(id) !== copy) return;
+      await writeExtra(id, 'artwork', artwork);
+      copy.artwork = true;
+    });
     await this.persist(copy);
   }
   /** Closes the media file of copy `id`, so it can be read or deleted. */
@@ -441,9 +582,11 @@ class DeviceCopies {
     message:
       | Omit<Extract<TransferRequest, { type: 'chunk' }>, 'request'>
       | Omit<Extract<TransferRequest, { type: 'close' }>, 'request'>,
+    copy?: DeviceCopy,
   ): Promise<TransferReply> {
     this.worker ??= this.createWorker();
     const request = ++this.requests;
+    if (copy) this.chunk = { request, copy };
     return new Promise((resolve) => {
       this.replies.set(request, resolve);
       this.worker!.postMessage({ ...message, request } as TransferRequest);
@@ -459,6 +602,14 @@ class DeviceCopies {
     worker.addEventListener(
       'message',
       ({ data }: MessageEvent<TransferReply>) => {
+        if (data.type === 'progress') {
+          const copy = this.chunk?.request === data.request && this.chunk.copy;
+          if (copy && this.get(copy.media_id) === copy && !copy.paused) {
+            copy.received = data.received;
+            this.measureRate(copy);
+          }
+          return;
+        }
         const reply = this.replies.get(data.request);
         this.replies.delete(data.request);
         reply?.(data);

@@ -305,7 +305,7 @@
         collisionPadding={8}
         preventScroll={false}
         onInteractOutside={ignoreBackdrop}
-        class="z-50 grid max-h-[min(30rem,calc(100dvh-1rem))] min-w-52 overflow-y-auto border border-line-strong bg-surface-strong p-1.5 shadow-2xl"
+        class="z-50 grid max-h-[min(30rem,var(--bits-floating-available-height))] min-w-52 overflow-y-auto border border-line-strong bg-surface-strong p-1.5 shadow-2xl"
         aria-label={`Actions for ${title}`}
         onCloseAutoFocus={() => {
           const next = requested;

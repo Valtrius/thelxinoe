@@ -216,6 +216,8 @@ export function createMockState() {
     playback: {},
     // Playback a device copy reported after the fact.
     deviceCopiesPlayed: [],
+    // Bytes per second copy files are sent at; null sends them at once.
+    deviceCopyRate: null,
     segmentsByMedia: {},
     operations: {},
     preferences: { timezone_override: null, time_format_override: null },

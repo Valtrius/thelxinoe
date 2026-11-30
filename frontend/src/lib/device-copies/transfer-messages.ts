@@ -24,4 +24,6 @@ export type TransferReply =
       message: string;
     }
   | { type: 'failed'; request: number; message: string }
-  | { type: 'closed'; request: number };
+  | { type: 'closed'; request: number }
+  /** How far a chunk in flight got; its request is still answered once it ends. */
+  | { type: 'progress'; request: number; received: number };

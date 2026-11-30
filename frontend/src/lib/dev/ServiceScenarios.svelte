@@ -121,7 +121,7 @@
 </script>
 
 <div
-  class="fixed right-3 bottom-3 z-[200] max-w-[calc(100vw-1.5rem)] text-foreground [body:has(.music-dock)_&]:bottom-24"
+  class="fixed right-3 bottom-3 z-[200] max-w-[calc(100vw-1.5rem)] text-foreground [body:has(.music-dock)_&]:bottom-24 [body:has(.download-dock)_&]:bottom-20 [body:has(.music-dock):has(.download-dock)_&]:bottom-40 [body:has([role=menu])_&]:invisible"
 >
   {#if open}
     <section

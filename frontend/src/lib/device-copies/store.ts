@@ -26,6 +26,8 @@ export type DeviceCopy = {
   edition?: string;
   size?: number;
   received: number;
+  /** Doesn't transfer until resumed. */
+  paused?: boolean;
   duration?: number;
   video?: boolean;
   chapters?: Chapter[];

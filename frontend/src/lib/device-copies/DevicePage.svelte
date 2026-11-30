@@ -8,21 +8,11 @@
   import Switch from '../ui/Switch.svelte';
   import { emptyClass } from '../ui/styles';
   import CopyArtwork from './CopyArtwork.svelte';
-  import { deviceCopies } from './copies.svelte';
+  import { copyChoice, deviceCopies } from './copies.svelte';
   import { copyProgress, copyStatus } from './status';
-  import type { DeviceCopy } from './store';
 
   let { play }: { play: (choice: MediaChoice) => void } = $props();
   let confirming = $state<string>();
-
-  function open(copy: DeviceCopy) {
-    play({
-      id: copy.media_id,
-      kind: copy.kind,
-      title: copy.detail ? `${copy.detail} · ${copy.title}` : copy.title,
-      fileId: copy.file_id,
-    });
-  }
 </script>
 
 <div class="mx-auto grid max-w-240 gap-5">
@@ -73,7 +63,8 @@
                   size="icon"
                   aria-label={`Play ${copy.title}`}
                   title="Play"
-                  onclick={() => open(copy)}><Play class="size-4" /></Button
+                  onclick={() => play(copyChoice(copy))}
+                  ><Play class="size-4" /></Button
                 >{/if}
               <Button
                 variant="ghost"
