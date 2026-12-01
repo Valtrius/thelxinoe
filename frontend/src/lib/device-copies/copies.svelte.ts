@@ -589,7 +589,16 @@ class DeviceCopies {
       await this.persist(copy);
       return 0;
     }
-    if (epoch !== this.epoch || !this.get(copy.media_id)) return 0;
+    if (epoch !== this.epoch) return 0;
+    if (!this.get(copy.media_id)) {
+      // Removed while asking: its withdrawal may have reached the server first.
+      if (described.state !== 'ready' || described.prepared)
+        void api('/device-copies/withdraw', 'POST', {
+          media_id: copy.media_id,
+          request: described.state === 'waiting' && described.requested,
+        }).catch(() => {});
+      return 0;
+    }
     if (described.state === 'waiting') {
       copy.state = 'waiting';
       copy.requested ||= described.requested;

@@ -219,6 +219,10 @@ impl Preparations {
         ))
     }
 
+    fn wanted(&self, id: &str) -> bool {
+        self.jobs.lock().unwrap().values().any(|job| job.id == id)
+    }
+
     /// Whether the preparation `id` is still wanted.
     fn update(&self, id: &str, stage: Stage) -> bool {
         let mut jobs = self.jobs.lock().unwrap();
@@ -246,13 +250,23 @@ pub async fn run(state: AppState) -> anyhow::Result<()> {
             preparations.withdraw_id(&id);
             continue;
         }
-        let task = {
+        let mut task = {
             let mut running = preparations.running.lock().unwrap();
+            // Withdrawn since it was claimed: nothing would abort it.
+            if !preparations.wanted(&id) {
+                continue;
+            }
             let task = tokio::spawn(prepare(state.clone(), id.clone(), source, options, mode));
             *running = Some((id.clone(), task.abort_handle()));
             task
         };
-        let result = task.await;
+        // Files fetched meanwhile go on expiring while it runs.
+        let result = loop {
+            tokio::select! {
+                result = &mut task => break result,
+                () = tokio::time::sleep(Duration::from_secs(60)) => preparations.expire(),
+            }
+        };
         *preparations.running.lock().unwrap() = None;
         let wanted = match result {
             Ok(Ok(size)) => preparations.update(&id, Stage::Ready(size)),

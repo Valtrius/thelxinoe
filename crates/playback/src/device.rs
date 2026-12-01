@@ -115,15 +115,10 @@ impl Pipelines {
         if !encoding.video && source.video_codec() == Some("hevc") {
             command.args(["-tag:v", "hvc1"]);
         }
+        // Devices play a copy once it is whole, so the index stays at the end: moving it would
+        // rewrite the file without any media progress.
         command
-            .args([
-                "-avoid_negative_ts",
-                "make_zero",
-                "-movflags",
-                "+faststart",
-                "-f",
-                "mp4",
-            ])
+            .args(["-avoid_negative_ts", "make_zero", "-f", "mp4"])
             .arg(output)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
