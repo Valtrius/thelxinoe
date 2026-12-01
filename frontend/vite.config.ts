@@ -4,8 +4,9 @@ import tailwind from '@tailwindcss/vite';
 import { fileURLToPath } from 'node:url';
 import { offlinePage } from './offline-page.mjs';
 import { apiVersion } from './api-version.mjs';
+import { serviceWorker } from './service-worker.mjs';
 export default defineConfig({
-  plugins: [svelte(), tailwind(), offlinePage()],
+  plugins: [svelte(), tailwind(), offlinePage(), serviceWorker()],
   define: { __THELXINOE_API_VERSION__: JSON.stringify(apiVersion()) },
   resolve: {
     alias: {

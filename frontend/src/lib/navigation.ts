@@ -12,6 +12,7 @@ export const sectionNames = [
   'Twitch',
   'Kick',
   'Statistics',
+  'On this device',
   'Settings',
 ] as const;
 export type Section = (typeof sectionNames)[number];
@@ -160,6 +161,7 @@ export function readRoute(url: URL, fallback: AppRoute = homeRoute): AppRoute {
         }
       : base;
   }
+  if (parts[0] === 'device') return { ...base, section: 'On this device' };
   if (parts[0] === 'statistics')
     return {
       ...base,
@@ -196,6 +198,8 @@ export function allowedRoute(
     !providers[provider as keyof ProviderAvailability]
   )
     return { ...homeRoute };
+  // The desktop app plays from the server through MPV.
+  if (route.section === 'On this device' && desktop) return { ...homeRoute };
   if (route.section !== 'Settings') return route;
   if (
     (adminSettings as readonly string[]).includes(route.settings) &&
@@ -241,6 +245,9 @@ export function routeHref(route: AppRoute): string {
     case 'Twitch':
     case 'Kick':
       path = `online/${route.section.toLowerCase()}${route.watchlist ? '/watchlists/' + route.watchlist : ''}`;
+      break;
+    case 'On this device':
+      path = 'device';
       break;
     case 'Statistics':
       path = 'statistics';

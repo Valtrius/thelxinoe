@@ -18,7 +18,7 @@ use thelxinoe_core::{Capability, now};
 
 pub(crate) use storage::delete_provider;
 pub(crate) use storage::finish_stale;
-pub(crate) use storage::record;
+pub(crate) use storage::{record, record_between};
 #[derive(Deserialize, Default)]
 pub struct Filter {
     before: Option<String>,

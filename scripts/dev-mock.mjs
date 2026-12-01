@@ -2,6 +2,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { WebSocketServer } from 'ws';
 import { createReadStream, existsSync, statSync } from 'node:fs';
+import { pipeline, Transform } from 'node:stream';
 import { artwork } from './density-fixtures.mjs';
 import { createMockState, installMockApi } from './mock/api.mjs';
 import { archiveMovies } from './mock/data.mjs';
@@ -90,6 +91,14 @@ const server = await preview({
       configurePreviewServer(vite) {
         // Run before the SPA fallback and never forward requests to real services.
         vite.middlewares.use(async (req, res, next) => {
+          // A device copy receives the preview sample and its subtitles.
+          const copyRate = req.url?.startsWith('/api/v1/device-copies/file?')
+            ? state.deviceCopyRate
+            : null;
+          if (req.url?.startsWith('/api/v1/device-copies/file?'))
+            req.url = '/mock-media/sample.mp4';
+          if (req.url?.startsWith('/api/v1/device-copies/subtitles/'))
+            req.url = '/mock-media/english.vtt';
           if (req.url?.startsWith('/mock-media/')) {
             if (req.url === '/mock-media/english.vtt') {
               res.writeHead(200, { 'Content-Type': 'text/vtt' });
@@ -133,6 +142,24 @@ const server = await preview({
                 : {}),
             });
             if (req.method === 'HEAD') return res.end();
+            if (copyRate) {
+              // A tenth of the rate every 100 ms.
+              const throttle = new Transform({
+                transform(chunk, _encoding, done) {
+                  setTimeout(() => done(null, chunk), 100);
+                },
+              });
+              return pipeline(
+                createReadStream(samplePath, {
+                  start,
+                  end,
+                  highWaterMark: Math.ceil(copyRate / 10),
+                }),
+                throttle,
+                res,
+                () => {},
+              );
+            }
             return createReadStream(samplePath, { start, end }).pipe(res);
           }
           if (/^\/(movie|tv)\/\d+\/?(?:\?.*)?$/.test(req.url ?? '')) {
@@ -213,6 +240,13 @@ const server = await preview({
               state = createMockState();
               unhandled.length = 0;
               events.emit('server.reconnected', {});
+            }
+            if (req.url === '/__mock/device-copies' && req.method === 'POST') {
+              let raw = '';
+              for await (const chunk of req) raw += chunk;
+              state.deviceCopyRate = JSON.parse(raw || '{}').rate ?? null;
+              res.writeHead(200, { 'Content-Type': 'application/json' });
+              return res.end(JSON.stringify({ rate: state.deviceCopyRate }));
             }
             if (req.url === '/__mock/auth') {
               state.signedIn = true;

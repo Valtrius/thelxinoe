@@ -172,6 +172,10 @@
         />
       {:catch error}{@render failed(error)}{/await}
     {/key}
+  {:else if route.section === 'On this device'}
+    {#await pages.device()}{@render loading()}{:then { default: DevicePage }}
+      <DevicePage {play} />
+    {:catch error}{@render failed(error)}{/await}
   {:else if route.section === 'Statistics'}
     {#await pages.statistics()}{@render loading()}{:then { default: StatisticsView }}
       <StatisticsView

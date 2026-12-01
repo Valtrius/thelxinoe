@@ -292,7 +292,11 @@ fn shown(track: &Track, burn: bool) -> bool {
 }
 /// Chooses the audio and subtitle tracks the client left unset from the viewer's preferences,
 /// and refuses a subtitle the client cannot show.
-fn select_tracks(tracks: &[Track], prefs: &Preferences, options: &mut Options) -> Result<()> {
+pub(crate) fn select_tracks(
+    tracks: &[Track],
+    prefs: &Preferences,
+    options: &mut Options,
+) -> Result<()> {
     if options.audio.is_none() {
         options.audio = tracks
             .iter()

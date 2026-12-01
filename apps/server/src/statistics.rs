@@ -66,7 +66,7 @@ struct Snapshot {
     content_type: String,
 }
 
-pub(crate) use storage::record;
+pub(crate) use storage::{record, record_span};
 
 #[cfg(test)]
 use storage::{record_at, source};

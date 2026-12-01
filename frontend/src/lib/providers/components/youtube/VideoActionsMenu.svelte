@@ -11,6 +11,7 @@
     Eye,
     EyeOff,
     ExternalLink,
+    HardDriveDownload,
     ListMinus,
     ListPlus,
     Pin,
@@ -32,6 +33,8 @@
     youtubeCardShortcutOptions,
   } from '../../youtube-card-shortcuts';
   import CardShortcutButton from '../ui/CardShortcutButton.svelte';
+  import { deviceCopies } from '../../../device-copies/copies.svelte';
+  import { youtubeThumbnailUrl } from '../../utils';
   import type { YoutubeVideoPresentation } from '../../youtube-video-presentation';
   let {
     presentation,
@@ -70,6 +73,7 @@
   const isBusy = $derived(presentation.isBusy);
   const tracksVideoProgress = $derived(presentation.tracksVideoProgress);
   const downloadLabel = $derived(presentation.downloadLabel);
+  const deviceCopy = $derived(deviceCopies.get(`youtube:${video.videoId}`));
   const defaultWatchlist = $derived(
     watchlists.find((watchlist) => watchlist.isDefault),
   );
@@ -582,6 +586,28 @@
               downloadBusy,
             )}
           {/if}
+        {/if}
+        {#if tracksVideoProgress && deviceCopies.active}
+          <button
+            class={menuItemClass}
+            type="button"
+            disabled={!deviceCopy && !downloadsEnabled}
+            onclick={() =>
+              run((item) =>
+                deviceCopy
+                  ? void deviceCopies.remove(deviceCopy.media_id)
+                  : void deviceCopies.save({
+                      id: `youtube:${item.videoId}`,
+                      kind: 'youtube',
+                      title: item.title,
+                      detail: item.channelName,
+                      artwork:
+                        youtubeThumbnailUrl(item.thumbnailUrl) ?? undefined,
+                    }),
+              )}
+            >{#if !deviceCopy}<HardDriveDownload />Save to device{:else if deviceCopy.state === 'complete'}<Trash2
+              />Delete from device{:else}<X />Stop saving to device{/if}</button
+          >
         {/if}
         {#if tracksVideoProgress}
           <button

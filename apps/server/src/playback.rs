@@ -38,7 +38,7 @@ pub(crate) async fn idle(state: &AppState) -> anyhow::Result<bool> {
 pub(crate) async fn playing(state: &AppState) -> anyhow::Result<bool> {
     storage::playing(&state.db).await
 }
-async fn user_preferences(state: &AppState, p: &Principal) -> Result<Preferences> {
+pub(crate) async fn user_preferences(state: &AppState, p: &Principal) -> Result<Preferences> {
     let user = p.user.id.clone();
     Ok(storage::user_preferences(user, &state.db)
         .await?
@@ -387,16 +387,25 @@ pub async fn subtitle(
     Path((id, track)): Path<(String, String)>,
     Query(grant): Query<SubtitleQuery>,
 ) -> Result<Response> {
+    let (_, session) = from_grant(&state, &id, &grant.grant).await?;
+    let source = current_source(&state, &session).await?;
+    subtitle_file(&state, &source, &track, grant.format.as_deref()).await
+}
+/// Text subtitle `track` of `source`, converted to `format`: WebVTT unless asked otherwise.
+pub(crate) async fn subtitle_file(
+    state: &AppState,
+    source: &Source,
+    track: &str,
+    format: Option<&str>,
+) -> Result<Response> {
     // A styled track also keeps its own format, for a client that renders its styles.
-    let (format, content_type, limit) = match grant.format.as_deref().unwrap_or("vtt") {
+    let (format, content_type, limit) = match format.unwrap_or("vtt") {
         "vtt" => ("webvtt", "text/vtt; charset=utf-8", 8),
         "srt" => ("srt", "application/x-subrip; charset=utf-8", 8),
         "ass" => ("ass", "text/x-ssa; charset=utf-8", 32),
         _ => return Err(ApiError::bad("Unsupported subtitle format")),
     };
     let limit: u64 = limit * 1024 * 1024;
-    let (_, session) = from_grant(&state, &id, &grant.grant).await?;
-    let source = current_source(&state, &session).await?;
     let track = source
         .tracks()
         .await?
@@ -408,7 +417,7 @@ pub async fn subtitle(
     }
     let input = match &track.path {
         Some(path) => path.clone(),
-        None => crate::subtitles::track(&state, &source, &track)
+        None => crate::subtitles::track(state, source, &track)
             .await
             .map_err(|error| {
                 tracing::warn!(file = %source.id, "Subtitle extraction failed: {error:#}");

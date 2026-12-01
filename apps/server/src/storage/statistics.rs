@@ -71,11 +71,81 @@ pub(super) fn record_at(
         "UPDATE playback_sessions SET reported_at_ms=?2,client_active_seconds=?3 WHERE id=?1",
         params![playback, at, counter],
     )?;
+    credit(
+        tx,
+        Played {
+            user: &user,
+            media: &media,
+            duration,
+            position: input.position,
+            state: &input.state,
+        },
+        seconds,
+        since,
+        at,
+    )
+}
 
+/// Records playback `playback` that happened between `since` and `at`, in milliseconds,
+/// away from the server: `active_seconds` of it count, at most the time between them.
+pub(crate) fn record_span(
+    tx: &rusqlite::Transaction<'_>,
+    playback: &str,
+    position: f64,
+    active_seconds: f64,
+    since: i64,
+    at: i64,
+) -> anyhow::Result<f64> {
+    let (user, media, duration): (String, String, f64) = tx.query_row(
+        "SELECT user_id,COALESCE(media_id,'youtube:'||youtube_video_id,live_media_id),duration FROM playback_sessions WHERE id=?1",
+        [playback],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    let seconds = active_seconds.clamp(0.0, (at - since).max(0) as f64 / 1000.0);
+    credit(
+        tx,
+        Played {
+            user: &user,
+            media: &media,
+            duration,
+            position,
+            state: "stopped",
+        },
+        seconds,
+        since,
+        at,
+    )
+}
+
+/// The played item and where a report left it.
+struct Played<'a> {
+    user: &'a str,
+    media: &'a str,
+    duration: f64,
+    position: f64,
+    state: &'a str,
+}
+
+/// Credits `seconds` of `played` to the minutes between `since` and `at`.
+fn credit(
+    tx: &rusqlite::Transaction<'_>,
+    played: Played<'_>,
+    seconds: f64,
+    since: i64,
+    at: i64,
+) -> anyhow::Result<f64> {
+    let Played {
+        user,
+        media,
+        duration,
+        position,
+        state,
+    } = played;
+    let media = media.to_owned();
     let source = source(&media);
     // Prepared/prefetched or cancelled media has not been played. In particular,
     // restoring a nonzero resume point alone does not count as a new start.
-    if input.state != "playing"
+    if state != "playing"
         && seconds == 0.0
         && tx
             .query_row(&source.statistic("1"), params![user, media], |_| Ok(()))
@@ -124,8 +194,8 @@ pub(super) fn record_at(
     };
     let timestamp = at / 1000;
     tx.execute("INSERT INTO playback_statistics VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?9,?10,?11)
-        ON CONFLICT(user_id,platform,media_id) DO UPDATE SET last_played_at=excluded.last_played_at,media_title=excluded.media_title,channel_id=excluded.channel_id,channel_name=excluded.channel_name,category_name=excluded.category_name,content_type=excluded.content_type,duration=excluded.duration,completed=MAX(completed,excluded.completed)",
-        params![user,s.platform,media,s.title,s.channel,s.name,s.category,s.content_type,timestamp,duration,duration>0.0 && crate::watching::finished(input.position,duration)])?;
+        ON CONFLICT(user_id,platform,media_id) DO UPDATE SET first_played_at=MIN(first_played_at,excluded.first_played_at),last_played_at=MAX(last_played_at,excluded.last_played_at),media_title=excluded.media_title,channel_id=excluded.channel_id,channel_name=excluded.channel_name,category_name=excluded.category_name,content_type=excluded.content_type,duration=excluded.duration,completed=MAX(completed,excluded.completed)",
+        params![user,s.platform,media,s.title,s.channel,s.name,s.category,s.content_type,timestamp,duration,duration>0.0 && crate::watching::finished(position,duration)])?;
     // Split intervals crossing minutes, hours and local dates instead of
     // attributing an entire long session to the day on which it started.
     let mut cursor = since;

@@ -13,6 +13,7 @@
     type Section,
   } from '../navigation';
   import { providers as availability } from '../providers/availability';
+  import { deviceCopies } from '../device-copies/copies.svelte';
   let {
     section,
     collapsed,
@@ -161,6 +162,20 @@
         >{/each}
     </nav>
     <div class="sidebar-bottom mt-auto shrink-0 pb-2">
+      {#if deviceCopies.items.length}<SidebarButton
+          label="On this device"
+          {collapsed}
+          aria-label="On this device"
+          title={collapsed ? 'On this device' : undefined}
+          active={section === 'On this device'}
+          href={routeHref(sectionRoute('On this device'))}
+          onclick={(event) => {
+            if (followLink(event)) {
+              event.preventDefault();
+              navigate('On this device');
+            }
+          }}><SectionIcon section="On this device" /></SidebarButton
+        >{/if}
       <SidebarButton
         label="Statistics"
         {collapsed}

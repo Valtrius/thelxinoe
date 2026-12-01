@@ -18,6 +18,7 @@ export default defineConfig({
     'mobile-player.spec.ts',
     'music-playlists.spec.ts',
     'mock-music.spec.ts',
+    'device-copies.spec.ts',
   ],
   timeout: 120000,
   expect: { timeout: 15000 },
@@ -28,6 +29,8 @@ export default defineConfig({
     viewport: { width: 1440, height: 1000 },
     actionTimeout: 15000,
     navigationTimeout: 15000,
+    // The service worker answers asset requests that tests route themselves.
+    serviceWorkers: 'block',
     trace: 'retain-on-failure',
   },
   webServer: {

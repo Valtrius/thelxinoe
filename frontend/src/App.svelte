@@ -19,6 +19,7 @@
   import { onMount, tick, untrack } from 'svelte';
   import { SvelteMap, SvelteURL } from 'svelte/reactivity';
   import {
+    pages,
     players,
     prefetchVideoPlayer,
     preloadFirstPage,
@@ -142,6 +143,8 @@
   import SharedVideo from './lib/providers/components/youtube/SharedVideo.svelte';
   import { forgetSeerrStatus } from './lib/seerr/status';
   import { playbackProgress } from './lib/providers/youtube-progress';
+  import { deviceCopies } from './lib/device-copies/copies.svelte';
+  import DownloadDock from './lib/device-copies/DownloadDock.svelte';
   import {
     providers,
     loadProviders,
@@ -152,6 +155,7 @@
   // beside MPV videos.
   let music = $state<MediaChoice | null>(null);
   let dockHeight = $state(0);
+  let downloadsHeight = $state(0);
   // Counts music launches, so one still loading the dock can be superseded.
   let musicLaunch = 0;
   // Desktop videos play in their own MPV windows; `playing` is the page's
@@ -193,7 +197,9 @@
     setup = $state(false),
     user = $state<User | null>(null),
     error = $state(''),
-    connected = $state(false);
+    connected = $state(false),
+    // The server can't be reached; this device's copies still play.
+    offline = $state(false);
   let authOptions = $state<AuthOptions | null>(null);
   let recoveryToken = $state(
     new URL(location.href).hash.startsWith('#recovery=')
@@ -352,6 +358,7 @@
         if (current) display.timezone = current.timezone;
         user = current;
         if (user) {
+          openDeviceCopies(user);
           await Promise.all([
             loadAppearance(user.id),
             loadDisplayPreferences(),
@@ -368,11 +375,37 @@
           await new Promise((resolve) => setTimeout(resolve, 1000));
           continue;
         }
-        error = String(e);
+        const unreachable = !(e instanceof ApiError) || e.status >= 500;
+        if (unreachable && !desktop && (await deviceCopies.openOffline())) {
+          offline = true;
+          void awaitServer();
+        } else if (!(e instanceof ApiError) && !desktop)
+          location.replace('/offline.html');
+        else error = String(e);
       }
       break;
     }
     loading = false;
+  }
+  function openDeviceCopies(current: User) {
+    if (!desktop)
+      void deviceCopies
+        .open({ server: location.origin, user: current.id })
+        .catch(() => {});
+  }
+  // Back online, the app opens once nothing plays from this device.
+  async function awaitServer() {
+    while (offline) {
+      await new Promise((resolve) => setTimeout(resolve, 10000));
+      if (!offline || playing) continue;
+      try {
+        await api('/health');
+      } catch {
+        continue;
+      }
+      offline = false;
+      await boot();
+    }
   }
   async function loadDisplayPreferences() {
     const ownsSession = captureSession();
@@ -485,6 +518,7 @@
     await startEvents();
     display.timezone = current.timezone;
     user = current;
+    openDeviceCopies(current);
     await Promise.all([
       loadAppearance(user.id),
       loadDisplayPreferences(),
@@ -516,8 +550,15 @@
     }
     if (user) forgetMusic(user.id);
     teardownSession();
+    void deviceCopies.close(true);
+  }
+  // Ending this browser's own session signs it out, like signing out does.
+  function sessionRevoked() {
+    teardownSession();
+    void deviceCopies.close(true);
   }
   function teardownSession() {
+    void deviceCopies.close(false);
     pageTransition.cancel();
     pendingRoute = undefined;
     stopScrollRestoration();
@@ -984,6 +1025,43 @@
     />
     <p>Connecting to your library…</p>
   </AuthLayout>
+{:else if offline}
+  <div class="flex h-dvh flex-col overflow-hidden">
+    <header
+      class="flex shrink-0 items-center gap-2.5 border-b border-line bg-background/88 px-4 py-2.5"
+    >
+      <h1
+        class="m-0 mr-auto flex min-w-0 items-center gap-2.5 text-[17px] leading-6"
+      >
+        <SectionIcon section="On this device" /><span class="truncate"
+          >On this device</span
+        >
+      </h1>
+      <span
+        class="inline-flex items-center gap-1.75 text-[10px] whitespace-nowrap text-muted"
+        ><i class="size-1.25 rounded-full bg-warning"></i>Server unreachable</span
+      >
+    </header>
+    <div class="min-h-0 flex-1 overflow-y-auto p-6 compact:p-3">
+      {#if playing}<div
+          class="-mx-6 -mt-6 mb-6 compact:-mx-3 compact:-mt-3 compact:mb-3"
+        >
+          {#await players.video()}<p role="status">
+              Loading player…
+            </p>{:then { default: Player }}<Player
+              choice={playing}
+              closed={() => (playing = null)}
+            />{:catch error}<Notice role="alert" variant="error"
+              >{String(error)}</Notice
+            >{/await}
+        </div>{/if}
+      {#await pages.device() then { default: DevicePage }}<DevicePage
+          play={(choice) => (playing = choice)}
+        />{:catch error}<Notice role="alert" variant="error"
+          >{String(error)}</Notice
+        >{/await}
+    </div>
+  </div>
 {:else if updateRequired}
   <AuthLayout>
     <h1>Update required</h1>
@@ -1085,7 +1163,7 @@
       class="content flex min-w-0 flex-1 flex-col overflow-hidden compact:pt-(--mobile-player-height)"
       bind:this={main}
       style:--mobile-player-height={`${compact ? pinnedPlayerHeight : 0}px`}
-      style:--music-dock-height={`${music ? dockHeight : 0}px`}
+      style:--docks-height={`${(music ? dockHeight : 0) + (deviceCopies.docked ? downloadsHeight : 0)}px`}
     >
       <header
         class="page-header hidden shrink-0 items-center gap-2.5 border-b border-line bg-background/88 px-3 py-1.5 compact:flex"
@@ -1191,7 +1269,7 @@
             updateFilters={(destination, replace) => {
               if (pageIsCurrent()) updateFilters(destination, replace);
             }}
-            sessionEnded={teardownSession}
+            sessionEnded={sessionRevoked}
             {switchServer}
             profileChanged={(id, avatar) => {
               if (user?.id === id) user = { ...user, avatar };
@@ -1215,6 +1293,13 @@
             />{:catch error}<Notice role="alert" variant="error"
               >{String(error)}</Notice
             >{/await}
+        </div>{/if}
+      {#if deviceCopies.docked}<div
+          class="grid shrink-0 grid-cols-[minmax(0,1fr)] grid-rows-[1fr] items-start"
+          bind:clientHeight={downloadsHeight}
+          transition:dockReveal
+        >
+          <DownloadDock play={playMedia} />
         </div>{/if}
     </main>
   </div>
