@@ -438,6 +438,19 @@
                   sonarr={admin && series
                     ? { series, season: season.number }
                     : null}
+                  episodes={season.episodes.flatMap((episode: Episode) =>
+                    episode.id && episode.available
+                      ? [
+                          {
+                            id: episode.id,
+                            kind: 'episode' as const,
+                            title: label(episode),
+                            detail: show,
+                            artwork: episode.stills[0],
+                          },
+                        ]
+                      : [],
+                  )}
                   {changed}
                   watchedChanged={showWatched}
                 />{/key}

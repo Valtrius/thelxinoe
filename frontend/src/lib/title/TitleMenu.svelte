@@ -34,7 +34,10 @@
   import { relativeTime } from '../providers/utils';
   import { showToast } from '../providers/toasts';
   import ReleaseSearch from './ReleaseSearch.svelte';
-  import { deviceCopies } from '../device-copies/copies.svelte';
+  import {
+    deviceCopies,
+    type CopySource,
+  } from '../device-copies/copies.svelte';
   import TitleDialog, { type TitleDialogKind } from './TitleDialog.svelte';
   import { mediaFacts } from './media-facts';
   import {
@@ -70,6 +73,7 @@
     tmdbLink = true,
     sonarr = null,
     radarr = null,
+    episodes = [],
     play,
     changed,
     watchedChanged,
@@ -93,6 +97,8 @@
     sonarr?: { series: string; season: number; episode?: number | null } | null;
     /** The `tmdb:` reference of a movie only Radarr lists. */
     radarr?: string | null;
+    /** The episodes of a season the device can save. */
+    episodes?: CopySource[];
     play?: (fileId: string) => void;
     changed?: () => void;
     /** Called before `changed`, for showing the new state ahead of its reload. */
@@ -116,6 +122,9 @@
   const present = $derived(item?.files?.filter((file) => file.present) ?? []);
   const facts = $derived(present[0] ? mediaFacts(present[0].probe) : null);
   const deviceCopy = $derived(id ? deviceCopies.get(id) : undefined);
+  const unsaved = $derived(
+    episodes.filter((episode) => !deviceCopies.get(episode.id)),
+  );
   // A season or show's Keep covers this item; its own switch has no effect.
   const inherited = $derived(item?.kept_by ?? null);
   const kept = $derived(item ? keptReason(item) : '');
@@ -410,6 +419,15 @@
                       })}
                 >{#if !deviceCopy}<HardDriveDownload />Save to device{:else if deviceCopy.state === 'complete'}<Trash2
                   />Delete from device{:else}<X />Stop saving to device{/if}</DropdownMenu.Item
+              >
+            {/if}
+            {#if kind === 'season' && deviceCopies.active && unsaved.length}
+              <DropdownMenu.Item
+                class={itemClass}
+                onSelect={() => void deviceCopies.save(...unsaved)}
+                ><HardDriveDownload />{unsaved.length < episodes.length
+                  ? `Save ${unsaved.length} more ${unsaved.length === 1 ? 'episode' : 'episodes'} to device`
+                  : 'Save season to device'}</DropdownMenu.Item
               >
             {/if}
             {#if tmdbLink && tmdb && manageable}
