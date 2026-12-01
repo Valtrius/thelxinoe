@@ -60,7 +60,7 @@ for (const episode of [1, 2]) {
         `${root}:/fixtures:rw`,
         '-v',
         `${audioRoot}:/audio:ro`,
-        'thelxinoe-server:0.0.30',
+        'thelxinoe-server:0.0.31',
         '-nostdin',
         '-hide_banner',
         '-loglevel',
