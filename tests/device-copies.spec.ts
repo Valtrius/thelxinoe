@@ -255,3 +255,37 @@ test('a copy the server converts waits for it, then downloads what it prepared',
     true,
   );
 });
+
+test('a season saves its episodes in order, and offers what is missing again', async ({
+  page,
+  request,
+}) => {
+  await request.post('/__mock/device-copies', { data: { rate: 500_000 } });
+  await page.goto('/#library/shows/show-0');
+  const menu = page.getByRole('button', {
+    name: 'More actions for Season 1',
+    exact: true,
+  });
+  await menu.click();
+  await page.getByRole('menuitem', { name: 'Save season to device' }).click();
+  const dock = page.getByRole('region', { name: 'Saving to device' });
+  await expect(dock).toContainText('First Contact');
+  await dock.getByRole('button', { name: '3 more queued' }).click();
+  const queued = dock.getByRole('list', { name: 'Queued' });
+  await expect(queued.getByRole('listitem')).toHaveText([
+    /The Crossing/,
+    /The Signal/,
+    /Homeward/,
+  ]);
+
+  await queued.getByRole('button', { name: 'Cancel The Signal' }).click();
+  await expect(queued).not.toContainText('The Signal');
+  await menu.click();
+  await expect(
+    page.getByRole('menuitem', { name: 'Save season to device' }),
+  ).toHaveCount(0);
+  await page
+    .getByRole('menuitem', { name: 'Save 1 more episode to device' })
+    .click();
+  await expect(queued.getByRole('listitem').last()).toContainText('The Signal');
+});

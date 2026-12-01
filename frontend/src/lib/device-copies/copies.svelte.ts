@@ -243,28 +243,45 @@ class DeviceCopies {
     forgetPlayback();
   }
 
-  async save(source: CopySource) {
-    if (!this.owner || this.get(source.id)) return;
-    const copy: DeviceCopy = {
-      media_id: source.id,
-      kind: source.kind,
-      title: source.title,
-      detail: source.detail,
-      file_id: source.fileId,
-      saved_at: Date.now(),
-      state: 'queued',
-      received: 0,
-    };
-    this.items = [copy, ...this.items];
+  /** Saves `sources` the device doesn't have yet; they transfer in this order. */
+  async save(...sources: CopySource[]) {
+    if (!this.owner) return;
+    const now = Date.now();
+    const saved = sources
+      .filter(
+        (source, index) =>
+          !this.get(source.id) &&
+          sources.findIndex((other) => other.id === source.id) === index,
+      )
+      .map((source, index) => ({
+        source,
+        copy: {
+          media_id: source.id,
+          kind: source.kind,
+          title: source.title,
+          detail: source.detail,
+          file_id: source.fileId,
+          saved_at: now + index,
+          state: 'queued',
+          received: 0,
+        } satisfies DeviceCopy,
+      }));
+    if (!saved.length) return;
+    this.items = [...saved.map(({ copy }) => copy).reverse(), ...this.items];
     if (this.transfers) {
-      await this.persist(this.get(copy.media_id)!);
-      if (source.artwork) void this.saveArtwork(copy.media_id, source.artwork);
-    } else {
-      // The tab that transfers takes it from the disk, artwork included.
-      await this.serially(async () => {
+      for (const { source, copy } of saved) {
         await this.persist(this.get(copy.media_id)!);
         if (source.artwork)
-          await this.saveArtwork(copy.media_id, source.artwork);
+          void this.saveArtwork(copy.media_id, source.artwork);
+      }
+    } else {
+      // The tab that transfers takes them from the disk, artwork included.
+      await this.serially(async () => {
+        for (const { source, copy } of saved) {
+          await this.persist(this.get(copy.media_id)!);
+          if (source.artwork)
+            await this.saveArtwork(copy.media_id, source.artwork);
+        }
       });
       this.announce();
     }
