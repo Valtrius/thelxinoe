@@ -25,6 +25,9 @@ pub struct Start {
     media_id: String,
     file_id: Option<String>,
     options: Options,
+    /// The device already waits for this YouTube video's download.
+    #[serde(default)]
+    waiting: bool,
 }
 
 /// Describes the file a device copy of a movie, episode or YouTube video receives. A YouTube
@@ -42,8 +45,19 @@ pub async fn start(
             Err(error) if error.0 == StatusCode::CONFLICT => {
                 let requested =
                     !storage::wanted(&state.db, p.user.id.clone(), video.to_owned()).await?;
-                let _queued =
-                    crate::online::downloads::request_for(&state, &p, video.to_owned()).await?;
+                // A device that asks again leaves the retries to the server; requesting the
+                // download anew would start it over at once.
+                match storage::download(&state.db, video.to_owned()).await? {
+                    storage::Download::Ended(error) if input.waiting => {
+                        return Err(ApiError(StatusCode::CONFLICT, "download_failed", error));
+                    }
+                    storage::Download::Pending if input.waiting => {}
+                    _ => {
+                        let _queued =
+                            crate::online::downloads::request_for(&state, &p, video.to_owned())
+                                .await?;
+                    }
+                }
                 return Ok(Json(json!({"state":"waiting","requested":requested})));
             }
             Err(error) => return Err(error),
@@ -63,10 +77,11 @@ async fn describe(
     source: Source,
     mut options: Options,
 ) -> Result<Value> {
+    // Changed on disk before the library noticed: the device asks again after the rescan.
     source
         .validate()
         .await
-        .map_err(|e| ApiError::conflict(e.to_string()))?;
+        .map_err(|e| ApiError(StatusCode::CONFLICT, "media_replaced", e.to_string()))?;
     let duration = source.duration();
     if duration <= 0.0 || !duration.is_finite() {
         return Err(ApiError::conflict(
@@ -93,6 +108,8 @@ async fn describe(
         .filter(|t| t.kind == "subtitle" && t.supported)
         .map(|t| json!({"id":t.id,"language":t.language,"title":t.title,"forced":t.forced}))
         .collect();
+    // Shown without subtitles turned on, as playback from the server does.
+    let forced = thelxinoe_playback::forced_subtitle(&tracks, options.audio).map(|t| &t.id);
     Ok(json!({
         "state": "ready",
         "media_id": source.media_id,
@@ -104,6 +121,7 @@ async fn describe(
         "video": source.video_codec().is_some(),
         "chapters": thelxinoe_playback::chapters(&source.probe),
         "subtitles": subtitles,
+        "forced_subtitle": forced,
     }))
 }
 

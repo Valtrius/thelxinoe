@@ -199,6 +199,7 @@ async fn a_device_copies_a_file_it_plays_as_it_is_with_its_subtitles() {
     assert!(size > 1000);
     let subtitle = copy["subtitles"][0]["id"].as_str().unwrap().to_owned();
     assert_eq!(copy["subtitles"][0]["language"], "en");
+    assert_eq!(copy["forced_subtitle"], Value::Null);
 
     let file = format!(
         "/api/v1/device-copies/file?{}",
@@ -251,6 +252,16 @@ async fn a_device_copies_a_file_it_plays_as_it_is_with_its_subtitles() {
     assert_eq!(status, StatusCode::CONFLICT);
     let error: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(error["error"]["code"], "media_replaced");
+    // Until the library notices, asking for the copy again waits for it.
+    let (status, error) = server
+        .json(
+            "POST",
+            "/api/v1/device-copies",
+            json!({"media_id":server.media,"options":options(json!(["mp4"]))}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(error["error"]["code"], "media_replaced");
 }
 
 #[tokio::test]
@@ -265,6 +276,38 @@ async fn a_file_the_device_cannot_play_as_it_is_waits_for_conversion() {
         .await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(error["error"]["code"], "conversion_required");
+}
+
+#[tokio::test]
+async fn a_device_waiting_for_a_youtube_download_leaves_its_retries_to_the_server() {
+    let server = server().await;
+    server.state.db.write("test.youtube", |db| {
+        db.execute("INSERT INTO youtube_videos(user_id,video_id,channel_id,title,privacy,duration) VALUES('user','aaaaaaaaaaa','channel','Video','public',18)", [])?;
+        db.execute("INSERT INTO youtube_download_requests(user_id,video_id,requested_at) VALUES('user','aaaaaaaaaaa',1)", [])?;
+        db.execute("INSERT INTO youtube_downloads(video_id,generation,state,tools,error,retries,retry_at,requested_at,updated_at) VALUES('aaaaaaaaaaa','g','network_blocked','{}','Blocked',1,?1,1,1)", [now() + 3600])?;
+        Ok(())
+    }).await.unwrap();
+    let start =
+        json!({"media_id":"youtube:aaaaaaaaaaa","waiting":true,"options":options(json!(["mp4"]))});
+    let (status, answer) = server
+        .json("POST", "/api/v1/device-copies", start.clone())
+        .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["state"], "waiting");
+    let state: String = server
+        .read("SELECT state||':'||retries FROM youtube_downloads")
+        .await;
+    assert_eq!(state, "network_blocked:1");
+
+    // A download that won't be retried fails the copy.
+    server.state.db.write("test.youtube", |db| {
+        db.execute("UPDATE youtube_downloads SET state='unavailable',error='Unavailable',retry_at=NULL", [])?;
+        Ok(())
+    }).await.unwrap();
+    let (status, error) = server.json("POST", "/api/v1/device-copies", start).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(error["error"]["code"], "download_failed");
+    assert_eq!(error["error"]["message"], "Unavailable");
 }
 
 #[tokio::test]

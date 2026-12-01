@@ -105,17 +105,19 @@ export function copySessions(
   let span: PlayedSpan | undefined;
   let recordedAt = Date.now();
   let recordedSeconds = 0;
+  // The server took the report that ended this playback.
+  let ended = false;
   function keep(report: ProgressReport) {
+    const active = Math.max(0, (report.active_seconds ?? 0) - recordedSeconds);
     span = {
       id: span?.id ?? crypto.randomUUID(),
       ...fields,
       started_at: span?.started_at ?? recordedAt,
-      ended_at: Date.now(),
+      // A pause doesn't stretch the span over time nobody watched.
+      ended_at:
+        span && active <= span.active_seconds ? span.ended_at : Date.now(),
       position: report.position,
-      active_seconds: Math.max(
-        0,
-        (report.active_seconds ?? 0) - recordedSeconds,
-      ),
+      active_seconds: active,
       open: report.state !== 'stopped',
     };
     recordSpan(span);
@@ -161,11 +163,16 @@ export function copySessions(
         if (finished(position, fields.duration)) position = 0;
       }
       recordedAt = Date.now();
-      const selected = preferences.subtitles
-        ? (subtitles.find(
-            (subtitle) => subtitle.language === preferences.subtitle_language,
-          )?.id ?? null)
-        : null;
+      const selected =
+        (preferences.subtitles
+          ? subtitles.find(
+              (subtitle) => subtitle.language === preferences.subtitle_language,
+            )
+          : undefined
+        )?.id ??
+        subtitles.find((subtitle) => subtitle.id === copy.forced_subtitle)
+          ?.id ??
+        null;
       return {
         id,
         local: true,
@@ -210,10 +217,18 @@ export function copySessions(
           if (accepted) {
             recordedAt = Date.now();
             recordedSeconds = report.active_seconds ?? recordedSeconds;
+            ended = report.state === 'stopped';
             if (span) dropSpan(span.id);
             span = undefined;
             return;
           }
+          // Closing the player after its end reports the end again.
+          if (
+            ended &&
+            report.state === 'stopped' &&
+            (report.active_seconds ?? 0) <= recordedSeconds
+          )
+            return;
           // The server stopped the session, as it does one that went quiet.
           online = false;
         } catch (error) {

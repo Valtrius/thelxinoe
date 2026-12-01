@@ -41,6 +41,7 @@ type Described =
       video: boolean;
       chapters: Chapter[];
       subtitles: CopySubtitle[];
+      forced_subtitle: string | null;
     };
 export type CopySettings = {
   /** Copies also download over mobile data. */
@@ -334,6 +335,12 @@ class DeviceCopies {
     };
     window.addEventListener('online', wake);
     connection()?.addEventListener('change', wake);
+    // Changed in another tab.
+    window.addEventListener('storage', (event) => {
+      if (event.key !== settingsKey) return;
+      this.settings = readSettings();
+      this.wake?.();
+    });
   }
   /** Follows what the browser's other tabs do with the copies. */
   private connect() {
@@ -551,6 +558,7 @@ class DeviceCopies {
       described = await api<Described>('/device-copies', 'POST', {
         media_id: copy.media_id,
         file_id: copy.file_id,
+        waiting: copy.state === 'waiting',
         options: {
           quality: preferences.quality,
           audio: null,
@@ -560,7 +568,12 @@ class DeviceCopies {
       });
     } catch (error) {
       if (epoch !== this.epoch) return 0;
-      if (offline(error) || (error as ApiError).status >= 500) {
+      if (
+        offline(error) ||
+        (error as ApiError).status >= 500 ||
+        // Until the server's library notices the new file.
+        (error as ApiError).code === 'media_replaced'
+      ) {
         this.hold(copy.media_id, 'Waiting for the server');
         return retryDelay;
       }
@@ -592,6 +605,7 @@ class DeviceCopies {
       video: described.video,
       chapters: described.chapters,
       subtitles: described.subtitles,
+      forced_subtitle: described.forced_subtitle ?? undefined,
     } satisfies Partial<DeviceCopy>);
     this.hold(copy.media_id);
     await this.persist(copy);

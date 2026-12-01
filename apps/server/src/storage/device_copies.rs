@@ -15,6 +15,33 @@ pub(super) async fn wanted(db: &Database, user: String, video: String) -> anyhow
     .await
 }
 
+/// Where the download of a YouTube video stands.
+pub(super) enum Download {
+    Missing,
+    /// Queued, under way or waiting to retry.
+    Pending,
+    /// Failed for good, with what users are told.
+    Ended(String),
+}
+pub(super) async fn download(db: &Database, video: String) -> anyhow::Result<Download> {
+    db.read("device_copies.download", move |db| {
+        Ok(db
+            .query_row(
+                "SELECT state IN ('failed','unavailable','extractor_authentication_required','network_blocked') AND retry_at IS NULL,error FROM youtube_downloads WHERE video_id=?1",
+                [video],
+                |r| Ok((r.get::<_, bool>(0)?, r.get::<_, Option<String>>(1)?)),
+            )
+            .optional()?
+            .map_or(Download::Missing, |(ended, error)| match ended {
+                true => Download::Ended(
+                    error.unwrap_or_else(|| "The server could not download this video".into()),
+                ),
+                false => Download::Pending,
+            }))
+    })
+    .await
+}
+
 pub(super) async fn withdraw(db: &Database, user: String, video: String) -> anyhow::Result<()> {
     db.write("device_copies.withdraw", move |db| {
         db.execute(

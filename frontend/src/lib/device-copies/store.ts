@@ -32,6 +32,8 @@ export type DeviceCopy = {
   video?: boolean;
   chapters?: Chapter[];
   subtitles?: CopySubtitle[];
+  /** The subtitle shown when subtitles are off. */
+  forced_subtitle?: string;
   artwork?: boolean;
 };
 /** Who the copies of this browser belong to. */
