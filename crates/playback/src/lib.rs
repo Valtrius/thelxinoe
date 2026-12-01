@@ -1,4 +1,5 @@
 mod cache;
+mod device;
 mod dynamic_range;
 pub use dynamic_range::{needs_tone_mapping, video_range};
 mod hardware;

@@ -1,0 +1,290 @@
+//! Files the server converts for device copies, one at a time. They live in memory and in
+//! the cache only: a restart forgets them, and the devices ask again.
+use crate::AppState;
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+use thelxinoe_playback::{Options, Source};
+use tokio::sync::Notify;
+
+/// How long a prepared file waits for its device to come back for it.
+const KEPT: Duration = Duration::from_secs(24 * 60 * 60);
+/// How long a file stays once its device received its end.
+const KEPT_FETCHED: Duration = Duration::from_secs(10 * 60);
+/// Free space a preparation leaves on the server beyond its source's size.
+const SPARE: u64 = 1024 * 1024 * 1024;
+
+/// Where the preparation of a device copy stands.
+pub(super) enum Prepared {
+    /// Waiting for its turn or under way: the share of the media written, once known.
+    Preparing(Option<f64>),
+    Ready {
+        id: String,
+        size: u64,
+    },
+    Failed(String),
+}
+
+enum Stage {
+    Queued,
+    Running(f64),
+    Ready(u64),
+    Failed(String),
+}
+struct Job {
+    id: String,
+    user: String,
+    source: Source,
+    options: Options,
+    mode: &'static str,
+    stage: Stage,
+    used: Instant,
+    fetched: bool,
+}
+impl Job {
+    fn path(&self, root: &Path) -> PathBuf {
+        root.join(format!("{}.mp4", self.id))
+    }
+    fn expired(&self, now: Instant) -> bool {
+        now.duration_since(self.used) > if self.fetched { KEPT_FETCHED } else { KEPT }
+    }
+}
+
+pub struct Preparations {
+    root: PathBuf,
+    /// By user, file and conversion.
+    jobs: Mutex<HashMap<String, Job>>,
+    wake: Notify,
+    /// Stops the preparation under way, by its ID.
+    running: Mutex<Option<(String, tokio::task::AbortHandle)>>,
+}
+impl Preparations {
+    pub fn open(cache: &Path) -> anyhow::Result<Self> {
+        let root = cache.join("device-copies");
+        // Only this subtree of the cache is ours, and nothing in it outlives the server.
+        if root.exists() {
+            std::fs::remove_dir_all(&root)?;
+        }
+        std::fs::create_dir_all(&root)?;
+        Ok(Self {
+            root,
+            jobs: Mutex::default(),
+            wake: Notify::new(),
+            running: Mutex::default(),
+        })
+    }
+
+    /// The file `user` receives of `source`, as `mode` converts it for `options`: queued for
+    /// preparation the first time it is asked for.
+    pub(super) fn prepare(
+        &self,
+        user: &str,
+        source: &Source,
+        options: &Options,
+        mode: &'static str,
+    ) -> Prepared {
+        let key = format!(
+            "{user}\n{}\n{}\n{mode}\n{}",
+            source.id,
+            source.generation,
+            serde_json::to_string(options).unwrap_or_default()
+        );
+        let mut jobs = self.jobs.lock().unwrap();
+        let job = jobs.entry(key.clone()).or_insert_with(|| {
+            self.wake.notify_one();
+            Job {
+                id: thelxinoe_core::id(),
+                user: user.to_owned(),
+                source: source.clone(),
+                options: options.clone(),
+                mode,
+                stage: Stage::Queued,
+                used: Instant::now(),
+                fetched: false,
+            }
+        });
+        job.used = Instant::now();
+        match &job.stage {
+            Stage::Queued => Prepared::Preparing(None),
+            Stage::Running(seconds) => Prepared::Preparing(
+                (*seconds > 0.0).then(|| (seconds / source.duration()).clamp(0.0, 1.0)),
+            ),
+            Stage::Ready(size) => Prepared::Ready {
+                id: job.id.clone(),
+                size: *size,
+            },
+            // Told once: asking again prepares it again.
+            Stage::Failed(error) => {
+                let error = error.clone();
+                jobs.remove(&key);
+                Prepared::Failed(error)
+            }
+        }
+    }
+
+    /// The prepared file `id` of `user`, from `source`, read up to byte `end`, or to its end.
+    pub(super) fn file(
+        &self,
+        user: &str,
+        id: &str,
+        source: &Source,
+        end: Option<u64>,
+    ) -> Option<PathBuf> {
+        let mut jobs = self.jobs.lock().unwrap();
+        let job = jobs.values_mut().find(|job| {
+            job.id == id
+                && job.user == user
+                && job.source.id == source.id
+                && job.source.generation == source.generation
+                && matches!(job.stage, Stage::Ready(_))
+        })?;
+        let Stage::Ready(size) = job.stage else {
+            return None;
+        };
+        job.used = Instant::now();
+        job.fetched |= end.is_none_or(|end| end + 1 >= size);
+        Some(job.path(&self.root))
+    }
+
+    /// Drops what `user` had prepared of `media`, stopping its preparation.
+    pub(super) fn withdraw(&self, user: &str, media: &str) {
+        let removed: Vec<String> = {
+            let mut jobs = self.jobs.lock().unwrap();
+            let keys: Vec<String> = jobs
+                .iter()
+                .filter(|(_, job)| job.user == user && job.source.media_id == media)
+                .map(|(key, _)| key.clone())
+                .collect();
+            keys.iter()
+                .filter_map(|key| jobs.remove(key))
+                .map(|job| job.id)
+                .collect()
+        };
+        self.stop(&removed);
+    }
+
+    fn stop(&self, ids: &[String]) {
+        if let Some((id, task)) = &*self.running.lock().unwrap()
+            && ids.contains(id)
+        {
+            task.abort();
+        }
+        for id in ids {
+            let _ = std::fs::remove_file(self.root.join(format!("{id}.mp4")));
+            let _ = std::fs::remove_file(self.root.join(format!("{id}.part.mp4")));
+        }
+    }
+
+    /// Forgets what no device came back for.
+    fn expire(&self) {
+        let now = Instant::now();
+        let expired: Vec<String> = {
+            let mut jobs = self.jobs.lock().unwrap();
+            let keys: Vec<String> = jobs
+                .iter()
+                .filter(|(_, job)| job.expired(now))
+                .map(|(key, _)| key.clone())
+                .collect();
+            keys.iter()
+                .filter_map(|key| jobs.remove(key))
+                .map(|job| job.id)
+                .collect()
+        };
+        self.stop(&expired);
+    }
+
+    /// The next queued preparation, now running.
+    fn next(&self) -> Option<(String, Source, Options, &'static str)> {
+        let mut jobs = self.jobs.lock().unwrap();
+        let job = jobs
+            .values_mut()
+            .filter(|job| matches!(job.stage, Stage::Queued))
+            .min_by_key(|job| job.used)?;
+        job.stage = Stage::Running(0.0);
+        Some((
+            job.id.clone(),
+            job.source.clone(),
+            job.options.clone(),
+            job.mode,
+        ))
+    }
+
+    fn update(&self, id: &str, stage: Stage) {
+        if let Some(job) = self
+            .jobs
+            .lock()
+            .unwrap()
+            .values_mut()
+            .find(|job| job.id == id)
+        {
+            job.stage = stage;
+        }
+    }
+}
+
+/// Prepares the files devices asked for, one at a time.
+pub async fn run(state: AppState) -> anyhow::Result<()> {
+    let preparations = state.device_preparations.clone();
+    loop {
+        preparations.expire();
+        let Some((id, source, options, mode)) = preparations.next() else {
+            let _ =
+                tokio::time::timeout(Duration::from_secs(60), preparations.wake.notified()).await;
+            continue;
+        };
+        let task = tokio::spawn(prepare(state.clone(), id.clone(), source, options, mode));
+        *preparations.running.lock().unwrap() = Some((id.clone(), task.abort_handle()));
+        let result = task.await;
+        *preparations.running.lock().unwrap() = None;
+        preparations.update(
+            &id,
+            match result {
+                Ok(Ok(size)) => Stage::Ready(size),
+                Ok(Err(error)) => {
+                    tracing::warn!(%error, "A device copy could not be prepared");
+                    Stage::Failed(error.to_string())
+                }
+                // Withdrawn: its job is gone already.
+                Err(_) => continue,
+            },
+        );
+    }
+}
+
+async fn prepare(
+    state: AppState,
+    id: String,
+    source: Source,
+    options: Options,
+    mode: &'static str,
+) -> anyhow::Result<u64> {
+    let preparations = &state.device_preparations;
+    if fs2::available_space(&preparations.root)? < source.size + SPARE {
+        anyhow::bail!("The server doesn't have the free space to prepare this copy");
+    }
+    let part = preparations.root.join(format!("{id}.part.mp4"));
+    let progress = {
+        let preparations = preparations.clone();
+        let id = id.clone();
+        move |seconds: f64| preparations.update(&id, Stage::Running(seconds))
+    };
+    let converted = state
+        .playback
+        .convert_for_device(&id, &source, &options, mode, &part, &progress)
+        .await;
+    if let Err(error) = converted {
+        let _ = tokio::fs::remove_file(&part).await;
+        return Err(error);
+    }
+    // A file replaced meanwhile mixed two files.
+    if source.validate().await.is_err() {
+        let _ = tokio::fs::remove_file(&part).await;
+        anyhow::bail!("The file changed on the server while it was prepared");
+    }
+    let file = preparations.root.join(format!("{id}.mp4"));
+    tokio::fs::rename(&part, &file).await?;
+    Ok(tokio::fs::metadata(&file).await?.len())
+}

@@ -265,17 +265,54 @@ async fn a_device_copies_a_file_it_plays_as_it_is_with_its_subtitles() {
 }
 
 #[tokio::test]
-async fn a_file_the_device_cannot_play_as_it_is_waits_for_conversion() {
+async fn a_file_the_device_cannot_play_as_it_is_is_prepared_on_the_server() {
     let server = server().await;
-    let (status, error) = server
+    tokio::spawn(thelxinoe_server::device_copies::prepare(
+        server.state.clone(),
+    ));
+    let start = json!({"media_id":server.media,"options":options(json!([]))});
+    let (status, copy) = server
+        .json("POST", "/api/v1/device-copies", start.clone())
+        .await;
+    assert_eq!(status, StatusCode::OK, "{copy}");
+    assert_eq!(copy["state"], "preparing");
+    let mut copy = copy;
+    for _ in 0..120 {
+        if copy["state"] != "preparing" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        copy = server
+            .json("POST", "/api/v1/device-copies", start.clone())
+            .await
+            .1;
+    }
+    assert_eq!(copy["state"], "ready", "{copy}");
+    let prepared = copy["prepared"].as_str().unwrap();
+    let size = copy["size"].as_u64().unwrap();
+    let file = format!(
+        "/api/v1/device-copies/file?{}&prepared={prepared}",
+        server.query(&server.generation)
+    );
+    let (status, headers, bytes) = server.call("GET", &file, None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["content-type"], "video/mp4");
+    assert_eq!(bytes.len() as u64, size);
+    assert_eq!(&bytes[4..8], b"ftyp");
+
+    // A cancelled copy takes the prepared file with it.
+    let (status, _) = server
         .json(
             "POST",
-            "/api/v1/device-copies",
-            json!({"media_id":server.media,"options":options(json!([]))}),
+            "/api/v1/device-copies/withdraw",
+            json!({"media_id":server.media,"request":false}),
         )
         .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, bytes) = server.call("GET", &file, None, None).await;
     assert_eq!(status, StatusCode::CONFLICT);
-    assert_eq!(error["error"]["code"], "conversion_required");
+    let error: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(error["error"]["code"], "media_replaced");
 }
 
 #[tokio::test]

@@ -11,6 +11,17 @@ export async function deviceCopiesApi(s, c) {
     const item = s.library.find((item) => item.id === body.media_id);
     if (!item && !body.media_id.startsWith('youtube:'))
       return fail(404, 'Media not found');
+    const asked = (s.deviceCopyPreparations ??= {});
+    asked[body.media_id] = (asked[body.media_id] ?? 0) + 1;
+    const preparing = s.deviceCopyPreparing ?? 0;
+    if (asked[body.media_id] <= preparing)
+      return json({
+        state: 'preparing',
+        progress:
+          asked[body.media_id] === 1
+            ? null
+            : asked[body.media_id] / (preparing + 1),
+      });
     return json({
       state: 'ready',
       media_id: body.media_id,
@@ -24,6 +35,8 @@ export async function deviceCopiesApi(s, c) {
       subtitles: [
         { id: 'eng', language: 'eng', title: 'English', forced: false },
       ],
+      forced_subtitle: null,
+      prepared: preparing ? 'prepared-preview' : null,
     });
   }
   if (path === '/device-copies/withdraw' && method === 'POST')

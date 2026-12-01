@@ -57,7 +57,7 @@ enum Input<'a> {
 }
 pub struct Pipelines {
     pub(crate) scanner: Arc<crate::cache::Scanner>,
-    tools: Runtime,
+    pub(crate) tools: Runtime,
     root: PathBuf,
     running: Mutex<HashMap<String, Running>>,
     slots: Arc<Semaphore>,

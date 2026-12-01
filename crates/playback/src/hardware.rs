@@ -263,6 +263,8 @@ pub(crate) struct Watch {
     first: Arc<Mutex<Option<String>>>,
     gpu: Arc<AtomicBool>,
     frames: Arc<AtomicU64>,
+    /// Microseconds of media written.
+    written: Arc<AtomicU64>,
     /// Closes when the log ends.
     ended: tokio::sync::watch::Receiver<()>,
 }
@@ -273,6 +275,7 @@ impl Watch {
             first: Arc::default(),
             gpu: Arc::default(),
             frames: Arc::default(),
+            written: Arc::default(),
             ended,
         };
         if let Some(stderr) = child.stderr.take() {
@@ -320,7 +323,16 @@ impl Watch {
             .and_then(|n| n.trim().parse().ok())
         {
             self.frames.fetch_max(frames, Ordering::Relaxed);
+        } else if let Some(written) = line
+            .strip_prefix("out_time_us=")
+            .and_then(|n| n.trim().parse().ok())
+        {
+            self.written.fetch_max(written, Ordering::Relaxed);
         }
+    }
+    /// The seconds of media written so far.
+    pub(crate) fn seconds(&self) -> f64 {
+        self.written.load(Ordering::Relaxed) as f64 / 1e6
     }
     /// The log of an FFmpeg that ended, once read.
     async fn ended(&self) {
@@ -351,6 +363,7 @@ impl Watch {
             first: Arc::default(),
             gpu: Arc::default(),
             frames: Arc::default(),
+            written: Arc::default(),
             ended: tokio::sync::watch::channel(()).1,
         };
         log.iter().for_each(|line| watch.log(line));

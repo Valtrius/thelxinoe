@@ -67,6 +67,11 @@ async fn main() -> Result<()> {
         thelxinoe_server::playback::maintain,
     ));
     workers.spawn(supervise(
+        "device copies",
+        state.clone(),
+        thelxinoe_server::device_copies::prepare,
+    ));
+    workers.spawn(supervise(
         "maintenance",
         state.clone(),
         thelxinoe_server::maintenance::run,
