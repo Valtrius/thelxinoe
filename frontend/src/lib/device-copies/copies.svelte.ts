@@ -30,6 +30,8 @@ export type CopySource = {
 };
 type Described =
   | { state: 'waiting'; requested: boolean }
+  /** The server converts the file; `progress` is its share done, once known. */
+  | { state: 'preparing'; progress: number | null }
   | {
       state: 'ready';
       media_id: string;
@@ -42,6 +44,7 @@ type Described =
       chapters: Chapter[];
       subtitles: CopySubtitle[];
       forced_subtitle: string | null;
+      prepared: string | null;
     };
 export type CopySettings = {
   /** Copies also download over mobile data. */
@@ -53,6 +56,8 @@ export type CopySettings = {
 const chunkSize = 16 * 1024 * 1024;
 const settingsKey = 'thelxinoe:device-copies:settings';
 const retryDelay = 15_000;
+/** How often a copy the server converts asks how far it got. */
+const preparingDelay = 5000;
 const finishedFor = 5000;
 const transferLock = 'thelxinoe:device-copies';
 const noSpace = 'Not enough space on this device';
@@ -90,6 +95,7 @@ function query(copy: DeviceCopy) {
     media: copy.media_id,
     file: copy.file_id!,
     generation: copy.generation!,
+    ...(copy.prepared && { prepared: copy.prepared }),
   });
 }
 const offline = (error: unknown) => !(error instanceof ApiError);
@@ -289,11 +295,13 @@ class DeviceCopies {
   async remove(id: string) {
     const copy = this.get(id);
     this.items = this.items.filter((item) => item !== copy);
-    // A request only this copy filed goes with it; a complete copy withdrew it already.
-    if (copy?.requested && copy.state !== 'complete')
-      void api('/device-copies/withdraw', 'POST', { media_id: id }).catch(
-        () => {},
-      );
+    // What the server prepared and a request only this copy filed go with it; a complete
+    // copy withdrew them already.
+    if (copy && copy.state !== 'complete')
+      void api('/device-copies/withdraw', 'POST', {
+        media_id: id,
+        request: Boolean(copy.requested),
+      }).catch(() => {});
     if (!this.transfers && (await this.transferredElsewhere())) {
       this.removing.add(id);
       this.channel?.postMessage({ type: 'remove', id } satisfies CopiesMessage);
@@ -581,7 +589,16 @@ class DeviceCopies {
       await this.persist(copy);
       return 0;
     }
-    if (epoch !== this.epoch || !this.get(copy.media_id)) return 0;
+    if (epoch !== this.epoch) return 0;
+    if (!this.get(copy.media_id)) {
+      // Removed while asking: its withdrawal may have reached the server first.
+      if (described.state !== 'ready' || described.prepared)
+        void api('/device-copies/withdraw', 'POST', {
+          media_id: copy.media_id,
+          request: described.state === 'waiting' && described.requested,
+        }).catch(() => {});
+      return 0;
+    }
     if (described.state === 'waiting') {
       copy.state = 'waiting';
       copy.requested ||= described.requested;
@@ -589,10 +606,22 @@ class DeviceCopies {
       await this.persist(copy);
       return retryDelay;
     }
+    if (described.state === 'preparing') {
+      copy.state = 'waiting';
+      this.hold(
+        copy.media_id,
+        described.progress === null
+          ? 'Preparing on the server'
+          : `Preparing on the server · ${Math.floor(described.progress * 100)}%`,
+      );
+      await this.persist(copy);
+      return preparingDelay;
+    }
     // A different file than the one partly copied starts the copy over.
     if (
       copy.generation !== described.generation ||
-      copy.file_id !== described.file_id
+      copy.file_id !== described.file_id ||
+      copy.prepared !== (described.prepared ?? undefined)
     )
       copy.received = 0;
     Object.assign(copy, {
@@ -606,6 +635,7 @@ class DeviceCopies {
       chapters: described.chapters,
       subtitles: described.subtitles,
       forced_subtitle: described.forced_subtitle ?? undefined,
+      prepared: described.prepared ?? undefined,
     } satisfies Partial<DeviceCopy>);
     this.hold(copy.media_id);
     await this.persist(copy);

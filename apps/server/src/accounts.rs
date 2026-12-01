@@ -446,6 +446,7 @@ pub async fn save_settings(
             crate::playback::fail(&state, &run.session).await?;
         }
     }
+    state.device_preparations.enforce(&policy);
     state
         .emit(
             None,

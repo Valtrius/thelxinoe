@@ -24,6 +24,8 @@ export type DeviceCopy = {
   file_id?: string;
   generation?: string;
   edition?: string;
+  /** The file the server converted for this copy. */
+  prepared?: string;
   size?: number;
   received: number;
   /** Doesn't transfer until resumed. */

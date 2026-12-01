@@ -233,3 +233,25 @@ test('only the tab that transfers shows the dock', async ({
     other.getByRole('region', { name: 'Saving to device' }),
   ).toContainText('Nightfall');
 });
+
+test('a copy the server converts waits for it, then downloads what it prepared', async ({
+  page,
+  request,
+}) => {
+  await request.post('/__mock/device-copies', { data: { prepare: 2 } });
+  const files: string[] = [];
+  page.on('request', (sent) => {
+    if (sent.url().includes('/device-copies/file?')) files.push(sent.url());
+  });
+  await save(page, 'movie-0', 'Beyond the Horizon');
+  const dock = page.getByRole('region', { name: 'Saving to device' });
+  await expect(dock).toContainText('Preparing on the server');
+  await expect(dock).toContainText('Preparing on the server · 66%', {
+    timeout: 10000,
+  });
+  await expect(dock).toContainText('Saved to this device', { timeout: 30000 });
+  expect(files.length).toBeGreaterThan(0);
+  expect(files.every((url) => url.includes('prepared=prepared-preview'))).toBe(
+    true,
+  );
+});

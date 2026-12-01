@@ -244,9 +244,12 @@ const server = await preview({
             if (req.url === '/__mock/device-copies' && req.method === 'POST') {
               let raw = '';
               for await (const chunk of req) raw += chunk;
-              state.deviceCopyRate = JSON.parse(raw || '{}').rate ?? null;
+              const settings = JSON.parse(raw || '{}');
+              state.deviceCopyRate = settings.rate ?? null;
+              // How many times the server answers that it still prepares a copy.
+              state.deviceCopyPreparing = settings.prepare ?? 0;
               res.writeHead(200, { 'Content-Type': 'application/json' });
-              return res.end(JSON.stringify({ rate: state.deviceCopyRate }));
+              return res.end(JSON.stringify(settings));
             }
             if (req.url === '/__mock/auth') {
               state.signedIn = true;

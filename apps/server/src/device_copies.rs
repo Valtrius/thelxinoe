@@ -1,6 +1,10 @@
 //! Device copies: media files a browser keeps so it can play them without the server.
+#[path = "device_copy_preparations.rs"]
+mod preparations;
 #[path = "storage/device_copies.rs"]
 mod storage;
+
+pub use preparations::{Preparations, run as prepare};
 
 use crate::{
     AppState,
@@ -96,13 +100,28 @@ async fn describe(
     playback::session::select_tracks(&tracks, &prefs, &mut options)?;
     let decision = thelxinoe_playback::decision(&source, &options)
         .map_err(|e| ApiError::bad(e.to_string()))?;
-    if decision.mode != "direct" {
-        return Err(ApiError(
-            StatusCode::CONFLICT,
-            "conversion_required",
-            "This device can't play this file as it is, and the server can't convert it for a device copy yet".into(),
-        ));
-    }
+    // A copy that needs converting is prepared whole first, as playback would convert it.
+    let prepared = if decision.mode == "direct" {
+        None
+    } else {
+        state.transcoding.read().await.check(decision.encoding)?;
+        crate::tools::require(state, &["ffmpeg"]).await?;
+        match state.device_preparations.prepare(
+            &p.user.id,
+            &source,
+            &options,
+            decision.mode,
+            decision.encoding,
+        ) {
+            preparations::Prepared::Preparing(progress) => {
+                return Ok(json!({"state":"preparing","progress":progress}));
+            }
+            preparations::Prepared::Failed(error) => {
+                return Err(ApiError(StatusCode::CONFLICT, "preparation_failed", error));
+            }
+            preparations::Prepared::Ready { id, size } => Some((id, size)),
+        }
+    };
     let subtitles: Vec<Value> = tracks
         .iter()
         .filter(|t| t.kind == "subtitle" && t.supported)
@@ -116,7 +135,8 @@ async fn describe(
         "file_id": source.id,
         "generation": source.generation,
         "edition": source.edition,
-        "size": source.size,
+        "size": prepared.as_ref().map_or(source.size, |(_, size)| *size),
+        "prepared": prepared.map(|(id, _)| id),
         "duration": duration,
         "video": source.video_codec().is_some(),
         "chapters": thelxinoe_playback::chapters(&source.probe),
@@ -130,6 +150,8 @@ pub struct File {
     media: String,
     file: String,
     generation: String,
+    /// The file the server prepared, for a copy it converts.
+    prepared: Option<String>,
 }
 
 /// The source of a device copy, while it is still the file the copy started from.
@@ -162,14 +184,35 @@ pub async fn file(
 ) -> Result<Response> {
     let p = security::principal(&state, request.headers()).await?;
     let source = current(&state, &p, &file).await?;
-    let mut response = tower_http::services::ServeFile::new(&source.path)
+    let path = match &file.prepared {
+        None => source.path.clone(),
+        Some(id) => {
+            // The end of the range asked for; none for the rest of the file.
+            let end = request
+                .headers()
+                .get(header::RANGE)
+                .and_then(|range| range.to_str().ok()?.rsplit_once('-')?.1.parse().ok());
+            state
+                .device_preparations
+                .file(&p.user.id, id, &source, end)
+                .ok_or_else(|| {
+                    // Forgotten after a restart or a day: it is prepared again.
+                    ApiError(
+                        StatusCode::CONFLICT,
+                        "media_replaced",
+                        "The server no longer has this prepared file; the copy starts over".into(),
+                    )
+                })?
+        }
+    };
+    let mut response = tower_http::services::ServeFile::new(&path)
         .oneshot(request)
         .await
         .map_err(anyhow::Error::from)?
         .map(Body::new);
     response.headers_mut().insert(
         header::CONTENT_TYPE,
-        thelxinoe_playback::media_type(&source.path)
+        thelxinoe_playback::media_type(&path)
             .parse()
             .map_err(anyhow::Error::from)?,
     );
@@ -194,20 +237,33 @@ pub async fn subtitle(
 #[derive(Deserialize)]
 pub struct Withdraw {
     media_id: String,
+    /// The copy filed the YouTube download request itself.
+    #[serde(default = "filed")]
+    request: bool,
+}
+fn filed() -> bool {
+    true
 }
 
-/// Withdraws the download request a device copy of a YouTube video filed, once the device
-/// holds the video: the server's copy goes when nothing else keeps it.
+/// Drops what the server prepared for a device copy that is complete or cancelled, and the
+/// download request a device copy of a YouTube video filed: the server's copy goes when
+/// nothing else keeps it.
 pub async fn withdraw(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(input): Json<Withdraw>,
 ) -> Result<Json<Value>> {
     let p = security::principal(&state, &headers).await?;
-    let video = input
+    state
+        .device_preparations
+        .withdraw(&p.user.id, &input.media_id);
+    let Some(video) = input
         .media_id
         .strip_prefix("youtube:")
-        .ok_or_else(|| ApiError::bad("Only YouTube videos are requested for a device copy"))?;
+        .filter(|_| input.request)
+    else {
+        return Ok(Json(json!({"withdrawn":true})));
+    };
     crate::online::downloads::authorize(&state, &p, video).await?;
     storage::withdraw(&state.db, p.user.id.clone(), video.to_owned()).await?;
     state
