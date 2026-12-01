@@ -3,14 +3,24 @@ use crate::{
     Accelerator, Encoding, Options, Pipelines, Source,
     hardware::{PROGRESS, Watch},
 };
-use anyhow::{Context, Result, anyhow};
-use std::{path::Path, process::Stdio, time::Duration};
+use anyhow::{Context, Result, anyhow, bail};
+use std::{
+    path::Path,
+    process::Stdio,
+    time::{Duration, Instant},
+};
 use tokio::process::Command;
+
+/// Free space a conversion leaves on the server beyond what it writes.
+const SPARE: u64 = 1024 * 1024 * 1024;
+/// How long FFmpeg may go without writing media before it is taken as stuck.
+const STALLED: Duration = Duration::from_secs(5 * 60);
 
 impl Pipelines {
     /// Writes `source`, as `mode` converts it for `options`, to the MP4 file `output`: its video
     /// and the chosen audio track. `progress` hears the media seconds written so far. A
-    /// transcode runs on the GPU when it can, and again in software if the GPU fails it.
+    /// transcode runs on the GPU when it can, and again in software if the GPU fails it. It
+    /// takes one of the conversion slots playback shares, waiting for one to free up.
     pub async fn convert_for_device(
         &self,
         key: &str,
@@ -22,6 +32,18 @@ impl Pipelines {
     ) -> Result<()> {
         source.validate().await?;
         let encoding = Encoding::for_mode(source, options, mode)?;
+        let _slot = self.slots.clone().acquire_owned().await?;
+        let root = output.parent().context("A device copy needs a directory")?;
+        // A transcode writes at its own rate, whatever the source's.
+        let expected = if encoding.video {
+            let rate = u64::from(crate::conversion_rate(options, &source.probe)?) + 192_000;
+            (source.duration() * rate as f64 / 8.0) as u64
+        } else {
+            source.size
+        };
+        if fs2::available_space(root)? < expected + SPARE {
+            bail!("The server doesn't have the free space to prepare this copy");
+        }
         let hardware = self
             .hardware
             .accelerator(key)
@@ -114,10 +136,31 @@ impl Pipelines {
             .context("Start FFmpeg for a device copy")
             .map_err(failed)?;
         let watch = Watch::new(&mut child);
+        let root = output.parent().unwrap_or(output);
+        let (mut written, mut moved) = (0.0, Instant::now());
         let status = loop {
             tokio::select! {
                 status = child.wait() => break status.map_err(|e| failed(e.into()))?,
-                () = tokio::time::sleep(Duration::from_secs(1)) => progress(watch.seconds()),
+                () = tokio::time::sleep(Duration::from_secs(1)) => {
+                    let seconds = watch.seconds();
+                    progress(seconds);
+                    if seconds > written {
+                        (written, moved) = (seconds, Instant::now());
+                    }
+                    // Other conversions share the disk; this one stops before filling it.
+                    let full = fs2::available_space(root).is_ok_and(|free| free < SPARE / 2);
+                    if full || moved.elapsed() > STALLED {
+                        let _ = child.kill().await;
+                        return Err((
+                            anyhow!(if full {
+                                "The server ran out of free space preparing this copy"
+                            } else {
+                                "FFmpeg stopped writing this copy"
+                            }),
+                            !full && hardware.is_some(),
+                        ));
+                    }
+                }
             }
         };
         if status.success() {

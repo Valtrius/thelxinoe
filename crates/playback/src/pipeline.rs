@@ -60,7 +60,7 @@ pub struct Pipelines {
     pub(crate) tools: Runtime,
     root: PathBuf,
     running: Mutex<HashMap<String, Running>>,
-    slots: Arc<Semaphore>,
+    pub(crate) slots: Arc<Semaphore>,
     vod: crate::vod::VodCache,
     pub(crate) hardware: Arc<crate::hardware::Hardware>,
 }

@@ -7,15 +7,13 @@ use std::{
     sync::Mutex,
     time::{Duration, Instant},
 };
-use thelxinoe_playback::{Options, Source};
+use thelxinoe_playback::{Encoding, Options, Source};
 use tokio::sync::Notify;
 
 /// How long a prepared file waits for its device to come back for it.
 const KEPT: Duration = Duration::from_secs(24 * 60 * 60);
 /// How long a file stays once its device received its end.
 const KEPT_FETCHED: Duration = Duration::from_secs(10 * 60);
-/// Free space a preparation leaves on the server beyond its source's size.
-const SPARE: u64 = 1024 * 1024 * 1024;
 
 /// Where the preparation of a device copy stands.
 pub(super) enum Prepared {
@@ -40,6 +38,7 @@ struct Job {
     source: Source,
     options: Options,
     mode: &'static str,
+    encoding: Encoding,
     stage: Stage,
     used: Instant,
     fetched: bool,
@@ -77,14 +76,15 @@ impl Preparations {
         })
     }
 
-    /// The file `user` receives of `source`, as `mode` converts it for `options`: queued for
-    /// preparation the first time it is asked for.
+    /// The file `user` receives of `source`, as `mode` converts it for `options` with
+    /// `encoding`: queued for preparation the first time it is asked for.
     pub(super) fn prepare(
         &self,
         user: &str,
         source: &Source,
         options: &Options,
         mode: &'static str,
+        encoding: Encoding,
     ) -> Prepared {
         let key = format!(
             "{user}\n{}\n{}\n{mode}\n{}",
@@ -101,6 +101,7 @@ impl Preparations {
                 source: source.clone(),
                 options: options.clone(),
                 mode,
+                encoding,
                 stage: Stage::Queued,
                 used: Instant::now(),
                 fetched: false,
@@ -151,11 +152,20 @@ impl Preparations {
 
     /// Drops what `user` had prepared of `media`, stopping its preparation.
     pub(super) fn withdraw(&self, user: &str, media: &str) {
+        self.drop_where(|job| job.user == user && job.source.media_id == media);
+    }
+
+    /// Drops the preparations `policy` no longer allows; their devices are told on asking again.
+    pub(crate) fn enforce(&self, policy: &crate::transcoding::Policy) {
+        self.drop_where(|job| policy.check(job.encoding).is_err());
+    }
+
+    fn drop_where(&self, dropped: impl Fn(&Job) -> bool) {
         let removed: Vec<String> = {
             let mut jobs = self.jobs.lock().unwrap();
             let keys: Vec<String> = jobs
                 .iter()
-                .filter(|(_, job)| job.user == user && job.source.media_id == media)
+                .filter(|(_, job)| dropped(job))
                 .map(|(key, _)| key.clone())
                 .collect();
             keys.iter()
@@ -173,31 +183,27 @@ impl Preparations {
             task.abort();
         }
         for id in ids {
-            let _ = std::fs::remove_file(self.root.join(format!("{id}.mp4")));
-            let _ = std::fs::remove_file(self.root.join(format!("{id}.part.mp4")));
+            self.remove_files(id);
         }
+    }
+
+    fn withdraw_id(&self, id: &str) {
+        self.drop_where(|job| job.id == id);
+    }
+
+    fn remove_files(&self, id: &str) {
+        let _ = std::fs::remove_file(self.root.join(format!("{id}.mp4")));
+        let _ = std::fs::remove_file(self.root.join(format!("{id}.part.mp4")));
     }
 
     /// Forgets what no device came back for.
     fn expire(&self) {
         let now = Instant::now();
-        let expired: Vec<String> = {
-            let mut jobs = self.jobs.lock().unwrap();
-            let keys: Vec<String> = jobs
-                .iter()
-                .filter(|(_, job)| job.expired(now))
-                .map(|(key, _)| key.clone())
-                .collect();
-            keys.iter()
-                .filter_map(|key| jobs.remove(key))
-                .map(|job| job.id)
-                .collect()
-        };
-        self.stop(&expired);
+        self.drop_where(|job| job.expired(now));
     }
 
     /// The next queued preparation, now running.
-    fn next(&self) -> Option<(String, Source, Options, &'static str)> {
+    fn next(&self) -> Option<(String, Source, Options, &'static str, Encoding)> {
         let mut jobs = self.jobs.lock().unwrap();
         let job = jobs
             .values_mut()
@@ -209,19 +215,19 @@ impl Preparations {
             job.source.clone(),
             job.options.clone(),
             job.mode,
+            job.encoding,
         ))
     }
 
-    fn update(&self, id: &str, stage: Stage) {
-        if let Some(job) = self
-            .jobs
-            .lock()
-            .unwrap()
-            .values_mut()
-            .find(|job| job.id == id)
-        {
+    /// Whether the preparation `id` is still wanted.
+    fn update(&self, id: &str, stage: Stage) -> bool {
+        let mut jobs = self.jobs.lock().unwrap();
+        let job = jobs.values_mut().find(|job| job.id == id);
+        let wanted = job.is_some();
+        if let Some(job) = job {
             job.stage = stage;
         }
+        wanted
     }
 }
 
@@ -230,27 +236,36 @@ pub async fn run(state: AppState) -> anyhow::Result<()> {
     let preparations = state.device_preparations.clone();
     loop {
         preparations.expire();
-        let Some((id, source, options, mode)) = preparations.next() else {
+        let Some((id, source, options, mode, encoding)) = preparations.next() else {
             let _ =
                 tokio::time::timeout(Duration::from_secs(60), preparations.wake.notified()).await;
             continue;
         };
-        let task = tokio::spawn(prepare(state.clone(), id.clone(), source, options, mode));
-        *preparations.running.lock().unwrap() = Some((id.clone(), task.abort_handle()));
+        // Queued before the policy changed.
+        if state.transcoding.read().await.check(encoding).is_err() {
+            preparations.withdraw_id(&id);
+            continue;
+        }
+        let task = {
+            let mut running = preparations.running.lock().unwrap();
+            let task = tokio::spawn(prepare(state.clone(), id.clone(), source, options, mode));
+            *running = Some((id.clone(), task.abort_handle()));
+            task
+        };
         let result = task.await;
         *preparations.running.lock().unwrap() = None;
-        preparations.update(
-            &id,
-            match result {
-                Ok(Ok(size)) => Stage::Ready(size),
-                Ok(Err(error)) => {
-                    tracing::warn!(%error, "A device copy could not be prepared");
-                    Stage::Failed(error.to_string())
-                }
-                // Withdrawn: its job is gone already.
-                Err(_) => continue,
-            },
-        );
+        let wanted = match result {
+            Ok(Ok(size)) => preparations.update(&id, Stage::Ready(size)),
+            Ok(Err(error)) => {
+                tracing::warn!(%error, "A device copy could not be prepared");
+                preparations.update(&id, Stage::Failed(error.to_string()))
+            }
+            Err(_) => false,
+        };
+        // Withdrawn while it ran: what it wrote outlived the withdrawal's cleanup.
+        if !wanted {
+            preparations.remove_files(&id);
+        }
     }
 }
 
@@ -262,14 +277,13 @@ async fn prepare(
     mode: &'static str,
 ) -> anyhow::Result<u64> {
     let preparations = &state.device_preparations;
-    if fs2::available_space(&preparations.root)? < source.size + SPARE {
-        anyhow::bail!("The server doesn't have the free space to prepare this copy");
-    }
     let part = preparations.root.join(format!("{id}.part.mp4"));
     let progress = {
         let preparations = preparations.clone();
         let id = id.clone();
-        move |seconds: f64| preparations.update(&id, Stage::Running(seconds))
+        move |seconds: f64| {
+            preparations.update(&id, Stage::Running(seconds));
+        }
     };
     let converted = state
         .playback

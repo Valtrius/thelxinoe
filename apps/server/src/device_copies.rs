@@ -106,10 +106,13 @@ async fn describe(
     } else {
         state.transcoding.read().await.check(decision.encoding)?;
         crate::tools::require(state, &["ffmpeg"]).await?;
-        match state
-            .device_preparations
-            .prepare(&p.user.id, &source, &options, decision.mode)
-        {
+        match state.device_preparations.prepare(
+            &p.user.id,
+            &source,
+            &options,
+            decision.mode,
+            decision.encoding,
+        ) {
             preparations::Prepared::Preparing(progress) => {
                 return Ok(json!({"state":"preparing","progress":progress}));
             }
