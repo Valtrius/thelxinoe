@@ -12,6 +12,12 @@ import type {
 } from './types';
 
 export const manualWatchFilterDelayMs = 5_000;
+interface LocalAddition {
+  watchlistId: number;
+  item: YoutubeWatchlistItem;
+  confirmedRevision: number | null;
+}
+
 export function createYoutubeWatchlists(savedSelectedWatchlistId: number) {
   let error = $state<AppError | null>(null);
   let watchlists = $state<YoutubeWatchlist[]>([]);
@@ -25,27 +31,27 @@ export function createYoutubeWatchlists(savedSelectedWatchlistId: number) {
   const pendingManualWatchedVideoIds = new SvelteSet<string>();
   const watchlistMembershipIntent = new SvelteMap<string, boolean>();
   const watchlistMembershipQueue = new KeyedAsyncQueue();
-  const localAdditions = new SvelteMap<
-    string,
-    {
-      watchlistId: number;
-      item: YoutubeWatchlistItem;
-      confirmedRevision: number | null;
-    }
-  >();
+  const localAdditions = new SvelteMap<string, LocalAddition>();
+  const pendingMoves = new SvelteSet<{
+    apply: (list: YoutubeWatchlist) => YoutubeWatchlist;
+    sourceAddition?: LocalAddition;
+  }>();
   let additionRevision = 0;
   let orderRevision = 0;
   const localOrders = new SvelteMap<
     number,
     { ids: string[]; confirmedRevision: number | null }
   >();
-  const reorderQueue = new KeyedAsyncQueue();
   const displayedWatchlists = $derived.by(() =>
     watchlists.map((watchlist) => {
+      for (const move of pendingMoves) watchlist = move.apply(watchlist);
       const items = [...watchlist.items];
       for (const addition of localAdditions.values()) {
         if (
           addition.watchlistId === watchlist.id &&
+          !Array.from(pendingMoves).some(
+            (move) => move.sourceAddition === addition,
+          ) &&
           !items.some(
             (item) => item.video.videoId === addition.item.video.videoId,
           )
@@ -196,12 +202,14 @@ export function createYoutubeWatchlists(savedSelectedWatchlistId: number) {
     if (autoDownloadStarting) downloadBusyIds.add(videoId);
 
     try {
-      const result = await watchlistMembershipQueue.run(key, () =>
-        api.addYoutubeVideoToWatchlist(
-          watchlistId,
-          videoId,
-          optimisticPosition,
-        ),
+      const result = await watchlistMembershipQueue.run(
+        String(watchlistId),
+        () =>
+          api.addYoutubeVideoToWatchlist(
+            watchlistId,
+            videoId,
+            optimisticPosition,
+          ),
       );
       if (localAdditions.get(key) !== addition) return false;
       if (watchlistMembershipIntent.get(key) === true) {
@@ -314,9 +322,10 @@ export function createYoutubeWatchlists(savedSelectedWatchlistId: number) {
     const key = membershipKey(watchlistId, video.videoId);
     watchlistMembershipIntent.set(key, false);
     try {
-      await watchlistMembershipQueue.run(key, () =>
+      await watchlistMembershipQueue.run(String(watchlistId), () =>
         api.removeYoutubeVideoFromWatchlist(watchlistId, video.videoId),
       );
+      watchlistLoadSequence += 1;
       localAdditions.delete(key);
       watchlists = watchlists.map((watchlist) =>
         watchlist.id === watchlistId
@@ -334,6 +343,70 @@ export function createYoutubeWatchlists(savedSelectedWatchlistId: number) {
     }
   }
 
+  /** Moves `video` to the end of watchlist `to`, unless it is already there. */
+  async function moveToWatchlist(
+    from: number,
+    to: number,
+    video: YoutubeVideo,
+  ) {
+    error = null;
+    watchlistLoadSequence += 1;
+    const source = membershipKey(from, video.videoId);
+    const item = displayedWatchlists
+      .find((watchlist) => watchlist.id === from)
+      ?.items.find((entry) => entry.video.videoId === video.videoId);
+    const target = displayedWatchlists.find((watchlist) => watchlist.id === to);
+    if (!item || !target) return;
+    const movedItem = {
+      ...item,
+      manualPosition:
+        Math.max(-1, ...target.items.map((entry) => entry.manualPosition)) + 1,
+    };
+    function apply(watchlist: YoutubeWatchlist): YoutubeWatchlist {
+      if (watchlist.id === from)
+        return {
+          ...watchlist,
+          items: watchlist.items.filter(
+            (entry) => entry.video.videoId !== video.videoId,
+          ),
+        };
+      if (
+        watchlist.id !== to ||
+        watchlist.items.some((entry) => entry.video.videoId === video.videoId)
+      )
+        return watchlist;
+      return {
+        ...watchlist,
+        items: [...watchlist.items, movedItem],
+      };
+    }
+    const move = { apply, sourceAddition: localAdditions.get(source) };
+    pendingMoves.add(move);
+    try {
+      const result = await watchlistMembershipQueue.run(
+        [String(from), String(to)],
+        () => api.moveYoutubeVideoToWatchlist(from, video.videoId, to),
+      );
+      if (!pendingMoves.delete(move)) return;
+      watchlistLoadSequence += 1;
+      watchlists = watchlists.map(apply);
+      if (localAdditions.get(source) === move.sourceAddition)
+        localAdditions.delete(source);
+      void loadWatchlists(selectedWatchlistId, false);
+      if (result.autoDownloadError)
+        showToast({
+          key: `watchlist-auto-download-${video.videoId}`,
+          tone: 'warning',
+          title: 'Moved, download not started',
+          message: result.autoDownloadError.message,
+        });
+    } catch (caught) {
+      if (!pendingMoves.delete(move)) return;
+      await loadWatchlists(selectedWatchlistId, false);
+      error = normalizeError(caught);
+    }
+  }
+
   async function reorderWatchlist(watchlistId: number, videoIds: string[]) {
     error = null;
     watchlistLoadSequence += 1;
@@ -343,7 +416,7 @@ export function createYoutubeWatchlists(savedSelectedWatchlistId: number) {
     };
     localOrders.set(watchlistId, order);
     try {
-      await reorderQueue.run(String(watchlistId), () =>
+      await watchlistMembershipQueue.run(String(watchlistId), () =>
         api.reorderYoutubeWatchlist(watchlistId, videoIds),
       );
       order.confirmedRevision = ++orderRevision;
@@ -374,6 +447,7 @@ export function createYoutubeWatchlists(savedSelectedWatchlistId: number) {
     watchlistLoadSequence += 1;
     pendingManualWatchedVideoIds.clear();
     localAdditions.clear();
+    pendingMoves.clear();
     localOrders.clear();
     watchlists = [];
     selectedWatchlistId = null;
@@ -410,6 +484,7 @@ export function createYoutubeWatchlists(savedSelectedWatchlistId: number) {
     updateWatchlist,
     deleteWatchlist,
     removeFromWatchlist,
+    moveToWatchlist,
     reorderWatchlist,
     applyProgress,
     reset,

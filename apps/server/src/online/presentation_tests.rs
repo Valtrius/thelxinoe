@@ -167,6 +167,104 @@ async fn named_watchlists_keep_private_memberships_and_retention_consistent() {
 }
 
 #[tokio::test]
+async fn a_video_moves_to_the_end_of_another_watchlist_once() {
+    let (_temp, state, alice) = fixture().await;
+    let bob =
+        crate::test_support::issue_session(&state.db, "bob".into(), "web".into(), "Bob".into())
+            .await
+            .unwrap();
+    let bob = format!("thelxinoe_session={bob}");
+    let lists = "/api/v1/online/youtube/watchlists";
+    let later = call(&state, lists, "GET", Value::Null, &alice).await.2[0]["id"]
+        .as_i64()
+        .unwrap();
+    let weekend = call(&state, lists, "POST", json!({"name":"Weekend"}), &alice)
+        .await
+        .2
+        .as_i64()
+        .unwrap();
+    for (position, (list, video)) in [
+        (later, "aaaaaaaaaaa"),
+        (later, "bbbbbbbbbbb"),
+        (weekend, "ccccccccccc"),
+        (weekend, "bbbbbbbbbbb"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let added = call(
+            &state,
+            &format!("{lists}/{list}/items"),
+            "POST",
+            json!({"videoId":video,"manualPosition":position}),
+            &alice,
+        )
+        .await;
+        assert_eq!(added.0, StatusCode::OK, "{:?}", added.2);
+    }
+    let read = || async {
+        let all = call(&state, lists, "GET", Value::Null, &alice).await.2;
+        let items = |id: i64| {
+            all.as_array()
+                .unwrap()
+                .iter()
+                .find(|list| list["id"] == id)
+                .unwrap()["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|item| (item["video"]["videoId"].clone(), item["addedAt"].clone()))
+                .collect::<Vec<_>>()
+        };
+        (items(later), items(weekend))
+    };
+    let added_at = read().await.0[0].1.clone();
+    let path = |video: &str| format!("{lists}/{later}/items/{video}/move");
+    let to = json!({"watchlistId":weekend});
+
+    assert_eq!(
+        call(&state, &path("aaaaaaaaaaa"), "POST", to.clone(), &bob)
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        call(
+            &state,
+            &path("aaaaaaaaaaa"),
+            "POST",
+            json!({"watchlistId":later}),
+            &alice
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    let moved = call(&state, &path("aaaaaaaaaaa"), "POST", to.clone(), &alice).await;
+    assert_eq!(moved.0, StatusCode::OK, "{:?}", moved.2);
+    // Already in the destination, the video only leaves the source.
+    assert_eq!(
+        call(&state, &path("bbbbbbbbbbb"), "POST", to.clone(), &alice)
+            .await
+            .0,
+        StatusCode::OK
+    );
+    let (later_items, weekend_items) = read().await;
+    assert!(later_items.is_empty());
+    assert_eq!(
+        weekend_items.iter().map(|item| &item.0).collect::<Vec<_>>(),
+        ["ccccccccccc", "bbbbbbbbbbb", "aaaaaaaaaaa"]
+    );
+    assert_eq!(weekend_items[2].1, added_at);
+    assert_eq!(
+        call(&state, &path("aaaaaaaaaaa"), "POST", to, &alice)
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+}
+
+#[tokio::test]
 async fn feed_filters_sort_and_paginate_before_returning_cards() {
     let (_temp, state, alice) = fixture().await;
     state.db.write("test.fixture", |db|{

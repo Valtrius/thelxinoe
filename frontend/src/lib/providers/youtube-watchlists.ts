@@ -20,16 +20,19 @@ export function sortedYoutubeWatchlistItems(watchlist: YoutubeWatchlist) {
 export class KeyedAsyncQueue {
   private tails = new Map<string, Promise<void>>();
 
-  run<T>(key: string, operation: () => Promise<T>): Promise<T> {
-    const previous = this.tails.get(key) ?? Promise.resolve();
-    const result = previous.catch(() => undefined).then(operation);
+  run<T>(key: string | string[], operation: () => Promise<T>): Promise<T> {
+    const keys = typeof key === 'string' ? [key] : key;
+    const result = Promise.all(keys.map((id) => this.tails.get(id))).then(
+      operation,
+    );
     const tail = result.then(
       () => undefined,
       () => undefined,
     );
-    this.tails.set(key, tail);
+    for (const id of keys) this.tails.set(id, tail);
     void tail.then(() => {
-      if (this.tails.get(key) === tail) this.tails.delete(key);
+      for (const id of keys)
+        if (this.tails.get(id) === tail) this.tails.delete(id);
     });
     return result;
   }

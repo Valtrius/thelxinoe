@@ -192,7 +192,12 @@
         provider={route.section.toLowerCase() as 'youtube' | 'twitch' | 'kick'}
         userId={user.id}
         watchlistId={route.watchlist}
-        watchlistChanged={(watchlist) => go({ ...route, watchlist })}
+        watchlistChanged={(watchlist, previous) => {
+          // Back must restore the list that was open at the plain YouTube URL.
+          if (route.watchlist === undefined && previous !== null)
+            updateFilters({ ...route, watchlist: previous }, true);
+          updateFilters({ ...route, watchlist }, false);
+        }}
         {playing}
         {play}
         settings={(name) =>

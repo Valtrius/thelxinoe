@@ -68,7 +68,7 @@
     /** Left out when the user can't change the list's sort. */
     sortMenu?: Snippet<[List]>;
     /** Left out when the user can't change the list's settings. */
-    settingsMenu?: Snippet<[List]>;
+    settingsMenu?: Snippet<[List, close: () => void]>;
     onSelect: (id: List['id']) => void;
     /** Resolves to why the list wasn't created, if it wasn't. */
     onCreate: (name: string) => Promise<string | void>;
@@ -667,7 +667,7 @@
               onInteractOutside={ignoreBackdrop}
               class={`absolute top-10 right-0 z-50 w-72 border border-line-strong bg-surface-strong p-3 text-xs shadow-xl compact:top-12 ${toolbarMenuClass}`}
             >
-              {@render settingsMenu(selected)}
+              {@render settingsMenu(selected, () => (settingsOpen = false))}
             </Popover.ContentStatic>
           {/if}
         </Popover.Root>

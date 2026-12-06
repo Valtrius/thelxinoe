@@ -1405,7 +1405,7 @@ export async function onlineApi(s, c) {
     return json(s.watchlists);
   }
   const listRoute = action.match(
-    /^watchlists\/(\d+)(?:\/(items|order)(?:\/([^/]+))?)?$/,
+    /^watchlists\/(\d+)(?:\/(items|order)(?:\/([^/]+)(\/move)?)?)?$/,
   );
   if (listRoute) {
     const list = s.watchlists.find((item) => item.id === Number(listRoute[1]));
@@ -1424,6 +1424,28 @@ export async function onlineApi(s, c) {
       list.items.forEach((item, i) => (item.manualPosition = i));
       list.updatedAt = iso();
       return json({ saved: true });
+    }
+    if (listRoute[4]) {
+      const item = list.items.find((entry) => entry.videoId === listRoute[3]);
+      const target = s.watchlists.find(
+        (entry) => entry.id === body.watchlistId,
+      );
+      if (!target || target === list)
+        return fail(400, 'Choose another watchlist');
+      if (!item) return fail(409, 'The video is no longer in this watchlist');
+      list.items = list.items.filter((entry) => entry !== item);
+      if (!target.items.some((entry) => entry.videoId === item.videoId)) {
+        target.items.push({
+          ...item,
+          manualPosition:
+            Math.max(-1, ...target.items.map((entry) => entry.manualPosition)) +
+            1,
+        });
+        if (target.autoDownload && !item.video.download)
+          simulateDownload(item.video, c.emit);
+      }
+      list.updatedAt = target.updatedAt = iso();
+      return json({ moved: true, autoDownloadError: null });
     }
     if (method === 'DELETE') {
       list.items = list.items.filter((item) => item.videoId !== listRoute[3]);

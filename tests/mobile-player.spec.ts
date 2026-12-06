@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { freezeClock } from './helpers/clock';
 import { closePlayer } from './helpers/player';
+import { responseGate } from './helpers/response-gate';
 
 test.beforeEach(async ({ request }) => {
   await request.post('/__mock/reset');
@@ -130,6 +131,125 @@ test('desktop watchlists retain hover actions and immediate row dragging', async
   await page.screenshot({
     path: info.outputPath('desktop-watchlist-drag.png'),
   });
+});
+
+test('a watchlist video moves to the end of another watchlist from its hover actions', async ({
+  page,
+}) => {
+  await page.request.put('/api/v1/online/youtube/watchlists/2', {
+    data: {
+      name: 'Weekend videos',
+      autoDownload: true,
+      autoRemoveWatched: false,
+      sortMode: 'manual',
+      sortDirection: 'asc',
+    },
+  });
+  await page.goto('/#online/youtube/watchlists/1');
+  const sidebar = page.locator('[data-youtube-watchlist-frame]');
+  const row = sidebar.locator('[data-list-item-key="preview0004"]');
+  await row.hover();
+  await row.getByRole('button', { name: 'Move to…', exact: true }).click();
+  const moved = page.waitForResponse('**/watchlists/1/items/preview0004/move');
+  await page
+    .getByRole('menu', { name: 'Move A Quiet Journey · Episode 5 to' })
+    .getByRole('menuitem', { name: 'Weekend videos', exact: true })
+    .click();
+  expect((await moved).ok()).toBe(true);
+  await expect(row).toHaveCount(0);
+  const lists = await (
+    await page.request.get('/api/v1/online/youtube/watchlists')
+  ).json();
+  const ids = (id: number) =>
+    lists
+      .find((list: { id: number }) => list.id === id)
+      .items.map((item: { videoId: string }) => item.videoId);
+  expect(ids(1)).not.toContain('preview0004');
+  expect(ids(2).at(-1)).toBe('preview0004');
+  expect(
+    lists.find((list: { id: number }) => list.id === 2).items.at(-1).video
+      .download.status,
+  ).toMatch(/^(downloading|ready)$/);
+
+  await sidebar.getByRole('button', { name: /^Watch Later/ }).click();
+  await page
+    .getByRole('dialog', { name: 'Watchlists', exact: true })
+    .getByRole('button', { name: /^Weekend videos/ })
+    .click();
+  await expect(sidebar.locator('[data-list-item-key]').last()).toHaveAttribute(
+    'data-list-item-key',
+    'preview0004',
+  );
+});
+
+test('a move back from the destination waits for the first move', async ({
+  page,
+}) => {
+  const sidebar = page.locator('[data-youtube-watchlist-frame]');
+  const row = sidebar.locator('[data-list-item-key="preview0005"]');
+  const move = async (target: string) => {
+    await row.hover();
+    await row.getByRole('button', { name: 'Move to…', exact: true }).click();
+    await page.getByRole('menuitem', { name: target, exact: true }).click();
+  };
+  await page.goto('/#online/youtube/watchlists/1');
+  const firstMove = responseGate();
+  await page.route('**/watchlists/1/items/preview0005/move', async (route) => {
+    await firstMove.promise;
+    await route.continue();
+  });
+  await move('Weekend videos');
+  await sidebar.getByRole('button', { name: /^Watch Later/ }).click();
+  await page
+    .getByRole('dialog', { name: 'Watchlists', exact: true })
+    .getByRole('button', { name: /^Weekend videos/ })
+    .click();
+  // Changing a setting reloads both watchlists while the first move is in flight.
+  await sidebar.getByRole('button', { name: 'Watchlist settings' }).click();
+  const settings = page.getByRole('dialog', { name: 'Watchlist settings' });
+  const refreshed = page.waitForResponse('**/online/youtube/watchlists');
+  await settings
+    .getByRole('switch', { name: 'Remove videos when watched' })
+    .click();
+  await refreshed;
+  await page.keyboard.press('Escape');
+  const returned = page.waitForResponse(
+    '**/watchlists/2/items/preview0005/move',
+  );
+  await move('Watch Later');
+  await expect(row).toHaveCount(0);
+  firstMove.release();
+  expect((await returned).ok()).toBe(true);
+  await page.reload();
+  await expect(
+    sidebar.getByRole('button', { name: /^Weekend videos/ }),
+  ).toBeVisible();
+  await expect(row).toHaveCount(0);
+  await page.goto('/#online/youtube/watchlists/1');
+  await expect(row).toBeVisible();
+});
+
+test('a failed move restores the source row even when the refresh is offline', async ({
+  page,
+}) => {
+  await page.goto('/#online/youtube/watchlists/1');
+  const row = page.locator(
+    '[data-youtube-watchlist-frame] [data-list-item-key="preview0005"]',
+  );
+  await row.hover();
+  await page.route('**/watchlists/1/items/preview0005/move', (route) =>
+    route.abort(),
+  );
+  await page.route('**/online/youtube/watchlists', (route) => route.abort());
+  await row.getByRole('button', { name: 'Move to…', exact: true }).click();
+  const failed = page.waitForEvent('requestfailed', (request) =>
+    request.url().endsWith('/youtube/watchlists'),
+  );
+  await page
+    .getByRole('menuitem', { name: 'Weekend videos', exact: true })
+    .click();
+  await failed;
+  await expect(row).toBeVisible();
 });
 
 test('touch devices play at device volume and leave the desktop volume and mute intact', async ({

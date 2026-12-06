@@ -7,7 +7,25 @@
 
   import { youtubeVideoPresentation } from '../../youtube-video-presentation';
   import { withNativePosition } from '../../../native-playback';
-  import { Download, Eye, EyeOff, Trash2, X } from '@lucide/svelte';
+  import { DropdownMenu } from 'bits-ui';
+  import MenuBackdrop, {
+    ignoreBackdrop,
+  } from '../../../ui/MenuBackdrop.svelte';
+  import {
+    ArrowRightLeft,
+    Download,
+    Eye,
+    EyeOff,
+    HardDriveDownload,
+    Trash2,
+    X,
+  } from '@lucide/svelte';
+  import { deviceCopies } from '../../../device-copies/copies.svelte';
+  import {
+    youtubeCopyAvailable,
+    youtubeCopyId,
+    youtubeCopySource,
+  } from '../../youtube-device-copies';
   import type { YoutubeDownloadEvent, YoutubeVideo } from '../../types';
   import YoutubeThumbnail from './YoutubeThumbnail.svelte';
   import { formatClock } from '../../utils';
@@ -25,6 +43,8 @@
     dragging = false,
     suppressClick = false,
     onRemove,
+    destinations,
+    onMove,
     onReorderStart,
   }: {
     actions: YoutubeVideoActions;
@@ -39,6 +59,9 @@
     dragging?: boolean;
     suppressClick?: boolean;
     onRemove: (video: YoutubeVideo) => void;
+    /** The other watchlists the video can move to. */
+    destinations: { id: number; name: string }[];
+    onMove: (watchlistId: number, video: YoutubeVideo) => void;
     onReorderStart?: (event: PointerEvent) => void;
   } = $props();
 
@@ -59,6 +82,17 @@
   const canDownload = $derived(presentation.canDownload);
   const isBusy = $derived(presentation.isBusy);
   const tracksVideoProgress = $derived(presentation.tracksVideoProgress);
+  const deviceCopy = $derived(deviceCopies.get(youtubeCopyId(video)));
+  const canSaveCopy = $derived(
+    youtubeCopyAvailable(video, downloadsEnabled, downloadReady),
+  );
+  const deviceCopyLabel = $derived(
+    !deviceCopy
+      ? 'Save to device'
+      : deviceCopy.state === 'complete'
+        ? 'Delete from device'
+        : 'Stop saving to device',
+  );
 
   const showPosition = $derived(presentation.showPosition);
   const remainingSeconds = $derived(presentation.remainingSeconds);
@@ -71,6 +105,16 @@
         : null),
   );
   let thumbnailAspectRatio = $state(16 / 9);
+  let moveOpen = $state(false);
+  // The status line stops before the hover buttons.
+  const actionRoom = $derived(
+    touchDevice.current
+      ? ''
+      : ['pr-24', 'pr-32', 'pr-40'][
+          Number((tracksVideoProgress || !!deviceCopy) && deviceCopies.active) +
+            Number(destinations.length > 0)
+        ],
+  );
 
   function updateThumbnailRatio(event: Event) {
     const image = event.currentTarget as HTMLImageElement;
@@ -145,7 +189,7 @@
       {video.channelName}
     </p>
     <span
-      class={`mt-auto min-w-0 truncate pr-24 text-[0.58rem] font-bold tracking-[0.1em] uppercase ${downloadLabel && !['failed', 'interrupted'].includes(activeDownload?.status ?? '') ? 'text-success' : activeDownload?.status === 'failed' ? 'text-danger' : 'text-muted'}`}
+      class={`mt-auto min-w-0 truncate ${actionRoom} text-[0.58rem] font-bold tracking-[0.1em] uppercase ${downloadLabel && !['failed', 'interrupted'].includes(activeDownload?.status ?? '') ? 'text-success' : activeDownload?.status === 'failed' ? 'text-danger' : 'text-muted'}`}
     >
       {#if downloadReady && downloadLabel}
         <span class="inline-flex items-center gap-1">
@@ -223,6 +267,77 @@
             >Download</span
           >{/if}</button
       >
+    {/if}
+    {#if (deviceCopy || tracksVideoProgress) && deviceCopies.active}
+      <button
+        type="button"
+        class={actionClass}
+        title={deviceCopyLabel}
+        disabled={!deviceCopy && !canSaveCopy}
+        onclick={() =>
+          run((item) =>
+            deviceCopy
+              ? void deviceCopies.remove(deviceCopy.media_id)
+              : void deviceCopies.save(youtubeCopySource(item)),
+          )}
+        >{#if !deviceCopy}<HardDriveDownload
+            class="size-3.5"
+          />{:else if deviceCopy.state === 'complete'}<Trash2
+            class="size-3.5"
+          />{:else}<X class="size-3.5" />{/if}{#if touchDevice.current}<span
+            >{deviceCopyLabel}</span
+          >{/if}</button
+      >
+    {/if}
+    {#if destinations.length && touchDevice.current}
+      {#each destinations as destination (destination.id)}
+        <button
+          type="button"
+          class={actionClass}
+          onclick={() => run((item) => onMove(destination.id, item))}
+          ><ArrowRightLeft class="size-3.5" /><span class="truncate"
+            >Move to {destination.name}</span
+          ></button
+        >
+      {/each}
+    {:else if destinations.length}
+      <DropdownMenu.Root bind:open={moveOpen}>
+        <DropdownMenu.Trigger>
+          {#snippet child({ props })}<button
+              {...props}
+              type="button"
+              class={actionClass}
+              title="Move to…"
+              aria-label="Move to…"><ArrowRightLeft class="size-3.5" /></button
+            >{/snippet}
+        </DropdownMenu.Trigger>
+        <DropdownMenu.Portal>
+          {#if moveOpen}<MenuBackdrop close={() => (moveOpen = false)} />{/if}
+          <DropdownMenu.Content
+            align="end"
+            sideOffset={4}
+            collisionPadding={8}
+            preventScroll={false}
+            onInteractOutside={ignoreBackdrop}
+            aria-label={`Move ${video.title} to`}
+            class="z-50 grid max-h-[min(24rem,var(--bits-floating-available-height))] max-w-72 min-w-44 overflow-y-auto border border-line-strong bg-surface-strong p-1.5 shadow-2xl"
+          >
+            <p
+              class="mb-0 px-[0.55rem] pt-1 pb-1.5 text-[9px] font-semibold tracking-[0.12em] text-muted uppercase"
+            >
+              Move to
+            </p>
+            {#each destinations as destination (destination.id)}
+              <DropdownMenu.Item
+                class="flex h-8 w-full cursor-default items-center px-[0.55rem] text-left text-[0.7rem] whitespace-nowrap text-muted outline-none data-[highlighted]:bg-accent-soft data-[highlighted]:text-foreground"
+                onSelect={() => run((item) => onMove(destination.id, item))}
+                ><span class="truncate">{destination.name}</span
+                ></DropdownMenu.Item
+              >
+            {/each}
+          </DropdownMenu.Content>
+        </DropdownMenu.Portal>
+      </DropdownMenu.Root>
     {/if}
     <button
       type="button"

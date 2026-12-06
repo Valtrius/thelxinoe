@@ -34,7 +34,11 @@
   } from '../../youtube-card-shortcuts';
   import CardShortcutButton from '../ui/CardShortcutButton.svelte';
   import { deviceCopies } from '../../../device-copies/copies.svelte';
-  import { youtubeThumbnailUrl } from '../../utils';
+  import {
+    youtubeCopyAvailable,
+    youtubeCopyId,
+    youtubeCopySource,
+  } from '../../youtube-device-copies';
   import type { YoutubeVideoPresentation } from '../../youtube-video-presentation';
   let {
     presentation,
@@ -73,7 +77,7 @@
   const isBusy = $derived(presentation.isBusy);
   const tracksVideoProgress = $derived(presentation.tracksVideoProgress);
   const downloadLabel = $derived(presentation.downloadLabel);
-  const deviceCopy = $derived(deviceCopies.get(`youtube:${video.videoId}`));
+  const deviceCopy = $derived(deviceCopies.get(youtubeCopyId(video)));
   const defaultWatchlist = $derived(
     watchlists.find((watchlist) => watchlist.isDefault),
   );
@@ -587,23 +591,17 @@
             )}
           {/if}
         {/if}
-        {#if tracksVideoProgress && deviceCopies.active}
+        {#if (deviceCopy || tracksVideoProgress) && deviceCopies.active}
           <button
             class={menuItemClass}
             type="button"
-            disabled={!deviceCopy && !downloadsEnabled}
+            disabled={!deviceCopy &&
+              !youtubeCopyAvailable(video, downloadsEnabled, downloadReady)}
             onclick={() =>
               run((item) =>
                 deviceCopy
                   ? void deviceCopies.remove(deviceCopy.media_id)
-                  : void deviceCopies.save({
-                      id: `youtube:${item.videoId}`,
-                      kind: 'youtube',
-                      title: item.title,
-                      detail: item.channelName,
-                      artwork:
-                        youtubeThumbnailUrl(item.thumbnailUrl) ?? undefined,
-                    }),
+                  : void deviceCopies.save(youtubeCopySource(item)),
               )}
             >{#if !deviceCopy}<HardDriveDownload />Save to device{:else if deviceCopy.state === 'complete'}<Trash2
               />Delete from device{:else}<X />Stop saving to device{/if}</button

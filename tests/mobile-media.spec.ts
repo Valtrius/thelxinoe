@@ -373,6 +373,19 @@ test.describe('mobile video touch actions', () => {
       name: 'Actions for A Quiet Journey · Episode 5',
       exact: true,
     });
+    const status = row.getByText('Remote', { exact: true });
+    await expect
+      .poll(() =>
+        status.evaluate((label) => {
+          const text = document.createRange();
+          text.selectNodeContents(label);
+          return (
+            text.getBoundingClientRect().width <=
+            label.clientWidth - parseFloat(getComputedStyle(label).paddingRight)
+          );
+        }),
+      )
+      .toBe(true);
     await hold(page, row, () => expect(actions).toBeVisible());
     await expect(
       page.getByRole('region', { name: 'Media player' }),
@@ -386,6 +399,12 @@ test.describe('mobile video touch actions', () => {
     await expect(
       actions.getByRole('button', {
         name: 'Remove from watchlist',
+        exact: true,
+      }),
+    ).toBeVisible();
+    await expect(
+      actions.getByRole('button', {
+        name: 'Move to Weekend videos',
         exact: true,
       }),
     ).toBeVisible();

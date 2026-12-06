@@ -337,6 +337,12 @@ export const api = {
       'DELETE',
     );
   },
+  moveYoutubeVideoToWatchlist: (id: number, videoId: string, to: number) =>
+    request<{ autoDownloadError?: AppError | null }>(
+      `/online/youtube/watchlists/${id}/items/${videoId}/move`,
+      'POST',
+      { watchlistId: to },
+    ),
   reorderYoutubeWatchlist: async (id: number, videoIds: string[]) => {
     await request(`/online/youtube/watchlists/${id}/order`, 'PUT', {
       videoIds,

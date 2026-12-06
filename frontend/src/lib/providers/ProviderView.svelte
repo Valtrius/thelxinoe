@@ -51,7 +51,7 @@
     play: (choice: MediaChoice) => Promise<void>;
     settings: (section: string) => void;
     watchlistId?: number;
-    watchlistChanged: (id: number) => void;
+    watchlistChanged: (id: number, previous: number | null) => void;
   } = $props();
   const cardColumns = $derived(
     compactViewport.current ? 2 : $appearance.video_columns,

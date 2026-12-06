@@ -83,7 +83,7 @@
     admin: boolean;
     account?: ConnectedAccount | null;
     watchlistController: YoutubeWatchlistController;
-    onWatchlistSelected?: (id: number) => void;
+    onWatchlistSelected?: (id: number, previous: number | null) => void;
     showWatchlist?: boolean;
     syncStatus: SyncStatus;
     playerReady: boolean;
@@ -870,8 +870,9 @@
     {downloadsEnabled}
     {onClose}
     onSelect={(watchlistId) => {
+      const previous = watchlistController.selectedWatchlistId;
       watchlistController.selectedWatchlistId = watchlistId;
-      onWatchlistSelected?.(watchlistId);
+      onWatchlistSelected?.(watchlistId, previous);
     }}
     onCreate={watchlistController.createWatchlist}
     onUpdate={watchlistController.updateWatchlist}
@@ -879,6 +880,8 @@
     onReorder={watchlistController.reorderWatchlist}
     onRemove={(watchlistId, video) =>
       void watchlistController.removeFromWatchlist(watchlistId, video)}
+    onMove={(from, to, video) =>
+      void watchlistController.moveToWatchlist(from, to, video)}
   />
 {/snippet}
 
