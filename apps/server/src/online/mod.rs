@@ -222,6 +222,10 @@ pub fn router(state: AppState) -> Router<AppState> {
             axum::routing::delete(watchlists::remove),
         )
         .route(
+            "/api/v1/online/youtube/watchlists/{id}/items/{video}/move",
+            post(watchlists::move_to),
+        )
+        .route(
             "/api/v1/online/youtube/watchlists/{id}/order",
             axum::routing::put(watchlists::reorder),
         )

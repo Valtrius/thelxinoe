@@ -289,3 +289,158 @@ test('a season saves its episodes in order, and offers what is missing again', a
     .click();
   await expect(queued.getByRole('listitem').last()).toContainText('The Signal');
 });
+
+test('a watchlist saves its videos in order, after the ones already saved', async ({
+  page,
+  request,
+}) => {
+  await request.post('/__mock/device-copies', { data: { rate: 500_000 } });
+  await page.goto('/#online/youtube');
+  await page
+    .getByRole('button', { name: 'Open watchlists', exact: true })
+    .click();
+  const sidebar = page.locator('[data-youtube-watchlist-frame]');
+  const row = sidebar
+    .locator('[data-list-item-key]')
+    .filter({ hasText: 'After the Rain' });
+  await row.hover();
+  await row
+    .getByRole('button', { name: 'Save to device', exact: true })
+    .click();
+  const dock = page.getByRole('region', { name: 'Saving to device' });
+  await expect(dock).toContainText('After the Rain');
+
+  const settings = sidebar.getByRole('button', {
+    name: 'Watchlist settings',
+    exact: true,
+  });
+  await settings.click();
+  const save = page
+    .getByRole('dialog', { name: 'Watchlist settings', exact: true })
+    .getByRole('button', { name: 'Save 5 more videos to device', exact: true });
+  await save.click();
+  await dock.getByRole('button', { name: '5 more queued' }).click();
+  await expect(
+    dock.getByRole('list', { name: 'Queued' }).getByRole('listitem'),
+  ).toHaveText([
+    /A Quiet Journey/,
+    /Open Water/,
+    /Parallel Worlds/,
+    /The Observatory/,
+    /Golden Hour/,
+  ]);
+  await settings.click();
+  await expect(
+    page.getByRole('dialog', { name: 'Watchlist settings', exact: true }),
+  ).toBeVisible();
+  await expect(save).toHaveCount(0);
+});
+
+test('individual and bulk watchlist saves use the files the server can supply', async ({
+  page,
+}) => {
+  await page.route('**/api/v1/online/youtube/watchlists', async (route) => {
+    const lists = await (await route.fetch()).json();
+    const [missing, ready, live, upcoming] = lists[0].items;
+    for (const item of [missing, ready])
+      item.video.availabilityStatus = 'unavailable';
+    ready.video.download = { ...ready.video.download, status: 'ready' };
+    live.video.broadcastState = 'live';
+    live.video.isLive = true;
+    upcoming.video.broadcastState = 'upcoming';
+    upcoming.video.isUpcoming = true;
+    lists[0].items = [missing, ready, live, upcoming];
+    await route.fulfill({ json: lists });
+  });
+  await page.goto('/#online/youtube/watchlists/1');
+  const sidebar = page.locator('[data-youtube-watchlist-frame]');
+  const rows = sidebar.locator('[data-list-item-key]');
+  const save = (index: number) =>
+    rows
+      .nth(index)
+      .getByRole('button', { name: 'Save to device', exact: true });
+  await rows.first().hover();
+  await expect(save(0)).toBeDisabled();
+  for (const index of [2, 3]) {
+    await rows.nth(index).hover();
+    await expect(save(index)).toHaveCount(0);
+  }
+  await page.route('**/api/v1/online/youtube', async (route) => {
+    const account = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...account, downloads_enabled: false } });
+  });
+  await page.reload();
+  await rows.nth(1).hover();
+  await expect(save(1)).toBeEnabled();
+  await sidebar.getByRole('button', { name: 'Watchlist settings' }).click();
+  const starts: string[] = [];
+  await page.route('**/api/v1/device-copies', async (route) => {
+    starts.push(route.request().postDataJSON().media_id);
+    await route.continue();
+  });
+  await page.getByRole('button', { name: 'Save watchlist to device' }).click();
+  await expect.poll(() => starts).toEqual(['youtube:preview0005']);
+  await expect(page.getByRole('button', { name: /more queued/ })).toHaveCount(
+    0,
+  );
+});
+
+test('stopping a queued watchlist copy while the batch is being written saves the remaining videos', async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  await page.goto('/#online/youtube/watchlists/1');
+  const sidebar = page.locator('[data-youtube-watchlist-frame]');
+  await sidebar.getByRole('button', { name: 'Watchlist settings' }).click();
+  await page.evaluate(() => {
+    const original = FileSystemDirectoryHandle.prototype.getFileHandle;
+    const released = new Promise<void>((resolve) =>
+      window.addEventListener('release-copy-write', () => resolve(), {
+        once: true,
+      }),
+    );
+    FileSystemDirectoryHandle.prototype.getFileHandle = async function (
+      name,
+      options,
+    ) {
+      if (
+        this.name === 'youtube%3Apreview0004' &&
+        name === 'copy.json' &&
+        options?.create
+      ) {
+        FileSystemDirectoryHandle.prototype.getFileHandle = original;
+        await released;
+      }
+      return original.call(this, name, options);
+    };
+  });
+  await page.getByRole('button', { name: 'Save watchlist to device' }).click();
+  const row = sidebar.locator('[data-list-item-key="preview0005"]');
+  await row.hover();
+  await row.getByRole('button', { name: 'Stop saving to device' }).click();
+  await page.evaluate(() =>
+    window.dispatchEvent(new Event('release-copy-write')),
+  );
+  const stored = () =>
+    page.evaluate(async () => {
+      const root = await (
+        await navigator.storage.getDirectory()
+      ).getDirectoryHandle('device-copies');
+      const ids = [];
+      for await (const handle of root.values()) {
+        if (
+          handle.kind === 'directory' &&
+          (await (handle as FileSystemDirectoryHandle)
+            .getFileHandle('copy.json')
+            .catch(() => undefined))
+        )
+          ids.push(decodeURIComponent(handle.name));
+      }
+      return ids.sort();
+    });
+  await expect
+    .poll(stored)
+    .toEqual([4, 6, 7, 8, 9].map((id) => 'youtube:preview000' + id));
+  expect(errors).toEqual([]);
+});

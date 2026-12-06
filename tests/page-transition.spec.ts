@@ -585,3 +585,42 @@ test('the music dock slides in and out on the animation clock and comes back for
   await expect(pause).toBeVisible();
   await expect.poll(height).toBeCloseTo(fullHeight - dockHeight, 0);
 });
+
+test('choosing another watchlist changes only the watchlist panel', async ({
+  page,
+}) => {
+  await page.goto('/#online/youtube');
+  await ready(page);
+  await page
+    .getByRole('button', { name: 'Open watchlists', exact: true })
+    .click();
+  await page.evaluate(() => {
+    const seen = { leaving: false };
+    (window as unknown as { pageLeft: typeof seen }).pageLeft = seen;
+    new MutationObserver(() => {
+      if (document.querySelector('[data-page-leaving]')) seen.leaving = true;
+    }).observe(document.body, { childList: true, subtree: true });
+  });
+  const sidebar = page.locator('[data-youtube-watchlist-frame]');
+  await sidebar.getByRole('button', { name: /^Watch Later/ }).click();
+  await page
+    .getByRole('dialog', { name: 'Watchlists', exact: true })
+    .getByRole('button', { name: /^Weekend videos/ })
+    .click();
+  await expect(page).toHaveURL(/#online\/youtube\/watchlists\/2$/);
+  await expect(
+    sidebar.getByRole('button', { name: /^Weekend videos/ }),
+  ).toBeVisible();
+  await page.goBack();
+  await expect(page).toHaveURL(/#online\/youtube\/watchlists\/1$/);
+  await expect(
+    sidebar.getByRole('button', { name: /^Watch Later/ }),
+  ).toBeVisible();
+  expect(
+    await page.evaluate(
+      () =>
+        (window as unknown as { pageLeft: { leaving: boolean } }).pageLeft
+          .leaving,
+    ),
+  ).toBe(false);
+});

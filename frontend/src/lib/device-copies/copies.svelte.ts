@@ -268,21 +268,22 @@ class DeviceCopies {
       }));
     if (!saved.length) return;
     this.items = [...saved.map(({ copy }) => copy).reverse(), ...this.items];
-    if (this.transfers) {
+    const persistBatch = async (waitForArtwork: boolean) => {
       for (const { source, copy } of saved) {
-        await this.persist(this.get(copy.media_id)!);
-        if (source.artwork)
-          void this.saveArtwork(copy.media_id, source.artwork);
+        const current = this.get(copy.media_id);
+        if (!current) continue;
+        await this.persist(current);
+        if (source.artwork) {
+          const artwork = this.saveArtwork(copy.media_id, source.artwork);
+          if (waitForArtwork) await artwork;
+        }
       }
+    };
+    if (this.transfers) {
+      await persistBatch(false);
     } else {
       // The tab that transfers takes them from the disk, artwork included.
-      await this.serially(async () => {
-        for (const { source, copy } of saved) {
-          await this.persist(this.get(copy.media_id)!);
-          if (source.artwork)
-            await this.saveArtwork(copy.media_id, source.artwork);
-        }
-      });
+      await this.serially(() => persistBatch(true));
       this.announce();
     }
     // Without persistence the browser may clear copies when space runs low.

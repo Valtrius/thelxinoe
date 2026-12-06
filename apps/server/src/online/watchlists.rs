@@ -183,6 +183,38 @@ pub(crate) async fn remove_for(
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Move {
+    watchlist_id: i64,
+}
+/// Moves a video to the end of another watchlist, keeping when it was added.
+pub async fn move_to(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, video)): Path<(i64, String)>,
+    Json(input): Json<Move>,
+) -> Result<Json<Value>> {
+    let p = security::principal(&state, &headers).await?;
+    authorize(&state, &p.user.id, id).await?;
+    authorize(&state, &p.user.id, input.watchlist_id).await?;
+    if input.watchlist_id == id {
+        return Err(ApiError::bad("Choose another watchlist"));
+    }
+    let user = p.user.id.clone();
+    let auto_download = storage::move_to(user, &state.db, id, input.watchlist_id, video.clone())
+        .await?
+        .ok_or_else(|| ApiError::conflict("The video is no longer in this watchlist"))?;
+    let download_error = if auto_download {
+        downloads::request_for(&state, &p, video).await.err().map(|_|json!({"category":"api","code":"download_pending","message":"Moved. Automatic download will retry when server tools and video metadata are ready.","technical":""}))
+    } else {
+        None
+    };
+    state.notify_events();
+    Ok(Json(
+        json!({"moved":true,"autoDownloadError":download_error}),
+    ))
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Reorder {
     video_ids: Vec<String>,
 }

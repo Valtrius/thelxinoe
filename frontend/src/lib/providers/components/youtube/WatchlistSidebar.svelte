@@ -1,7 +1,12 @@
 <script lang="ts">
   import type { YoutubeVideoActions } from '../../youtube-video-actions';
 
-  import { ArrowDown, ArrowUp, LoaderCircle } from '@lucide/svelte';
+  import {
+    ArrowDown,
+    ArrowUp,
+    HardDriveDownload,
+    LoaderCircle,
+  } from '@lucide/svelte';
   import type {
     YoutubeDownloadEvent,
     YoutubeVideo,
@@ -13,6 +18,12 @@
   import Switch from '../../../ui/Switch.svelte';
   import { eyebrowTextClass as eyebrowClass } from '../../../ui/styles';
   import WatchlistItem from './WatchlistItem.svelte';
+  import { deviceCopies } from '../../../device-copies/copies.svelte';
+  import {
+    youtubeCopyAvailable,
+    youtubeCopyId,
+    youtubeCopySource,
+  } from '../../youtube-device-copies';
 
   let {
     actions,
@@ -30,6 +41,7 @@
     onDelete,
     onReorder,
     onRemove,
+    onMove,
     onClose,
   }: {
     actions: YoutubeVideoActions;
@@ -50,6 +62,7 @@
     onDelete: (watchlistId: number) => Promise<void>;
     onReorder: (watchlistId: number, videoIds: string[]) => Promise<void>;
     onRemove: (watchlistId: number, video: YoutubeVideo) => void;
+    onMove: (from: number, to: number, video: YoutubeVideo) => void;
     onClose?: () => void;
   } = $props();
 
@@ -68,6 +81,24 @@
       !selected.items.some((item) => item.metadataPending),
   );
   const items = $derived(selected ? sortedYoutubeWatchlistItems(selected) : []);
+  const savable = $derived(
+    deviceCopies.active
+      ? items.flatMap((item) =>
+          !item.metadataPending &&
+          youtubeCopyAvailable(item.video, downloadsEnabled)
+            ? [item.video]
+            : [],
+        )
+      : [],
+  );
+  const unsaved = $derived(
+    savable.filter((video) => !deviceCopies.get(youtubeCopyId(video))),
+  );
+  const saveLabel = $derived(
+    unsaved.length < savable.length
+      ? `Save ${unsaved.length} more ${unsaved.length === 1 ? 'video' : 'videos'} to device`
+      : 'Save watchlist to device',
+  );
 
   async function updateSelected(patch: Partial<YoutubeWatchlistUpdate>) {
     if (!selected) return;
@@ -131,7 +162,7 @@
       >
     </div>
   {/snippet}
-  {#snippet settingsMenu(watchlist)}
+  {#snippet settingsMenu(watchlist, close)}
     <p class={`${eyebrowClass} mb-2`}>WATCHLIST SETTINGS</p>
     {#if !watchlist.isDefault}
       <label class="mb-2 block">
@@ -174,6 +205,16 @@
     >
       Remove videos when watched
     </Switch>
+    {#if unsaved.length}
+      <button
+        type="button"
+        class="flex w-full items-center gap-2 border-t border-line py-2 text-left hover:text-accent"
+        onclick={() => {
+          close();
+          void deviceCopies.save(...unsaved.map(youtubeCopySource));
+        }}><HardDriveDownload class="size-3.5 shrink-0" />{saveLabel}</button
+      >
+    {/if}
   {/snippet}
   {#snippet row(item, { sortable, dragging, suppressClick, onReorderStart })}
     {#if item.metadataPending}
@@ -205,6 +246,8 @@
         {suppressClick}
         {onReorderStart}
         onRemove={(video) => selected && onRemove(selected.id, video)}
+        destinations={lists.filter((list) => list.id !== selected?.id)}
+        onMove={(to, video) => selected && onMove(selected.id, to, video)}
       />
     {/if}
   {/snippet}

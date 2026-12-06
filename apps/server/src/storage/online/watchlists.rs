@@ -116,6 +116,46 @@ pub(super) async fn remove_for(
     db.write("online.watchlists.remove_for", move|db|{let tx=db.transaction()?;tx.execute("DELETE FROM youtube_watchlist_items WHERE user_id=?1 AND watchlist_id=?2 AND video_id=?3",params![user,id,video])?;changed(&tx,&user)?;tx.commit()?;Ok(())}).await
 }
 
+/// Whether the destination needs a download for a new entry, or `None` once the video is no
+/// longer in the source watchlist.
+pub(super) async fn move_to(
+    user: String,
+    db: &Database,
+    from: i64,
+    to: i64,
+    video: String,
+) -> anyhow::Result<Option<bool>> {
+    db.write("online.watchlists.move_to", move |db| {
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        // Already in the destination, the video keeps its place there.
+        let inserted = tx.execute(
+            "INSERT INTO youtube_watchlist_items(user_id,watchlist_id,video_id,manual_position,added_at,remove_at)
+             SELECT user_id,?3,video_id,
+                 (SELECT COALESCE(MAX(manual_position)+1,0) FROM youtube_watchlist_items WHERE user_id=?1 AND watchlist_id=?3),
+                 added_at,remove_at
+             FROM youtube_watchlist_items WHERE user_id=?1 AND watchlist_id=?2 AND video_id=?4
+             ON CONFLICT DO NOTHING",
+            params![user, from, to, video],
+        )?;
+        if tx.execute(
+            "DELETE FROM youtube_watchlist_items WHERE user_id=?1 AND watchlist_id=?2 AND video_id=?3",
+            params![user, from, video],
+        )? == 0
+        {
+            return Ok(None);
+        }
+        let auto_download = tx.query_row(
+            "SELECT auto_download FROM youtube_watchlists WHERE user_id=?1 AND id=?2",
+            params![user, to],
+            |r| r.get::<_, bool>(0),
+        )?;
+        changed(&tx, &user)?;
+        tx.commit()?;
+        Ok(Some(inserted > 0 && auto_download))
+    })
+    .await
+}
+
 pub(super) async fn reorder(
     db: &Database,
     id: i64,
@@ -170,6 +210,37 @@ fn changed(tx: &Connection, user: &str) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn moving_only_requests_an_auto_download_for_a_new_membership() -> anyhow::Result<()> {
+        let (_temp, state, _) = crate::test_support::fixture().await;
+        let target = create_for(
+            "alice".into(),
+            &state.db,
+            Create {
+                name: "Weekend".into(),
+            },
+        )
+        .await?
+        .unwrap();
+        let source = state.db.write("test.seed_watchlist_move", move |db| {
+            let source = default_list(db, "alice")?;
+            db.execute("UPDATE youtube_watchlists SET auto_download=1 WHERE id=?1", [target])?;
+            for video in ["aaaaaaaaaaa", "bbbbbbbbbbb"] {
+                db.execute("INSERT INTO youtube_videos(user_id,video_id,title) VALUES('alice',?1,?1)", [video])?;
+                db.execute("INSERT INTO youtube_watchlist_items(user_id,watchlist_id,video_id,manual_position,added_at) VALUES('alice',?1,?2,0,1)", params![source, video])?;
+            }
+            db.execute("INSERT INTO youtube_watchlist_items(user_id,watchlist_id,video_id,manual_position,added_at) VALUES('alice',?1,'bbbbbbbbbbb',0,1)", [target])?;
+            Ok(source)
+        }).await?;
+        for (video, request) in [("aaaaaaaaaaa", true), ("bbbbbbbbbbb", false)] {
+            assert_eq!(
+                move_to("alice".into(), &state.db, source, target, video.into()).await?,
+                Some(request)
+            );
+        }
+        Ok(())
+    }
 
     #[tokio::test]
     async fn a_watchlist_and_its_event_commit_together() -> anyhow::Result<()> {

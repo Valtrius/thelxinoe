@@ -20,7 +20,6 @@ export function pageIdentity(route: AppRoute): string {
     route.item,
     route.ancestors,
     route.view,
-    route.watchlist,
   ]);
 }
 
