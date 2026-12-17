@@ -157,6 +157,28 @@ async fn original_live_and_seekable_online_video_keep_the_original_frames() {
         )
         .await,
     );
+    let video_start = String::from_utf8(
+        command(
+            "ffprobe",
+            &[
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "stream=start_time",
+                "-of",
+                "csv=p=0",
+                root.join("live0.ts").to_str().unwrap(),
+            ],
+        )
+        .await,
+    )
+    .unwrap()
+    .lines()
+    .next()
+    .unwrap()
+    .to_owned();
     let mut evidence = Vec::new();
     for (live, indexed) in [(true, false), (false, false), (false, true)] {
         let remote = RemoteSource {
@@ -179,6 +201,13 @@ async fn original_live_and_seekable_online_video_keep_the_original_frames() {
         };
         let mut probe = remote.probe(&tools.media().unwrap()).await.unwrap();
         probe["format"]["duration"] = serde_json::json!("18");
+        if indexed {
+            // The server takes the video start from the provider's index; since
+            // FFmpeg 9.1, HLS reports the playlist start for every stream.
+            let streams = probe["streams"].as_array_mut().unwrap();
+            let video = streams.iter_mut().find(|s| s["codec_type"] == "video");
+            video.unwrap()["start_time"] = serde_json::json!(video_start);
+        }
         let source = Source {
             id: "source".into(),
             media_id: "media".into(),
