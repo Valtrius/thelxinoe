@@ -50,6 +50,7 @@
   import {
     Heartbeat,
     PlaybackSession,
+    sessionLifetime,
     type ProgressState,
     type SessionApi,
     type SessionSetup,
@@ -716,7 +717,32 @@
   }
   // Progress reports keep the session alive.
   const heartbeat = new Heartbeat(() => {
+    if (wake()) return;
     void report(paused || buffering ? 'paused' : 'playing');
+  });
+  let beatAt = Date.now();
+  /**
+   * A page frozen in the background, as phones freeze one, misses its
+   * heartbeats: the server ends its session, and the video may not play again.
+   * Playback opens again where it stopped, playing only if it was.
+   */
+  function wake(play = holding || !player?.paused) {
+    const slept = Date.now() - beatAt >= sessionLifetime;
+    beatAt = Date.now();
+    if (!slept || busy || (!active && !error)) return false;
+    void open(choice, true, play);
+    return true;
+  }
+  onMount(() => {
+    const visible = () => {
+      if (document.visibilityState === 'visible') wake();
+    };
+    document.addEventListener('visibilitychange', visible);
+    window.addEventListener('pageshow', visible);
+    return () => {
+      document.removeEventListener('visibilitychange', visible);
+      window.removeEventListener('pageshow', visible);
+    };
   });
   $effect(() => {
     const current = choice;
@@ -725,7 +751,9 @@
   let retryPosition: number | undefined;
   // The device copy that plays instead of the server's stream, when there is one.
   let copySession: SessionApi | undefined;
-  async function open(current: MediaChoice, retry = false) {
+  // A retry plays on a new video element, in case the last one broke.
+  let mediaElement = $state(0);
+  async function open(current: MediaChoice, retry = false, autoplay = true) {
     if (!retry) retryPosition = undefined;
     else if (active) retryPosition = active.live ? 0 : position;
     container.focus({ preventScroll: true });
@@ -743,6 +771,7 @@
     error = '';
     await stop();
     if (revision !== generation) return;
+    if (retry) mediaElement++;
     position = retryPosition ?? 0;
     videoSide = 0;
     const pending = {
@@ -753,7 +782,7 @@
     };
     try {
       if (retry && info) {
-        await start(retryPosition, revision);
+        await start(retryPosition, revision, autoplay);
         return;
       }
       // A copy holds one edition; another one chosen plays from the server.
@@ -1078,6 +1107,7 @@
       player.pause();
       return;
     }
+    if (wake(true)) return;
     await audioContext?.resume();
     if (revision !== generation || active !== shown) return;
     const buffered = Array.from(
@@ -1184,51 +1214,51 @@
       controlFocused = false;
   }}
 >
-  <video
-    class="block h-full w-full touch-manipulation object-contain [&::cue]:[font-size:calc(var(--subtitle-size)*100%)]"
-    style:--subtitle-size={subtitleSize}
-    data-sidebar-resize="video"
-    bind:this={player}
-    playsinline
-    ontimeupdate={update}
-    onprogress={mediaProgress}
-    onloadstart={waiting}
-    onwaiting={waiting}
-    onseeking={waiting}
-    onseeked={ready}
-    onloadeddata={ready}
-    onloadedmetadata={updateAspectRatio}
-    onresize={updateAspectRatio}
-    oncanplay={ready}
-    onplaying={ready}
-    onplay={() => {
-      paused = false;
-      ready();
-    }}
-    onpause={() => {
-      if (holding) return;
-      session?.activity.setActive(false);
-      paused = true;
-      void report('paused');
-    }}
-    onended={() => void end()}
-    onerror={() => {
-      if (active)
-        error =
-          'Unable to play this media. Select Auto quality to transcode it.';
-    }}
-  >
-    {#each active?.subtitles ?? [] as track (track.id)}
-      {#if track.url}<track
-          id={track.id}
-          src={mediaUrl(track.url)}
-          kind="subtitles"
-          srclang={track.language || 'und'}
-          label={track.title || track.language || 'Subtitles'}
-          onload={selectSubtitle}
-        />{/if}
-    {/each}
-  </video>
+  {#key mediaElement}<video
+      class="block h-full w-full touch-manipulation object-contain [&::cue]:[font-size:calc(var(--subtitle-size)*100%)]"
+      style:--subtitle-size={subtitleSize}
+      data-sidebar-resize="video"
+      bind:this={player}
+      playsinline
+      ontimeupdate={update}
+      onprogress={mediaProgress}
+      onloadstart={waiting}
+      onwaiting={waiting}
+      onseeking={waiting}
+      onseeked={ready}
+      onloadeddata={ready}
+      onloadedmetadata={updateAspectRatio}
+      onresize={updateAspectRatio}
+      oncanplay={ready}
+      onplaying={ready}
+      onplay={() => {
+        paused = false;
+        ready();
+      }}
+      onpause={() => {
+        if (holding) return;
+        session?.activity.setActive(false);
+        paused = true;
+        void report('paused');
+      }}
+      onended={() => void end()}
+      onerror={() => {
+        if (active)
+          error =
+            'Unable to play this media. Select Auto quality to transcode it.';
+      }}
+    >
+      {#each active?.subtitles ?? [] as track (track.id)}
+        {#if track.url}<track
+            id={track.id}
+            src={mediaUrl(track.url)}
+            kind="subtitles"
+            srclang={track.language || 'und'}
+            label={track.title || track.language || 'Subtitles'}
+            onload={selectSubtitle}
+          />{/if}
+      {/each}
+    </video>{/key}
   {#if active && styledSubtitle?.url}
     {@const track = styledSubtitle.id}
     {#key track}<StyledSubtitles
