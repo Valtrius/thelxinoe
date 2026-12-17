@@ -26,7 +26,7 @@ MAX_EXPANDED = 2 * 1024 * 1024 * 1024
 HOSTS = {"api.github.com", "github.com", "release-assets.githubusercontent.com",
          "objects.githubusercontent.com", "dl.deno.land", "pypi.org", "files.pythonhosted.org"}
 PLATFORM = "linux-x86_64"
-FFMPEG_BRANCH = "9.0"
+FFMPEG_BRANCH = "9.1"
 CACHE_ROOT = None
 
 
