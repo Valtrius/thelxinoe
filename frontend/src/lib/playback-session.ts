@@ -364,7 +364,7 @@ export class PlaybackSession {
 }
 
 /** The server ends a session two minutes after it last heard of it. */
-const sessionLifetime = 100_000;
+export const sessionLifetime = 100_000;
 /** Beats every 10 s to keep sessions alive, and knows when they lapsed. */
 export class Heartbeat {
   private heardAt = Date.now();

@@ -1976,6 +1976,52 @@ test('failed progress reports keep web playback going until the server refuses t
   expect(state.errors).toEqual([]);
 });
 
+for (const resumed of ['returning to the page', 'playing'] as const)
+  test(`after the page slept past its session, ${resumed} opens the video again on a new element where it stopped`, async ({
+    page,
+  }) => {
+    await page.clock.install();
+    const state = await fixture(page);
+    const video = page.locator('video');
+    const playing = () =>
+      video.evaluate((element: HTMLVideoElement) =>
+        element.paused ? -1 : element.currentTime,
+      );
+    await decoded(page);
+    await expect.poll(playing).toBeGreaterThan(1);
+    await page.getByRole('button', { name: 'Pause', exact: true }).click();
+    await expect.poll(() => state.progress.at(-1)?.state).toBe('paused');
+    const stopped = await video.evaluate(
+      (element: HTMLVideoElement) => element.currentTime,
+    );
+    const slept = await video.elementHandle();
+    expect(state.starts).toHaveLength(1);
+    // A frozen page runs no heartbeat; the server has ended the session since.
+    await page.clock.setSystemTime(Date.now() + 5 * 60_000);
+    if (resumed === 'playing')
+      await page.getByRole('button', { name: 'Play', exact: true }).click();
+    else
+      await page.evaluate(() =>
+        document.dispatchEvent(new Event('visibilitychange')),
+      );
+    await expect.poll(() => state.starts.length).toBe(2);
+    expect(state.starts[1].position).toBeCloseTo(stopped, 0);
+    expect(await slept!.evaluate((element) => element.isConnected)).toBe(false);
+    await decoded(page);
+    if (resumed === 'playing')
+      await expect.poll(playing).toBeGreaterThan(stopped);
+    else {
+      await expect(
+        page.getByRole('button', { name: 'Play', exact: true }),
+      ).toBeVisible();
+      expect(
+        await video.evaluate((element: HTMLVideoElement) => element.paused),
+      ).toBe(true);
+    }
+    await expect(page.getByRole('alert')).toHaveCount(0);
+    expect(state.errors).toEqual([]);
+  });
+
 test('a volume drag saves where it starts and where it stops', async ({
   page,
 }) => {
