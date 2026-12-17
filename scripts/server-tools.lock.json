@@ -222,17 +222,17 @@
     "platform": "linux-x86_64",
     "artifacts": [
       {
-        "url": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-24-12-41/ffmpeg-n9.0.2-963-g4d831360c9-linux64-gpl-9.0.tar.xz",
-        "sha256": "0ee323218bc2111e6a1ddf0d73091d38cda48cc58f66d26e267b8c96982aab96",
-        "size": 154077816,
-        "name": "ffmpeg-n9.0.2-963-g4d831360c9-linux64-gpl-9.0.tar.xz"
+        "url": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-17-12-44/ffmpeg-n9.1-54-gc04ebf51dc-linux64-gpl-9.1.tar.xz",
+        "sha256": "a1ca783619386ba677bc751b77d3835588e7f8a501004ca20d3fb241f8c9d3e6",
+        "size": 64495584,
+        "name": "ffmpeg-n9.1-54-gc04ebf51dc-linux64-gpl-9.1.tar.xz"
       }
     ],
     "python_abi": null,
-    "version": "9.0",
-    "notes_url": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/autobuild-2026-11-24-12-41",
+    "version": "9.1",
+    "notes_url": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/autobuild-2026-12-17-12-44",
     "source": "https://github.com/FFmpeg-Builds/FFmpeg-Builds",
     "license": "GPL-3.0-or-later",
-    "id": "91daa843ce61c5536cd8ebde47377a418e4c19eac51e1e261d03bad158cfc91f"
+    "id": "57854b90134bc027dc84656d7b1fb8f048460bffadb342c219c3d6b7f06e0ce3"
   }
 ]
