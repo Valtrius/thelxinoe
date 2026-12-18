@@ -17,6 +17,8 @@ use std::borrow::Cow;
 mod backups;
 #[path = "creation.rs"]
 mod creation;
+#[path = "images.rs"]
+mod images;
 #[path = "product.rs"]
 pub(crate) mod product;
 #[path = "service_recovery.rs"]
@@ -354,6 +356,7 @@ pub fn router() -> Router {
         .route("/stack/updates", get(updates::list))
         .route("/stack/backups", get(backups::list).post(backups::create))
         .route("/stack/backups/{id}/restore", post(backups::restore))
+        .route("/stack/images/collect", post(images::collect_now))
         .route("/stack/product", get(product::list))
         .route("/stack/product/preflight", post(product::preflight))
         .route("/stack/product/download", post(product::download))

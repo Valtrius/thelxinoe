@@ -2039,6 +2039,52 @@ async fn clean_orphans() {
         }
     }
 }
+/// Releases an attempt may still activate or recover to, and the release a download
+/// fetched for a later preflight.
+pub(super) fn retained_images(d: &Deployment) -> Result<Vec<String>> {
+    let mut images = vec![];
+    for u in all()? {
+        if settled(&u.stage) && !recoverable(&u, d) && !unrestored(&u) {
+            continue;
+        }
+        images.extend(
+            [&u.old.server["Image"], &u.old.controller["Image"]]
+                .into_iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned),
+        );
+        if let Some(manifest) = u.manifest {
+            images.extend([manifest.server.reference, manifest.controller.reference]);
+        }
+    }
+    let downloads = DOWNLOADS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(download) = downloads.as_ref().filter(|d| d.error.is_none()) {
+        images.extend(download.references.clone());
+    }
+    Ok(images)
+}
+/// Every reference first-party images were installed or downloaded from, which names
+/// their repositories.
+pub(super) fn release_references(d: &Deployment) -> Vec<String> {
+    let mut references = vec![];
+    for raw in [&d.server, &d.controller] {
+        references.extend(
+            [
+                &raw["Config"]["Image"],
+                &raw["Config"]["Labels"][COMPOSE_IMAGE],
+            ]
+            .into_iter()
+            .filter_map(Value::as_str)
+            .map(str::to_owned),
+        );
+    }
+    for u in all().unwrap_or_default() {
+        if let Some(manifest) = u.manifest {
+            references.extend([manifest.server.reference, manifest.controller.reference]);
+        }
+    }
+    references
+}
 /// Keep a month of superseded attempts for diagnostics, and any that still hold
 /// a copy.
 fn prune_journals() {

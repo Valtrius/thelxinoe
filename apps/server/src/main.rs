@@ -76,6 +76,11 @@ async fn main() -> Result<()> {
         state.clone(),
         thelxinoe_server::maintenance::run,
     ));
+    workers.spawn(supervise(
+        "image cleanup",
+        state.clone(),
+        thelxinoe_server::maintenance::collect_images,
+    ));
     // LAN discovery errors are invalid settings or an unavailable port; they stay fatal.
     workers.spawn(thelxinoe_server::run_discovery(state.clone()));
     workers.spawn(supervise(

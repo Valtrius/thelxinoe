@@ -45,6 +45,7 @@ async fn startup_recovers_early_restore_failure_and_accepts_the_same_archive() {
                     automatic: false,
                     contents: vec![],
                     excluded: vec![],
+                    generation: None,
                 };
                 let snapshot = work(&key).join("archive-source");
                 std::fs::create_dir_all(snapshot.join("server")).unwrap();
@@ -191,6 +192,7 @@ async fn startup_never_overwrites_a_resumed_component_or_stops_on_recovery() {
                 automatic: false,
                 contents: vec![],
                 excluded: vec![],
+                generation: None,
             };
             private_dir(&work(&key)).unwrap();
             record(&r).unwrap();
