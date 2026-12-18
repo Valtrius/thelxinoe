@@ -1025,6 +1025,34 @@ async fn remove_copies(d: &Deployment, u: &Update) {
     }
 }
 
+/// Candidates a preflight readied for the installed image, or an attempt is still working
+/// with. Settled attempts need only what their containers hold.
+pub(super) fn retained_images() -> Result<Vec<String>> {
+    let root = store::root().join("updates");
+    let mut images = vec![];
+    if !root.is_dir() {
+        return Ok(images);
+    }
+    for entry in std::fs::read_dir(root).map_err(|_| unavailable())? {
+        let entry = entry.map_err(|_| unavailable())?;
+        let Some(u) = read_listed(&entry.file_name().to_string_lossy())? else {
+            continue;
+        };
+        let retained = match u.stage.as_str() {
+            "committed" | "blocked" | "rolled-back" | "runtime-failure" | "recovery-required" => {
+                false
+            }
+            // Activation requires the service to still run the image the preflight started from.
+            "ready" => load(&u.service).is_ok_and(|s| s.image == u.old.image),
+            _ => true,
+        };
+        if retained {
+            images.push(u.candidate);
+        }
+    }
+    Ok(images)
+}
+
 /// Committed attempts of `newer`'s service other than it, newest last by journal time.
 fn committed_before(newer: &Update) -> Vec<Update> {
     let Ok(entries) = std::fs::read_dir(store::root().join("updates")) else {

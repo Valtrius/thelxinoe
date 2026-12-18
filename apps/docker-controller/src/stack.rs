@@ -17,6 +17,8 @@ use std::borrow::Cow;
 mod backups;
 #[path = "creation.rs"]
 mod creation;
+#[path = "images.rs"]
+mod images;
 #[path = "product.rs"]
 pub(crate) mod product;
 #[path = "service_recovery.rs"]
@@ -344,6 +346,7 @@ async fn bootstrap() -> Result<Deployment> {
 pub fn router() -> Router {
     let runtime = Runtime(Default::default());
     tokio::spawn(product::adopt_recreated(runtime.clone()));
+    tokio::spawn(images::collect_daily(runtime.clone()));
     Router::new()
         .route(
             "/stack/templates",

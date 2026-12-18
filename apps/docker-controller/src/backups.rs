@@ -61,6 +61,9 @@ struct Record {
     contents: Vec<Component>,
     #[serde(default)]
     excluded: Vec<Exclusion>,
+    /// The deployment generation the archive captured; restoring its server needs that release.
+    #[serde(default)]
+    generation: Option<u64>,
 }
 #[derive(Deserialize)]
 pub(super) struct Creation {
@@ -385,6 +388,45 @@ fn check_passphrase(passphrase: &str) -> Result<()> {
 fn archived(stage: &str) -> bool {
     matches!(stage, "complete" | "restored" | "restore-failed")
 }
+/// The release images each kept archive's server restores with.
+pub(super) fn retained_images() -> Result<Vec<String>> {
+    let mut images = vec![];
+    if !root().is_dir() {
+        return Ok(images);
+    }
+    for entry in std::fs::read_dir(root()).map_err(|_| unavailable())? {
+        let path = entry
+            .map_err(|_| unavailable())?
+            .path()
+            .join("operation.json");
+        if !path.is_file() {
+            continue;
+        }
+        let r: Record = persisted(store::read(&path))?;
+        let Some(generation) = r.generation else {
+            continue;
+        };
+        if !archived(&r.stage) || !archive_root().join(format!("{}.age", r.id)).is_file() {
+            continue;
+        }
+        // Without its accepted descriptor the archive can't be restored at all.
+        let Ok(d) = store::read::<Deployment>(
+            &store::root()
+                .join("generations")
+                .join(generation.to_string())
+                .join("desired-state.json"),
+        ) else {
+            continue;
+        };
+        images.extend(
+            [&d.server["Image"], &d.controller["Image"]]
+                .into_iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned),
+        );
+    }
+    Ok(images)
+}
 /// Removes automatic archives beyond the newest `retain`, and failed automatic attempts
 /// older than `current`. Manual, imported and unfinished operations are never touched.
 fn prune(current: &Record, retain: usize) -> Result<()> {
@@ -467,6 +509,7 @@ pub(super) async fn create(
         automatic: input.automatic.is_some(),
         contents: components,
         excluded,
+        generation: Some(d.generation),
     };
     record(&r)?;
     let response = public(&r);
@@ -587,6 +630,7 @@ pub(super) async fn restore(
             automatic: false,
             contents: vec![],
             excluded: vec![],
+            generation: None,
         }
     };
     if !matches!(

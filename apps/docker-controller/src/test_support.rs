@@ -22,6 +22,8 @@ pub(crate) enum Fault {
 }
 struct Engine {
     containers: BTreeMap<String, Value>,
+    /// Local images as `/images/json` lists them.
+    images: Vec<Value>,
     /// Pending faults; each fires once, the first time its condition matches.
     faults: Vec<Fault>,
     disconnected: bool,
@@ -52,6 +54,7 @@ impl Docker {
             root,
             engine: Arc::new(Mutex::new(Engine {
                 containers: BTreeMap::from([("original".into(), original)]),
+                images: Vec::new(),
                 faults: Vec::new(),
                 disconnected: false,
                 creates: 0,
@@ -130,6 +133,16 @@ impl Docker {
     pub(crate) fn started_at(&self, id: &str) -> Value {
         self.engine.lock().unwrap().containers[id]["State"]["StartedAt"].clone()
     }
+    pub(crate) fn add_image(&self, image: Value) {
+        self.engine.lock().unwrap().images.push(image);
+    }
+    pub(crate) fn image_ids(&self) -> Vec<String> {
+        let e = self.engine.lock().unwrap();
+        e.images
+            .iter()
+            .map(|image| image["Id"].as_str().unwrap().to_owned())
+            .collect()
+    }
     pub(crate) fn insert(&self, id: &str, container: Value) {
         self.engine
             .lock()
@@ -158,6 +171,49 @@ impl Engine {
     fn take(&mut self, matches: impl Fn(Fault) -> bool) -> bool {
         let found = self.faults.iter().position(|fault| matches(*fault));
         found.map(|index| self.faults.remove(index)).is_some()
+    }
+    /// Like Docker: a name goes alone, and the image with its last name; an ID removes only
+    /// an image one name refers to, and nothing removes an image a container uses.
+    fn remove_image(&mut self, name: &str) -> Result<Value> {
+        let names = |image: &Value| -> Vec<String> {
+            ["RepoTags", "RepoDigests"]
+                .iter()
+                .flat_map(|field| image[*field].as_array().cloned().unwrap_or_default())
+                .filter_map(|name| name.as_str().map(str::to_owned))
+                .collect()
+        };
+        let Some(index) = self
+            .images
+            .iter()
+            .position(|image| image["Id"] == name || names(image).iter().any(|n| n == name))
+        else {
+            return Err((StatusCode::NOT_FOUND, "No such image".into()));
+        };
+        let image = &mut self.images[index];
+        let by_id = image["Id"] == name;
+        if by_id && names(image).len() > 1 {
+            return Err((
+                StatusCode::CONFLICT,
+                "image is referenced in multiple repositories".into(),
+            ));
+        }
+        if !by_id && names(image).len() > 1 {
+            for field in ["RepoTags", "RepoDigests"] {
+                if let Some(list) = image[field].as_array_mut() {
+                    list.retain(|n| n != name);
+                }
+            }
+            return Ok(Value::Null);
+        }
+        let id = image["Id"].clone();
+        if self.containers.values().any(|c| c["Image"] == id) {
+            return Err((
+                StatusCode::CONFLICT,
+                "image is being used by a container".into(),
+            ));
+        }
+        self.images.remove(index);
+        Ok(Value::Null)
     }
 }
 impl DockerContext {
@@ -192,10 +248,18 @@ impl DockerContext {
             return Err(unavailable());
         }
         if path == "/containers/json?all=true" {
-            return Ok(Value::Array(e.containers.values().map(|c|json!({"Id":c["Id"],"Names":[c["Name"]],"Labels":c["Config"]["Labels"]})).collect()));
+            return Ok(Value::Array(e.containers.values().map(|c|json!({"Id":c["Id"],"Names":[c["Name"]],"Image":c["Config"]["Image"],"ImageID":c["Image"],"Labels":c["Config"]["Labels"]})).collect()));
         }
         if path == "/distribution/lscr.io/linuxserver/radarr:latest/json" {
             return Ok(json!({"Descriptor":{"digest":format!("sha256:{}", "b".repeat(64))}}));
+        }
+        if !e.images.is_empty() {
+            if path == "/images/json" {
+                return Ok(Value::Array(e.images.clone()));
+            }
+            if method == Method::DELETE {
+                return e.remove_image(path.strip_prefix("/images/").unwrap());
+            }
         }
         if path.starts_with("/images/") {
             return Ok(
