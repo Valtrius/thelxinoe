@@ -49,5 +49,5 @@ try {
   throw error;
 }
 console.log(
-  `Releasing ${version}: approve its publish job once the draft is ready.\nhttps://github.com/Valtrius/thelxinoe/actions/workflows/release.yml`,
+  `Releasing ${version}: it publishes once its draft is assembled and verified.\nhttps://github.com/Valtrius/thelxinoe/actions/workflows/release.yml`,
 );

@@ -1,12 +1,12 @@
-name: Publish reviewed release
+name: Publish release draft
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing reviewed draft tag (X.Y.Z)
+        description: Existing draft tag (X.Y.Z)
         required: true
         type: string
-  # The final, reviewer-approved job of Assemble release draft.
+  # The final job of Assemble release draft.
   workflow_call:
     inputs:
       tag:

@@ -168,7 +168,7 @@ Configure these GitHub environments before running release workflows:
   `TAURI_UPDATER_PUBLIC_KEY` (the Tauri public key). The manifest private key must
   match [releases/release.pub](../releases/release.pub). Back up both private keys
   outside GitHub and never publish them.
-- `release-publish`: require a human reviewer and restrict permitted release tags.
+- `release-publish`: restrict permitted release tags.
   Protect `X.Y.Z` release tags from replacement. Give Actions package write permission and
   make both GHCR packages publicly pullable before publishing the first release.
 
@@ -211,29 +211,24 @@ Authenticode/SmartScreen signing; no Authenticode certificate is configured here
    signature/hash and image identities (version, and revision equal to the tagged
    commit), and attaches the installer, `.sig`, `windows-x64.json`, signed
    `latest.json`, `release.pub`, `compose.yaml`, `env.example` and `SHA256SUMS` to
-   a **draft** release. Images initially have `sha-<commit>` staging tags. Inspect
-   release notes and assets while it is a draft. `SHA256SUMS` is uploaded last, so
-   a failed upload can simply be re-run.
+   a **draft** release. Images initially have `sha-<commit>` staging tags.
+   `SHA256SUMS` is uploaded last, so a failed upload can simply be re-run.
    Another run, such as a repeated tag push, stops at its draft step instead of
    replacing a complete draft (one with `SHA256SUMS`); to rebuild it on purpose run
    `gh workflow run release.yml --ref X.Y.Z -f reassemble=true`, which replaces all
-   of its assets. That run waits while an earlier run's publish job awaits approval,
-   so reject that job first.
-3. The first release creates both GHCR packages as private. Make
-   `thelxinoe-server` and `thelxinoe-controller` public (GitHub → Packages →
-   package → Package settings → Change visibility); deployments pull without
-   credentials.
-4. The same run's **publish** job then waits for a `release-publish` reviewer:
-   review the draft, then approve the job. Rejecting it keeps the draft unpublished;
-   delete the draft or reassemble it before the next attempt. It
+   of its assets.
+3. The same run's **publish** job then publishes the draft. It
    checks every downloaded asset against `SHA256SUMS`, the signature and the
    deployment files, requires the version to be newer than the latest published
    release, checks image identities and anonymous pulls, then tags the exact
    digests `X.Y.Z`, publishes the GitHub release and moves both `latest` tags last,
    so `docker compose pull` never reaches a release whose feed is not public.
    Nothing is rebuilt. To retry after a partial failure, also once the release is
-   published but `latest` has not moved, run **Publish reviewed release** from the
+   published but `latest` has not moved, run **Publish release draft** from the
    tag: `gh workflow run publish-release.yml --ref X.Y.Z -f tag=X.Y.Z`.
+   The first release creates both GHCR packages as private, so its anonymous pull
+   check fails: make `thelxinoe-server` and `thelxinoe-controller` public (GitHub →
+   Packages → package → Package settings → Change visibility), then retry.
 
 **Check live release feed** runs weekly and on demand without secrets. It verifies
 the live `latest.json` against `releases/release.pub`, fails when fewer than 60 days

@@ -263,8 +263,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_REASSEMBLE: ${{ inputs.reassemble }}
-  # Waits for a release-publish reviewer, who inspects the draft first. For a
-  # retry, run Publish reviewed release from the tag.
+  # For a retry, run Publish release draft from the tag.
   publish:
     needs: [version, draft]
     permissions:

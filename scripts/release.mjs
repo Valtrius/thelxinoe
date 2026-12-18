@@ -331,7 +331,7 @@ if (command === 'check') {
     // Only a missing release is a first assembly.
     if (!/release not found/.test(String(error.stderr))) throw error;
   }
-  // A second run (a repeated tag push) must not re-sign a reviewed draft.
+  // A second run (a repeated tag push) must not re-sign a complete draft.
   draftGuard(previous, process.env.RELEASE_REASSEMBLE === 'true');
   if (!previous)
     gh(
@@ -386,7 +386,7 @@ if (command === 'check') {
   const latest = latestRelease();
   // A retry after GitHub publication only finishes moving the `latest` tags.
   if (!release.isDraft && latest !== tag)
-    throw Error('Only an existing reviewed draft can be published');
+    throw Error('Only an existing draft can be published');
   if (release.isDraft) requireNewer(version, latest);
   checkSums(
     readFileSync(resolve(directory, 'SHA256SUMS'), 'utf8'),
