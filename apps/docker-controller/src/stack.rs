@@ -346,7 +346,6 @@ async fn bootstrap() -> Result<Deployment> {
 pub fn router() -> Router {
     let runtime = Runtime(Default::default());
     tokio::spawn(product::adopt_recreated(runtime.clone()));
-    tokio::spawn(images::collect_daily(runtime.clone()));
     Router::new()
         .route(
             "/stack/templates",
@@ -357,6 +356,7 @@ pub fn router() -> Router {
         .route("/stack/updates", get(updates::list))
         .route("/stack/backups", get(backups::list).post(backups::create))
         .route("/stack/backups/{id}/restore", post(backups::restore))
+        .route("/stack/images/collect", post(images::collect_now))
         .route("/stack/product", get(product::list))
         .route("/stack/product/preflight", post(product::preflight))
         .route("/stack/product/download", post(product::download))

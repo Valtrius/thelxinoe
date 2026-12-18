@@ -1,11 +1,13 @@
 //! Daily housekeeping: finished jobs, expired sign-in credentials, old tool runs, stale
 //! segment fingerprints, files missing for a month and cached artwork, subtitles and
-//! trickplay.
+//! trickplay. Unused Docker images go after each maintenance window.
 
 #[path = "storage/maintenance.rs"]
 mod storage;
 
 use crate::AppState;
+use chrono::NaiveDate;
+use serde_json::json;
 use std::time::Duration;
 use thelxinoe_core::now;
 
@@ -47,10 +49,136 @@ async fn prune(state: &AppState) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Asks the controller to remove unused images once a maintenance window has ended, so
+/// the updates it ran have left their old images behind. A window open all day ends when
+/// the next one opens.
+pub async fn collect_images(state: AppState) -> anyhow::Result<()> {
+    let mut watched = None;
+    loop {
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        watched = collect_after_window(&state, watched).await?;
+    }
+}
+
+/// The window occurrence still waiting for its cleanup after this attempt.
+async fn collect_after_window(
+    state: &AppState,
+    watched: Option<NaiveDate>,
+) -> anyhow::Result<Option<NaiveDate>> {
+    let policy = crate::product::configured_policy(state)
+        .await
+        .map_err(|e| anyhow::anyhow!("{}", e.2))?;
+    let open = crate::timezones::opened_server_window(
+        state,
+        policy.window_start.into(),
+        policy.window_end.into(),
+    )
+    .await?;
+    let mut pending = watched.filter(|watched| open != Some(*watched));
+    if pending.is_some() && !crate::product::validating(state) {
+        match crate::managers::controller_request(state, "/images/collect", Some(json!({}))).await {
+            Ok(_) => pending = None,
+            // An update or backup still running, or a controller restarting: try again.
+            Err(e)
+                if e.1 == "dependency_unavailable"
+                    || e.2.contains("Another Docker operation is active") => {}
+            Err(e) => {
+                tracing::warn!(error = e.2, "Unused Docker image cleanup failed");
+                pending = None;
+            }
+        }
+    }
+    Ok(open.or(pending))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::test_support::fixture;
+
+    async fn window(state: &AppState, start: u32, end: u32) {
+        let policy = json!({"policy":"automatic","window_start":start,"window_end":end});
+        state
+            .db
+            .write("test.policy", move |db| {
+                db.execute(
+                    "INSERT INTO settings(key,value) VALUES ('product.policy',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    [policy.to_string()],
+                )?;
+                db.execute(
+                    "INSERT INTO settings(key,value) VALUES ('timezone','UTC') ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    [],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn images_are_collected_once_after_a_window_ends_and_retried_while_busy() {
+        let (_temp, state, _cookie) = fixture().await;
+        // Closed now.
+        let hour = chrono::Timelike::hour(&chrono::Utc::now());
+        window(&state, (hour + 2) % 24, (hour + 3) % 24).await;
+        let ended = NaiveDate::from_ymd_opt(2026, 12, 18);
+        let posted = |state: &AppState| {
+            state
+                .managers
+                .docker
+                .lock()
+                .unwrap()
+                .remove("posted/stack/images/collect")
+                .is_some()
+        };
+        // Nothing to clean up before a window was seen open.
+        assert_eq!(collect_after_window(&state, None).await.unwrap(), None);
+        assert!(!posted(&state));
+        state.managers.docker.lock().unwrap().insert(
+            "stack/images/collect".into(),
+            json!({"__error":["conflict","Another Docker operation is active"]}),
+        );
+        assert_eq!(collect_after_window(&state, ended).await.unwrap(), ended);
+        assert!(posted(&state));
+        state.managers.docker.lock().unwrap().insert(
+            "stack/images/collect".into(),
+            json!({"removed":2,"bytes":10}),
+        );
+        assert_eq!(collect_after_window(&state, ended).await.unwrap(), None);
+        assert!(posted(&state));
+    }
+
+    #[tokio::test]
+    async fn an_open_window_waits_and_one_open_all_day_ends_when_the_next_opens() {
+        let (_temp, state, _cookie) = fixture().await;
+        state.managers.docker.lock().unwrap().insert(
+            "stack/images/collect".into(),
+            json!({"removed":0,"bytes":0}),
+        );
+        // An equal start and end keeps the window open all day.
+        window(&state, 4, 4).await;
+        let open = collect_after_window(&state, None).await.unwrap();
+        assert!(open.is_some());
+        assert_eq!(collect_after_window(&state, open).await.unwrap(), open);
+        assert!(
+            !state
+                .managers
+                .docker
+                .lock()
+                .unwrap()
+                .contains_key("posted/stack/images/collect")
+        );
+        let yesterday = open.and_then(|date| date.pred_opt());
+        assert_eq!(collect_after_window(&state, yesterday).await.unwrap(), open);
+        assert!(
+            state
+                .managers
+                .docker
+                .lock()
+                .unwrap()
+                .contains_key("posted/stack/images/collect")
+        );
+    }
 
     #[tokio::test]
     async fn pruning_keeps_recent_unfinished_and_latest_rows() {

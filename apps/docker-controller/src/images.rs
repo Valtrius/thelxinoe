@@ -1,10 +1,6 @@
 //! Removes images Thelxinoe pulled or tagged once nothing can use them again.
 use super::*;
-use std::{
-    collections::HashSet,
-    sync::atomic::{AtomicU64, Ordering},
-    time::Duration,
-};
+use std::collections::HashSet;
 
 /// Local repositories only Thelxinoe tags: release recovery points and worker images.
 const TAG_REPOSITORIES: [&str; 3] = [
@@ -12,47 +8,21 @@ const TAG_REPOSITORIES: [&str; 3] = [
     "thelxinoe-recovery-controller",
     "thelxinoe-controller-worker",
 ];
-/// A handoff can build a second router in this process; only the newest one collects.
-static COLLECTOR: AtomicU64 = AtomicU64::new(0);
 
-/// Collects a few minutes after startup, so it never competes with it, then daily.
-pub(super) async fn collect_daily(runtime: Runtime) {
-    let collector = COLLECTOR.fetch_add(1, Ordering::SeqCst) + 1;
-    let mut wait = Duration::from_secs(10 * 60);
-    loop {
-        tokio::time::sleep(wait).await;
-        if COLLECTOR.load(Ordering::SeqCst) != collector {
-            return;
-        }
-        wait = Duration::from_secs(24 * 3600);
-        if !accepted_writer() {
-            continue;
-        }
-        let Ok(_guard) = runtime.0.try_lock_owned() else {
-            wait = Duration::from_secs(5 * 60);
-            continue;
-        };
-        match collect().await {
-            Ok((0, _)) => (),
-            Ok((count, bytes)) => println!(
-                "Removed {count} unused images, freeing {} MB",
-                bytes / 1_000_000
-            ),
-            Err((_, error)) => eprintln!("Unused image collection failed: {error}"),
-        }
+/// The server asks once its maintenance window, and the work it started, are over.
+pub(super) async fn collect_now(State(runtime): State<Runtime>) -> Result<Json<Value>> {
+    let _guard = runtime
+        .0
+        .try_lock_owned()
+        .map_err(|_| conflict("Another Docker operation is active"))?;
+    let (removed, bytes) = collect().await?;
+    if removed > 0 {
+        println!(
+            "Removed {removed} unused images, freeing {} MB",
+            bytes / 1_000_000
+        );
     }
-}
-
-/// A retiring controller leaves Docker to its successor.
-fn accepted_writer() -> bool {
-    let Ok(own) = std::env::var("HOSTNAME") else {
-        return false;
-    };
-    store::read::<Deployment>(&store::root().join("desired-state.json")).is_ok_and(|d| {
-        d.controller["Id"]
-            .as_str()
-            .is_some_and(|id| id.starts_with(&own))
-    })
+    Ok(Json(json!({"removed":removed,"bytes":bytes})))
 }
 
 /// Removes every collectable image; returns how many went and the space they held.
