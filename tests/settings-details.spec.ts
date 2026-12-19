@@ -1870,7 +1870,7 @@ test('plaintext backups ask for a passphrase only to restore an encrypted archiv
     return route.fulfill({ json: { ...plaintext, stage: 'queued' } });
   });
   await page.goto('/');
-  const passphrase = page.getByLabel('Backup passphrase');
+  const passphrase = page.getByLabel('Backup passphrase', { exact: true });
   await expect(passphrase).toBeVisible();
   await page
     .getByRole('group', { name: 'Backup format' })
