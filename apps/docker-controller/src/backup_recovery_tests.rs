@@ -46,6 +46,8 @@ async fn startup_recovers_early_restore_failure_and_accepts_the_same_archive() {
                     contents: vec![],
                     excluded: vec![],
                     generation: None,
+                    format: Format::Encrypted,
+                    sha256: None,
                 };
                 let snapshot = work(&key).join("archive-source");
                 std::fs::create_dir_all(snapshot.join("server")).unwrap();
@@ -91,7 +93,7 @@ async fn startup_recovers_early_restore_failure_and_accepts_the_same_archive() {
                     State(Runtime(Default::default())),
                     Path(key.clone()),
                     Json(RestoreInput {
-                        passphrase: passphrase.into(),
+                        passphrase: Some(passphrase.into()),
                         components: None,
                     }),
                 )
@@ -193,6 +195,8 @@ async fn startup_never_overwrites_a_resumed_component_or_stops_on_recovery() {
                 contents: vec![],
                 excluded: vec![],
                 generation: None,
+                format: Format::Encrypted,
+                sha256: None,
             };
             private_dir(&work(&key)).unwrap();
             record(&r).unwrap();
@@ -233,12 +237,14 @@ async fn automatic_rotation_spares_manual_imported_and_unfinished_backups() {
     let fixture = Docker::new();
     fixture
         .scope(async {
+            // Retention counts automatic archives of both formats together.
             let operation = |n: u8, stage: &str, automatic: bool| {
-                let r: Record = serde_json::from_value(json!({"id":format!("00000000-0000-0000-0000-{n:012}"),"stage":stage,"created_at":n,"error":null,"components":[],"automatic":automatic})).unwrap();
+                let format = if n.is_multiple_of(2) { "plaintext" } else { "encrypted" };
+                let r: Record = serde_json::from_value(json!({"id":format!("00000000-0000-0000-0000-{n:012}"),"stage":stage,"created_at":n,"error":null,"components":[],"automatic":automatic,"format":format})).unwrap();
                 private_dir(&work(&r.id)).unwrap();
                 record(&r).unwrap();
                 if archived(stage) {
-                    std::fs::write(archive_root().join(format!("{}.age", r.id)), "archive").unwrap();
+                    std::fs::write(archive_path(&r.id, r.format), "archive").unwrap();
                 }
                 r
             };
@@ -250,7 +256,7 @@ async fn automatic_rotation_spares_manual_imported_and_unfinished_backups() {
             let unfinished = operation(6, "recovery-required", true);
             let imported = "00000000-0000-0000-0000-000000000099";
             std::fs::write(archive_root().join(format!("{imported}.age")), "archive").unwrap();
-            let exists = |id: &str| work(id).join("operation.json").is_file() || archive_root().join(format!("{id}.age")).is_file();
+            let exists = |id: &str| work(id).join("operation.json").is_file() || Format::ALL.iter().any(|f| archive_path(id, *f).is_file());
             // A failed attempt only supersedes older failures; every archive survives it.
             let attempt = operation(7, "failed", true);
             prune(&attempt, 1).unwrap();
@@ -266,6 +272,16 @@ async fn automatic_rotation_spares_manual_imported_and_unfinished_backups() {
             }
             assert!(exists(imported));
             assert_eq!(list().await.unwrap().0["items"].as_array().unwrap().len(), 5);
+            // Keeping one leaves only the newest automatic archive.
+            let newest = operation(9, "complete", true);
+            prune(&newest, 1).unwrap();
+            for removed in [&restored, &current] {
+                assert!(!exists(&removed.id), "{}", removed.id);
+            }
+            for kept in [&manual, &unfinished, &newest] {
+                assert!(exists(&kept.id), "{}", kept.id);
+            }
+            assert!(exists(imported));
         })
         .await;
 }
@@ -335,7 +351,8 @@ async fn backups_leave_held_services_running_and_restore_every_owned_service_by_
             let created = create(
                 State(Runtime(Default::default())),
                 Json(Creation {
-                    passphrase: passphrase.into(),
+                    passphrase: Some(passphrase.into()),
+                    format: Format::Encrypted,
                     automatic: None,
                 }),
             )
@@ -385,7 +402,7 @@ async fn backups_leave_held_services_running_and_restore_every_owned_service_by_
                     State(Runtime(Default::default())),
                     Path(key.clone()),
                     Json(RestoreInput {
-                        passphrase: passphrase.into(),
+                        passphrase: Some(passphrase.into()),
                         components,
                     }),
                 )
@@ -495,6 +512,155 @@ async fn final_operations_keep_no_plaintext_but_recovery_keeps_its_capture() {
             let required = operation(3, "recovery-required", &["recovery-x"]);
             discard_plaintext(&required).unwrap();
             assert_eq!(plaintext(&required.id), ["recovery-x"]);
+        })
+        .await;
+}
+
+// Switching formats leaves every earlier archive restorable with what it needs.
+#[tokio::test]
+async fn encrypted_and_plaintext_archives_restore_side_by_side() {
+    let fixture = Docker::new();
+    fixture
+        .scope(async {
+            let d: Deployment = fixture.backup_deployment();
+            store::write_json(&store::root().join("desired-state.json"), &d).unwrap();
+            store::write_json(&store::root().join("generations/1/desired-state.json"), &d).unwrap();
+            updates::start("original").await.unwrap();
+            let marker = fixture.root().join("appdata/marker");
+            let passphrase = "side by side regression passphrase";
+            let creation = |passphrase: Option<&str>, format: Format| {
+                create(
+                    State(Runtime(Default::default())),
+                    Json(Creation {
+                        passphrase: passphrase.map(Into::into),
+                        format,
+                        automatic: None,
+                    }),
+                )
+            };
+            let restoring = |key: &str, passphrase: Option<&str>| {
+                restore(
+                    State(Runtime(Default::default())),
+                    Path(key.to_owned()),
+                    Json(RestoreInput {
+                        passphrase: passphrase.map(Into::into),
+                        components: None,
+                    }),
+                )
+            };
+            let settle = |key: String, stage: &'static str| async move {
+                tokio::time::timeout(std::time::Duration::from_secs(15), async {
+                    loop {
+                        let r: Record = store::read(&work(&key).join("operation.json")).unwrap();
+                        if r.stage == stage {
+                            return r;
+                        }
+                        assert!(r.error.is_none(), "{}: {:?}", r.stage, r.error);
+                        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                    }
+                })
+                .await
+                .unwrap()
+            };
+            for (passphrase, format) in [
+                (None, Format::Encrypted),
+                (Some(passphrase), Format::Plaintext),
+            ] {
+                assert_eq!(
+                    creation(passphrase, format).await.unwrap_err().0,
+                    StatusCode::BAD_REQUEST
+                );
+            }
+            let mut keys = vec![];
+            for (n, (passphrase, format)) in [
+                (Some(passphrase), Format::Encrypted),
+                (None, Format::Plaintext),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                std::fs::write(&marker, format!("state-{n}")).unwrap();
+                let created = creation(passphrase, format).await.unwrap().0;
+                let key = created["id"].as_str().unwrap().to_owned();
+                let r = settle(key.clone(), "complete").await;
+                assert!(r.format == format);
+                assert_eq!(r.sha256.is_some(), format == Format::Plaintext);
+                keys.push(key);
+            }
+            let (encrypted, unencrypted) = (keys[0].clone(), keys[1].clone());
+            let archive = archive_path(&unencrypted, Format::Plaintext);
+            assert_eq!(
+                std::fs::metadata(&archive).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+            let mut bytes = std::fs::read(&archive).unwrap();
+            let at = bytes.windows(7).position(|w| w == b"state-1").unwrap();
+            assert!(
+                !std::fs::read(archive_path(&encrypted, Format::Encrypted))
+                    .unwrap()
+                    .windows(7)
+                    .any(|w| w == b"state-0")
+            );
+            let listed = list().await.unwrap().0;
+            let entry = |key: &str| {
+                listed["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|item| item["id"] == key)
+                    .unwrap()
+                    .clone()
+            };
+            assert_eq!(entry(&encrypted)["archive"], format!("{encrypted}.age"));
+            assert_eq!(entry(&encrypted)["format"], "encrypted");
+            assert_eq!(entry(&unencrypted)["archive"], format!("{unencrypted}.tar"));
+            assert_eq!(entry(&unencrypted)["format"], "plaintext");
+            assert_eq!(
+                restoring(&encrypted, None).await.unwrap_err().0,
+                StatusCode::BAD_REQUEST
+            );
+            for (key, passphrase) in [(&encrypted, Some(passphrase)), (&unencrypted, None)] {
+                let copies = fixture.copies();
+                assert_eq!(
+                    restoring(key, passphrase).await.unwrap().0["stage"],
+                    "restore-queued"
+                );
+                settle(key.clone(), "restored").await;
+                assert_eq!(fixture.copies(), copies + 2);
+                assert_eq!(plaintext(key), Vec::<String>::new());
+            }
+            // An archive changed since its backup is refused before anything stops.
+            bytes[at] = b'S';
+            std::fs::write(&archive, &bytes).unwrap();
+            let started = fixture.started_at("original");
+            assert_eq!(
+                restoring(&unencrypted, None).await.unwrap_err().0,
+                StatusCode::CONFLICT
+            );
+            assert_eq!(fixture.started_at("original"), started);
+            assert_eq!(plaintext(&unencrypted), Vec::<String>::new());
+            // A plaintext archive copied in without its record restores as imported.
+            bytes[at] = b's';
+            let imported = thelxinoe_core::id();
+            std::fs::write(archive_path(&imported, Format::Plaintext), &bytes).unwrap();
+            let listed = list().await.unwrap().0;
+            let item = listed["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["id"] == imported.as_str())
+                .unwrap()
+                .clone();
+            assert_eq!(
+                (item["stage"].as_str(), item["format"].as_str()),
+                (Some("imported"), Some("plaintext"))
+            );
+            assert_eq!(
+                restoring(&imported, None).await.unwrap().0["stage"],
+                "restore-queued"
+            );
+            let r = settle(imported.clone(), "restored").await;
+            assert!(r.format == Format::Plaintext && r.sha256.is_none());
         })
         .await;
 }

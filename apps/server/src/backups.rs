@@ -1,4 +1,4 @@
-//! Encrypted backups and their daily automatic run. The controller journal remains authoritative.
+//! Backups and their daily automatic run. The controller journal remains authoritative.
 
 #[path = "storage/backups.rs"]
 mod storage;
@@ -34,18 +34,37 @@ pub(crate) fn router() -> Router<AppState> {
         .route("/api/v1/admin/backups/passphrase", post(passphrase))
         .route("/api/v1/admin/backups/{id}/restore", post(restore))
 }
+/// The archive format of new backups. Policies saved before it existed stay encrypted.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Format {
+    #[default]
+    Encrypted,
+    Plaintext,
+}
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Policy {
     pub(crate) policy: String,
     pub(crate) retain: u16,
+    #[serde(default)]
+    pub(crate) format: Format,
 }
 impl Default for Policy {
     fn default() -> Self {
         Self {
             policy: "manual".into(),
             retain: 7,
+            format: Format::Encrypted,
         }
     }
+}
+#[derive(Deserialize)]
+struct PolicyInput {
+    policy: String,
+    retain: u16,
+    /// Omitted: the saved format is kept.
+    #[serde(default)]
+    format: Option<Format>,
 }
 /// One maintenance window's attempt. The ID is chosen before the first request,
 /// so a response lost to the backup's own server restart cannot start another.
@@ -60,6 +79,11 @@ pub(crate) struct Run {
 }
 async fn configured(state: &AppState) -> Result<Policy> {
     Ok(storage::policy(&state.db).await?.unwrap_or_default())
+}
+/// Only an encrypted backup needs the saved passphrase.
+async fn ready(state: &AppState) -> Result<bool> {
+    Ok(configured(state).await?.format == Format::Plaintext
+        || storage::passphrase_saved(&state.db).await?)
 }
 async fn list(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Value>> {
     security::require(&state, &headers, Capability::ManageServer).await?;
@@ -78,7 +102,7 @@ async fn list(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<
 async fn policy(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(input): Json<Policy>,
+    Json(input): Json<PolicyInput>,
 ) -> Result<Json<Value>> {
     let p = security::require(&state, &headers, Capability::ManageServer).await?;
     if !["automatic", "manual"].contains(&input.policy.as_str())
@@ -88,7 +112,16 @@ async fn policy(
             "Choose Automatic or Manual and keep 1 to 365 automatic backups",
         ));
     }
-    storage::save_policy(&state.db, input, p.user.id).await?;
+    let format = match input.format {
+        Some(format) => format,
+        None => configured(&state).await?.format,
+    };
+    let policy = Policy {
+        policy: input.policy,
+        retain: input.retain,
+        format,
+    };
+    storage::save_policy(&state.db, policy, p.user.id).await?;
     state.notify_attention();
     Ok(Json(json!({"saved":true})))
 }
@@ -117,7 +150,9 @@ async fn passphrase(
 }
 #[derive(Deserialize)]
 struct BackupInput {
-    passphrase: String,
+    /// Needed to create an encrypted backup or restore an encrypted archive.
+    #[serde(default)]
+    passphrase: Option<String>,
     #[serde(default)]
     confirm: bool,
     /// Restore only: components to restore. Omitted: the server and every unheld Owned service.
@@ -152,7 +187,21 @@ async fn backup_command(
     if !input.confirm {
         return Err(ApiError::bad("Confirm the temporary service interruption"));
     }
-    let mut body = json!({"passphrase":input.passphrase});
+    let passphrase = input.passphrase.filter(|passphrase| !passphrase.is_empty());
+    let mut body = match (&restore, configured(&state).await?.format) {
+        // The controller reads an archive's format from the archive itself.
+        (Some(_), _) => json!({}),
+        // A passphrase that encrypts nothing would only suggest the archive is protected.
+        (None, Format::Plaintext) if passphrase.is_some() => {
+            return Err(ApiError::bad(
+                "New backups are plaintext, so they take no passphrase",
+            ));
+        }
+        (None, format) => json!({"format":format}),
+    };
+    if let Some(passphrase) = passphrase {
+        body["passphrase"] = json!(passphrase);
+    }
     if let Some(components) = input.components.filter(|_| restore.is_some()) {
         if components.is_empty()
             || components.len() > 100
@@ -219,7 +268,7 @@ pub(crate) async fn holds_updates(state: &AppState) -> Result<bool> {
     let Some(window) = due_window(state).await? else {
         return Ok(false);
     };
-    if !storage::passphrase_saved(&state.db).await? {
+    if !ready(state).await? {
         return Ok(false);
     }
     Ok(storage::run(&state.db).await?.is_none_or(|run| {
@@ -241,7 +290,7 @@ async fn tick(state: &AppState) -> Result<()> {
         Some(run) if matches!(run.state.as_str(), "waiting" | "running") => run,
         Some(run) if Some(&run.window) == window.as_ref() => return Ok(()),
         _ => match window.clone() {
-            Some(window) if storage::passphrase_saved(&state.db).await? => Run {
+            Some(window) if ready(state).await? => Run {
                 window,
                 id: thelxinoe_core::id(),
                 state: "waiting".into(),
@@ -271,7 +320,7 @@ async fn advance(state: &AppState, run: &mut Run, open: bool) -> Result<()> {
     }) {
         let stage = item["stage"].as_str().unwrap_or("");
         run.state = match stage {
-            "queued" | "quiescing" | "snapshotting" | "encrypting" => "running",
+            "queued" | "quiescing" | "snapshotting" | "encrypting" | "archiving" => "running",
             "failed" | "rollback-activating" => "failed",
             _ => "complete",
         }
@@ -308,25 +357,23 @@ async fn advance(state: &AppState, run: &mut Run, open: bool) -> Result<()> {
     {
         return Ok(());
     }
-    let passphrase = match state.secrets.get(&state.db, PASSPHRASE).await {
-        Ok(Some(bytes)) => String::from_utf8(bytes).ok(),
-        _ => None,
-    };
-    let Some(passphrase) = passphrase else {
-        run.state = "failed".into();
-        run.error = Some("The saved backup passphrase is unreadable; save it again".into());
-        return Ok(());
-    };
-    let retain = configured(state).await?.retain;
+    let policy = configured(state).await?;
+    let mut body = json!({"format":policy.format,"automatic":{"id":run.id,"retain":policy.retain}});
+    if policy.format == Format::Encrypted {
+        let passphrase = match state.secrets.get(&state.db, PASSPHRASE).await {
+            Ok(Some(bytes)) => String::from_utf8(bytes).ok(),
+            _ => None,
+        };
+        let Some(passphrase) = passphrase else {
+            run.state = "failed".into();
+            run.error = Some("The saved backup passphrase is unreadable; save it again".into());
+            return Ok(());
+        };
+        body["passphrase"] = json!(passphrase);
+    }
     // Persist the identity first: the controller stops this server shortly after accepting.
     storage::save_run(&state.db, run.clone()).await?;
-    match crate::managers::controller_request(
-        state,
-        "/backups",
-        Some(json!({"passphrase":passphrase,"automatic":{"id":run.id,"retain":retain}})),
-    )
-    .await
-    {
+    match crate::managers::controller_request(state, "/backups", Some(body)).await {
         Ok(_) => {
             run.state = "running".into();
             storage::accepted(&state.db, run.id.clone(), false).await?;

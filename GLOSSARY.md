@@ -385,7 +385,7 @@ Returning to the state before an update that failed.
 _Avoid_: Recovery, restore, downgrade
 
 **Backup**:
-An encrypted archive of the server's state and its owned media services' configuration.
+An archive, encrypted or plaintext, of the server's state and its owned media services' configuration.
 _Avoid_: Snapshot, export, dump
 
 **Server tool**:

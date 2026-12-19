@@ -7017,6 +7017,7 @@ version = "0.0.33"
 dependencies = [
  "age",
  "anyhow",
+ "sha2 0.11.1",
  "tar",
  "tempfile",
 ]

@@ -1,4 +1,4 @@
-//! Backups: quiesced component copies in encrypted portable archives, independent of server SQLite.
+//! Backups: quiesced component copies in portable archives, independent of server SQLite.
 use super::*;
 use crate::recovery::{RollbackAction, RollbackPhase};
 #[cfg(test)]
@@ -27,6 +27,29 @@ struct Exclusion {
     kind: String,
     name: String,
     reason: String,
+}
+/// Plaintext archives skip encryption so external backup tools can deduplicate them.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Format {
+    #[default]
+    Encrypted,
+    Plaintext,
+}
+impl Format {
+    const ALL: [Format; 2] = [Format::Encrypted, Format::Plaintext];
+    fn extension(self) -> &'static str {
+        match self {
+            Format::Encrypted => "age",
+            Format::Plaintext => "tar",
+        }
+    }
+    fn archive(self, key: &str) -> String {
+        format!("{key}.{}", self.extension())
+    }
+}
+fn archive_path(key: &str, format: Format) -> PathBuf {
+    archive_root().join(format.archive(key))
 }
 #[derive(Serialize, Deserialize)]
 struct Manifest {
@@ -64,10 +87,20 @@ struct Record {
     /// The deployment generation the archive captured; restoring its server needs that release.
     #[serde(default)]
     generation: Option<u64>,
+    /// Operations from before plaintext archives existed are encrypted.
+    #[serde(default)]
+    format: Format,
+    /// SHA-256 of a plaintext archive, which has no authentication of its own.
+    #[serde(default)]
+    sha256: Option<String>,
 }
 #[derive(Deserialize)]
 pub(super) struct Creation {
-    passphrase: String,
+    /// Required for an encrypted backup; a plaintext one takes none.
+    #[serde(default)]
+    passphrase: Option<String>,
+    #[serde(default)]
+    format: Format,
     #[serde(default)]
     automatic: Option<Automatic>,
 }
@@ -80,7 +113,9 @@ struct Automatic {
 const MAX_RETAINED: usize = 365;
 #[derive(Deserialize)]
 pub(super) struct RestoreInput {
-    passphrase: String,
+    /// Required for an encrypted archive only.
+    #[serde(default)]
+    passphrase: Option<String>,
     /// Component keys to restore. Omitted: the server and every unheld Owned service.
     #[serde(default)]
     components: Option<Vec<String>>,
@@ -119,7 +154,7 @@ fn public(r: &Record) -> Value {
         .map(|c| json!({"key":c.key,"kind":c.kind,"name":c.name}))
         .collect::<Vec<_>>();
     json!({"id":r.id,"stage":r.stage,"created_at":r.created_at,"error":r.error,
-        "archive":format!("{}.age",r.id),"automatic":r.automatic,
+        "archive":r.format.archive(&r.id),"format":r.format,"automatic":r.automatic,
         "components":components,"excluded":r.excluded})
 }
 fn failure_stage(r: &Record) -> &'static str {
@@ -156,13 +191,15 @@ pub(super) async fn list() -> Result<Json<Value>> {
         for entry in std::fs::read_dir(archive_root()).map_err(|_| unavailable())? {
             let entry = entry.map_err(|_| unavailable())?;
             let name = entry.file_name().to_string_lossy().into_owned();
-            if let Some(key) = name.strip_suffix(".age")
-                && id(key).is_ok()
+            if let Some((key, format)) = Format::ALL.into_iter().find_map(|format| {
+                name.strip_suffix(&format!(".{}", format.extension()))
+                    .map(|key| (key, format))
+            }) && id(key).is_ok()
                 && !items.iter().any(|r| r["id"] == key)
             {
                 items.push(
-                    json!({"id":key,"stage":"imported","created_at":0,"archive":name,"error":null,
-                        "automatic":false,"components":[],"excluded":[]}),
+                    json!({"id":key,"stage":"imported","created_at":0,"archive":name,"format":format,
+                        "error":null,"automatic":false,"components":[],"excluded":[]}),
                 );
             }
         }
@@ -379,11 +416,27 @@ async fn capture(d: &Deployment, r: &Record, leaf: &str) -> Result<()> {
     }
     Ok(())
 }
-fn check_passphrase(passphrase: &str) -> Result<()> {
-    if !(16..=1024).contains(&passphrase.len()) {
+fn check_passphrase(passphrase: Option<&str>) -> Result<()> {
+    if !passphrase.is_some_and(|passphrase| (16..=1024).contains(&passphrase.len())) {
         return Err(bad("Use a backup passphrase of 16 to 1024 bytes"));
     }
     Ok(())
+}
+/// An archive without a local record is encrypted unless only its plaintext file exists.
+fn stored_format(key: &str) -> Result<Format> {
+    let journal = work(key).join("operation.json");
+    if journal.is_file() {
+        return Ok(persisted(store::read::<Record>(&journal))?.format);
+    }
+    Ok(
+        if !archive_path(key, Format::Encrypted).is_file()
+            && archive_path(key, Format::Plaintext).is_file()
+        {
+            Format::Plaintext
+        } else {
+            Format::Encrypted
+        },
+    )
 }
 fn archived(stage: &str) -> bool {
     matches!(stage, "complete" | "restored" | "restore-failed")
@@ -406,7 +459,7 @@ pub(super) fn retained_images() -> Result<Vec<String>> {
         let Some(generation) = r.generation else {
             continue;
         };
-        if !archived(&r.stage) || !archive_root().join(format!("{}.age", r.id)).is_file() {
+        if !archived(&r.stage) || !archive_path(&r.id, r.format).is_file() {
             continue;
         }
         // Without its accepted descriptor the archive can't be restored at all.
@@ -457,7 +510,7 @@ fn prune(current: &Record, retain: usize) -> Result<()> {
     for r in expired {
         id(&r.id)?;
         // Remove the archive first: an interrupted prune leaves a record to retry, never an orphan.
-        match std::fs::remove_file(archive_root().join(format!("{}.age", r.id))) {
+        match std::fs::remove_file(archive_path(&r.id, r.format)) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(unavailable()),
             _ => (),
         }
@@ -469,7 +522,14 @@ pub(super) async fn create(
     State(runtime): State<Runtime>,
     Json(input): Json<Creation>,
 ) -> Result<Json<Value>> {
-    check_passphrase(&input.passphrase)?;
+    match input.format {
+        Format::Encrypted => check_passphrase(input.passphrase.as_deref())?,
+        // A passphrase that encrypts nothing would only suggest the archive is protected.
+        Format::Plaintext if input.passphrase.is_some() => {
+            return Err(bad("Plaintext backups take no passphrase"));
+        }
+        Format::Plaintext => {}
+    }
     let key = match &input.automatic {
         Some(automatic) => {
             id(&automatic.id)?;
@@ -510,6 +570,8 @@ pub(super) async fn create(
         contents: components,
         excluded,
         generation: Some(d.generation),
+        format: input.format,
+        sha256: None,
     };
     record(&r)?;
     let response = public(&r);
@@ -537,17 +599,24 @@ pub(super) async fn create(
                 &manifest,
             ))?;
             restart(&r.components).await?;
-            r.stage = "encrypting".into();
+            r.stage = match r.format {
+                Format::Encrypted => "encrypting",
+                Format::Plaintext => "archiving",
+            }
+            .into();
             record(&r)?;
             let source = work(&r.id).join("snapshot");
-            let output = archive_root().join(format!("{}.age", r.id));
-            tokio::task::spawn_blocking(move || {
-                thelxinoe_backup::encrypt(&source, &output, input.passphrase)
+            let output = archive_path(&r.id, r.format);
+            r.sha256 = tokio::task::spawn_blocking(move || match input.passphrase {
+                Some(passphrase) => {
+                    thelxinoe_backup::encrypt(&source, &output, passphrase).map(|()| None)
+                }
+                None => thelxinoe_backup::pack(&source, &output).map(Some),
             })
             .await
             .map_err(|_| unavailable())?
-            .map_err(|_| conflict("Backup encryption failed"))?;
-            // Plaintext snapshots remain private until encryption has completed successfully.
+            .map_err(|_| conflict("Writing the backup archive failed"))?;
+            // Snapshots remain private until the archive has been written successfully.
             persisted(std::fs::remove_dir_all(work(&r.id).join("snapshot")).map_err(Into::into))?;
             Ok::<_, crate::docker::Failure>(())
         }
@@ -595,7 +664,10 @@ pub(super) async fn restore(
     Json(input): Json<RestoreInput>,
 ) -> Result<Json<Value>> {
     id(&key)?;
-    check_passphrase(&input.passphrase)?;
+    let format = stored_format(&key)?;
+    if format == Format::Encrypted {
+        check_passphrase(input.passphrase.as_deref())?;
+    }
     if let Some(chosen) = &input.components {
         let mut unique = chosen.clone();
         unique.sort();
@@ -631,6 +703,8 @@ pub(super) async fn restore(
             contents: vec![],
             excluded: vec![],
             generation: None,
+            format,
+            sha256: None,
         }
     };
     if !matches!(
@@ -639,20 +713,29 @@ pub(super) async fn restore(
     ) {
         return Err(conflict("Backup is not ready to restore"));
     }
-    let archive = archive_root().join(format!("{key}.age"));
+    let archive = archive_path(&key, r.format);
     let restore_id = thelxinoe_core::id();
     let stage = work(&key).join(&restore_id);
     private_dir(&stage)?;
     let (passphrase, chosen) = (input.passphrase, input.components);
-    // Whatever is decrypted for a restore that never starts is discarded at once.
+    let (format, checksum) = (r.format, r.sha256.clone());
+    // Whatever is extracted for a restore that never starts is discarded at once.
     let prepared = async {
         let output = stage.clone();
-        tokio::task::spawn_blocking(move || {
-            thelxinoe_backup::decrypt(&archive, &output, passphrase)
+        tokio::task::spawn_blocking(move || match format {
+            Format::Encrypted => {
+                thelxinoe_backup::decrypt(&archive, &output, passphrase.unwrap_or_default())
+            }
+            Format::Plaintext => thelxinoe_backup::unpack(&archive, &output, checksum.as_deref()),
         })
         .await
         .map_err(|_| unavailable())?
-        .map_err(|_| conflict("Passphrase or archive verification failed"))?;
+        .map_err(|_| {
+            conflict(match format {
+                Format::Encrypted => "Passphrase or archive verification failed",
+                Format::Plaintext => "Archive verification failed",
+            })
+        })?;
         let manifest: Manifest = persisted(store::read(&stage.join("manifest.json")))?;
         // An archive cannot introduce a new Docker spec: match its authenticated
         // descriptor against one previously accepted by this controller.
@@ -829,9 +912,9 @@ pub(super) async fn restore(
     });
     Ok(Json(response))
 }
-/// Snapshots, decrypted archives and recovery captures hold service databases and
-/// credentials in plaintext. Once an operation is final, only its journal and the
-/// encrypted archive remain; interrupted and recovery-required work keeps them.
+/// Snapshots, extracted archives and recovery captures hold service databases and
+/// credentials in plaintext. Once an operation is final, only its journal and its
+/// archive remain; interrupted and recovery-required work keeps them.
 fn discard_plaintext(r: &Record) -> Result<()> {
     if !matches!(
         r.stage.as_str(),
@@ -972,6 +1055,7 @@ async fn recover_operation(journal: &FsPath) -> Result<()> {
             | "quiescing"
             | "snapshotting"
             | "encrypting"
+            | "archiving"
             | "restore-queued"
             | "restoring"
             | "restore-activating"

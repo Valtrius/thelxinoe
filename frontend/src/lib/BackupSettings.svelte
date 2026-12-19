@@ -29,17 +29,23 @@
     name: string;
   };
   type Exclusion = { key: string; kind: string; name: string; reason: string };
+  type Format = 'encrypted' | 'plaintext';
   type Backup = {
     id: string;
     stage: string;
     created_at: number;
     error: string | null;
     archive: string;
+    format?: Format;
     automatic?: boolean;
     components?: Component[];
     excluded?: Exclusion[];
   };
-  type Policy = { policy: 'automatic' | 'manual'; retain: number };
+  type Policy = {
+    policy: 'automatic' | 'manual';
+    retain: number;
+    format: Format;
+  };
   type Run = {
     state: 'waiting' | 'running' | 'complete' | 'failed' | 'missed';
     updated_at: number;
@@ -74,6 +80,7 @@
     destination = $state('');
   let mode = $state<Policy['policy']>('manual'),
     retain = $state(7),
+    format = $state<Format>('encrypted'),
     initialized = $state(false),
     passphraseSaved = $state(false),
     run = $state<Run | null>(null),
@@ -90,6 +97,13 @@
   const time = (seconds: number) => formatTimestamp(seconds, timezone);
   const restoring = $derived(items.find((item) => item.id === restoreId));
   const listed = $derived(restoring?.components ?? []);
+  // Archives listed before formats existed are encrypted.
+  const restoringEncrypted = $derived(
+    !!restoring && restoring.format !== 'plaintext',
+  );
+  const needsPassphrase = $derived(
+    format === 'encrypted' || restoringEncrypted,
+  );
   const stageTone = (stage: string) =>
     ['complete', 'restored', 'imported'].includes(stage)
       ? 'ok'
@@ -129,6 +143,7 @@
       if (!initialized) {
         mode = data.policy.policy;
         retain = data.policy.retain;
+        format = data.policy.format;
         initialized = true;
       }
     } catch (e) {
@@ -163,7 +178,7 @@
     const finish = startActivity({
       target: 'backups',
       resource: restore ? restoreId : null,
-      message: restore ? 'Restoring backup' : 'Creating encrypted backup',
+      message: restore ? 'Restoring backup' : `Creating ${format} backup`,
     });
     message = '';
     try {
@@ -171,7 +186,9 @@
         restore ? `/admin/backups/${restoreId}/restore` : '/admin/backups',
         'POST',
         {
-          passphrase,
+          ...((restore ? restoringEncrypted : format === 'encrypted')
+            ? { passphrase }
+            : {}),
           confirm: confirmation,
           ...(restore && listed.length ? { components: selected } : {}),
         },
@@ -216,10 +233,11 @@
       label="Automatic backup settings"
       class="divide-y divide-line"
       bind:busy={savingPolicy}
-      value={{ policy: mode, retain }}
+      value={{ policy: mode, retain, format }}
       onRevert={(previous) => {
         mode = previous.policy;
         retain = previous.retain;
+        format = previous.format;
       }}
       onsave={(submitted) => api('/admin/backups/policy', 'POST', submitted)}
     >
@@ -237,6 +255,23 @@
             ]}
             onChange={(value) => {
               mode = value;
+              void save();
+            }}
+          />
+        </SettingRow>
+        <SettingRow
+          label="Format"
+          description="Applies to new automatic and manual backups. Plaintext archives are neither encrypted nor compressed, so a backup tool can deduplicate them between runs; anyone who can read the backup folder can read them."
+        >
+          <ExclusiveChoiceGroup
+            ariaLabel="Backup format"
+            value={format}
+            choices={[
+              { value: 'encrypted', label: 'Encrypted' },
+              { value: 'plaintext', label: 'Plaintext' },
+            ]}
+            onChange={(value) => {
+              format = value;
               void save();
             }}
           />
@@ -260,7 +295,7 @@
         {/if}
       {/snippet}
     </AutoSaveForm>
-    {#if mode === 'automatic'}
+    {#if mode === 'automatic' && format === 'encrypted'}
       <SettingRow
         label="Passphrase"
         description={passphraseSaved
@@ -343,6 +378,8 @@
           {passphraseMessage}
         </p>
       {/if}
+    {/if}
+    {#if mode === 'automatic'}
       {#if run}
         <SettingRow
           label="Last automatic backup"
@@ -366,21 +403,23 @@
       are the stopped originals a transfer retains.
     </p>
   {/snippet}
-  <SettingRow
-    label="Backup passphrase"
-    description="At least 16 characters. Keep it separately; Thelxinoe cannot recover it."
-    for={`${ids}-passphrase`}
-    control="field"
-  >
-    <input
-      id={`${ids}-passphrase`}
-      class={formControlClass}
-      type="password"
-      autocomplete="new-password"
-      minlength="16"
-      bind:value={passphrase}
-    />
-  </SettingRow>
+  {#if needsPassphrase}
+    <SettingRow
+      label="Backup passphrase"
+      description="At least 16 characters. Keep it separately; Thelxinoe cannot recover it."
+      for={`${ids}-passphrase`}
+      control="field"
+    >
+      <input
+        id={`${ids}-passphrase`}
+        class={formControlClass}
+        type="password"
+        autocomplete="new-password"
+        minlength="16"
+        bind:value={passphrase}
+      />
+    </SettingRow>
+  {/if}
   <SettingRow
     label="I understand that services will temporarily stop."
     for={`${ids}-confirm`}
@@ -400,8 +439,10 @@
       >
       <Button
         size="form"
-        disabled={busy || !confirmation || passphrase.length < 16}
-        onclick={() => void create()}>Create encrypted backup</Button
+        disabled={busy ||
+          !confirmation ||
+          (format === 'encrypted' && passphrase.length < 16)}
+        onclick={() => void create()}>Create {format} backup</Button
       >
     </div>
   {/snippet}
@@ -510,7 +551,7 @@
           size="form"
           disabled={busy ||
             !confirmation ||
-            passphrase.length < 16 ||
+            (restoringEncrypted && passphrase.length < 16) ||
             restoreConfirmation !== 'RESTORE' ||
             (listed.length > 0 && selected.length === 0)}
           onclick={() => void create(true)}>Restore selected state</Button
@@ -521,8 +562,9 @@
         >
       </div>
       <p class="m-0 text-xs text-muted">
-        Enter the backup passphrase and confirm the service stop in the card
-        above before restoring.
+        {restoringEncrypted
+          ? 'Enter the backup passphrase and confirm the service stop in the card above before restoring.'
+          : 'Confirm the service stop in the card above before restoring.'}
       </p>
     </div>
   {/if}
