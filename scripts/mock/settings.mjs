@@ -338,7 +338,7 @@ export function settingsSeed() {
     },
     backups: {
       destination: '/state/backups',
-      policy: { policy: 'automatic', retain: 7 },
+      policy: { policy: 'automatic', retain: 7, format: 'encrypted' },
       passphrase_saved: true,
       automatic: { state: 'complete', updated_at: now() - 86400, error: null },
       window: { start: 3, end: 5 },
@@ -348,6 +348,7 @@ export function settingsSeed() {
         created_at: now() - (i + 1) * 86400,
         error: null,
         archive: `thelxinoe-preview-${i}.tar.age`,
+        format: 'encrypted',
         automatic: i !== 2,
       })),
     },
@@ -859,15 +860,18 @@ export async function settingsApi(s, c) {
     return json({ saved: true });
   }
   if (path === '/admin/backups') {
-    if (method === 'POST')
+    if (method === 'POST') {
+      const { format } = s.backups.policy;
       s.backups.items.unshift({
         id: `backup-${++s.sequence}`,
         stage: 'complete',
-        archive: `thelxinoe-preview-${s.sequence}.tar.age`,
+        archive: `thelxinoe-preview-${s.sequence}.${format === 'plaintext' ? 'tar' : 'tar.age'}`,
+        format,
         created_at: now(),
         automatic: false,
         error: null,
       });
+    }
     return json({ ...s.backups, timezone: s.serverSettings.timezone });
   }
   if (path === '/admin/backups/policy') return save(s.backups.policy);

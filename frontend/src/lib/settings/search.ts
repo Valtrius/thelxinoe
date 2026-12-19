@@ -205,11 +205,11 @@ export const settingsSearchIndex: Record<
     {
       title: 'Automatic backups',
       terms:
-        'schedule passphrase keep retention maintenance window last automatic backup',
+        'schedule format plaintext encrypted deduplication passphrase keep retention maintenance window last automatic backup',
     },
     {
       title: 'Create a backup',
-      terms: 'passphrase encryption encrypted manual',
+      terms: 'passphrase encryption encrypted plaintext manual',
     },
     {
       title: 'Backup archives',

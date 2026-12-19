@@ -1287,7 +1287,7 @@ test('settings sections adapt without hiding controls or stretching fields', asy
     '/admin/backups': {
       items: [],
       destination: '/backups',
-      policy: { policy: 'manual', retain: 7 },
+      policy: { policy: 'manual', retain: 7, format: 'encrypted' },
       passphrase_saved: false,
       automatic: null,
       window: { start: 3, end: 5 },
@@ -1645,7 +1645,7 @@ test('backup restore selects every Owned service and explains held services', as
         json: {
           items: [backup],
           destination: '/backups',
-          policy: { policy: 'manual', retain: 7 },
+          policy: { policy: 'manual', retain: 7, format: 'encrypted' },
           passphrase_saved: false,
           automatic: null,
           window: { start: 3, end: 5 },
@@ -1720,7 +1720,7 @@ test('backup archives fit the settings column and keep Restore on screen at ever
           },
         ],
         destination: '/backups',
-        policy: { policy: 'manual', retain: 7 },
+        policy: { policy: 'manual', retain: 7, format: 'encrypted' },
         passphrase_saved: false,
         automatic: null,
         window: { start: 3, end: 5 },
@@ -1789,7 +1789,7 @@ test('a started backup keeps its guidance while the server restarts', async ({
       json: {
         items: [],
         destination: '/backups',
-        policy: { policy: 'manual', retain: 7 },
+        policy: { policy: 'manual', retain: 7, format: 'encrypted' },
         passphrase_saved: false,
         automatic: null,
         window: { start: 3, end: 5 },
@@ -1819,6 +1819,121 @@ test('a started backup keeps its guidance while the server restarts', async ({
     .click();
   await expect(refreshError).toHaveCount(0);
   await expect(guidance).toBeVisible();
+  expect(fixture.errors).toEqual([]);
+  expect(fixture.unexpected).toEqual([]);
+});
+
+test('plaintext backups ask for a passphrase only to restore an encrypted archive', async ({
+  page,
+}) => {
+  const fixture = await installUiFixture(page, {
+    role: 'admin',
+    settingsSection: 'backups',
+  });
+  const archive = (id: string, format: 'encrypted' | 'plaintext') => ({
+    id,
+    stage: 'complete',
+    created_at: 1760000000,
+    error: null,
+    archive: `${id}.${format === 'plaintext' ? 'tar' : 'age'}`,
+    format,
+    automatic: true,
+  });
+  const plaintext = archive(
+    '44444444-4444-4444-4444-444444444444',
+    'plaintext',
+  );
+  const encrypted = archive(
+    '55555555-5555-5555-5555-555555555555',
+    'encrypted',
+  );
+  const policy = { policy: 'automatic', retain: 7, format: 'encrypted' };
+  const posted: Record<string, unknown>[] = [];
+  await page.route('**/api/v1/admin/backups**', (route) => {
+    const request = route.request();
+    if (request.method() !== 'POST')
+      return route.fulfill({
+        json: {
+          items: [plaintext, encrypted],
+          destination: '/backups',
+          policy,
+          passphrase_saved: false,
+          automatic: null,
+          window: { start: 3, end: 5 },
+          timezone: 'UTC',
+        },
+      });
+    posted.push({
+      path: new URL(request.url()).pathname,
+      ...request.postDataJSON(),
+    });
+    return route.fulfill({ json: { ...plaintext, stage: 'queued' } });
+  });
+  await page.goto('/');
+  const passphrase = page.getByLabel('Backup passphrase');
+  await expect(passphrase).toBeVisible();
+  await page
+    .getByRole('group', { name: 'Backup format' })
+    .getByRole('button', { name: 'Plaintext' })
+    .click();
+  await expect
+    .poll(() => posted.at(-1))
+    .toEqual({
+      path: '/api/v1/admin/backups/policy',
+      policy: 'automatic',
+      retain: 7,
+      format: 'plaintext',
+    });
+  await expect(passphrase).toHaveCount(0);
+  await expect(
+    page
+      .getByRole('region', { name: 'Automatic backups' })
+      .getByText('Passphrase', {
+        exact: true,
+      }),
+  ).toHaveCount(0);
+  await page
+    .getByRole('switch', {
+      name: 'I understand that services will temporarily stop.',
+    })
+    .check();
+  await page
+    .getByRole('button', { name: 'Create plaintext backup', exact: true })
+    .click();
+  await expect
+    .poll(() => posted.at(-1))
+    .toEqual({
+      path: '/api/v1/admin/backups',
+      confirm: true,
+    });
+  const restore = page
+    .getByRole('region', { name: 'Backup archives' })
+    .getByRole('button', { name: 'Restore this backup' });
+  const restoreSelected = page.getByRole('button', {
+    name: 'Restore selected state',
+  });
+  await restore.nth(1).click();
+  await page.getByLabel('Type RESTORE to confirm').fill('RESTORE');
+  await expect(restoreSelected).toBeDisabled();
+  await passphrase.fill('an older archive passphrase');
+  await restoreSelected.click();
+  await expect
+    .poll(() => posted.at(-1))
+    .toEqual({
+      path: `/api/v1/admin/backups/${encrypted.id}/restore`,
+      passphrase: 'an older archive passphrase',
+      confirm: true,
+    });
+  await restore.nth(0).click();
+  await expect(passphrase).toHaveCount(0);
+  await page.getByLabel('Type RESTORE to confirm').fill('RESTORE');
+  await restoreSelected.click();
+  await expect
+    .poll(() => posted.at(-1))
+    .toEqual({
+      path: `/api/v1/admin/backups/${plaintext.id}/restore`,
+      confirm: true,
+    });
   expect(fixture.errors).toEqual([]);
   expect(fixture.unexpected).toEqual([]);
 });

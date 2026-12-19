@@ -35,6 +35,9 @@ fn controller(state: &AppState, items: Value) {
         json!({"items":items,"destination":"/backups"}),
     );
 }
+fn posted(state: &AppState, path: &str) -> Value {
+    state.managers.docker.lock().unwrap()[&format!("posted/stack/{path}")].clone()
+}
 async fn current(state: &AppState) -> Run {
     storage::run(&state.db).await.unwrap().unwrap()
 }
@@ -56,7 +59,10 @@ async fn automatic_backup_runs_once_per_window_then_releases_updates() {
     controller(&state, json!([]));
     // Manual is the default: nothing runs, holds updates or asks for a passphrase.
     let listed = call(&state, "/api/v1/admin/backups", "GET", Value::Null, &cookie).await;
-    assert_eq!(listed.2["policy"], json!({"policy":"manual","retain":7}));
+    assert_eq!(
+        listed.2["policy"],
+        json!({"policy":"manual","retain":7,"format":"encrypted"})
+    );
     assert!(attention(&state, &cookie).await.is_empty());
     enable(&state, &cookie).await;
     // Automatic backups neither run nor hold updates until a passphrase is saved.
@@ -92,6 +98,10 @@ async fn automatic_backup_runs_once_per_window_then_releases_updates() {
     tick(&state).await.unwrap();
     let run = current(&state).await;
     assert_eq!(run.state, "running");
+    assert_eq!(
+        posted(&state, "backups"),
+        json!({"format":"encrypted","passphrase":secret,"automatic":{"id":run.id,"retain":7}})
+    );
     for (stage, expected, held) in [
         ("snapshotting", "running", true),
         ("complete", "complete", false),
@@ -111,7 +121,10 @@ async fn automatic_backup_runs_once_per_window_then_releases_updates() {
     assert_eq!((finished.id, finished.state.as_str()), (run.id, "complete"));
     let listed = call(&state, "/api/v1/admin/backups", "GET", Value::Null, &cookie).await;
     assert_eq!(listed.0, StatusCode::OK, "{}", listed.2);
-    assert_eq!(listed.2["policy"], json!({"policy":"automatic","retain":7}));
+    assert_eq!(
+        listed.2["policy"],
+        json!({"policy":"automatic","retain":7,"format":"encrypted"})
+    );
     assert_eq!(listed.2["passphrase_saved"], true);
     assert_eq!(listed.2["automatic"]["state"], "complete");
     assert_eq!(listed.2["window"], json!({"start":4,"end":4}));
@@ -243,4 +256,118 @@ async fn malformed_restore_selection_is_rejected_before_the_controller() {
         .await
         .unwrap();
     assert_eq!(audited, 0);
+}
+
+// Policies saved before backups had a format keep making encrypted archives.
+#[tokio::test]
+async fn plaintext_backups_need_no_passphrase_and_saved_policies_stay_encrypted() {
+    let (_temp, state, cookie) = fixture().await;
+    admin(&state, ALWAYS).await;
+    controller(&state, json!([]));
+    state
+        .db
+        .write("test.backup_policy", |db| {
+            db.execute(
+                "INSERT INTO settings VALUES ('backups.policy','{\"policy\":\"automatic\",\"retain\":3}')",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let (state, cookie) = (&state, &cookie);
+    let policy = |body: Value| async move {
+        call(state, "/api/v1/admin/backups/policy", "POST", body, cookie)
+            .await
+            .0
+    };
+    let saved = || async {
+        call(state, "/api/v1/admin/backups", "GET", Value::Null, cookie)
+            .await
+            .2["policy"]
+            .clone()
+    };
+    assert_eq!(
+        saved().await,
+        json!({"policy":"automatic","retain":3,"format":"encrypted"})
+    );
+    // Saving without a format keeps the saved one.
+    assert_eq!(
+        policy(json!({"policy":"automatic","retain":1})).await,
+        StatusCode::OK
+    );
+    assert_eq!(saved().await["format"], "encrypted");
+    tick(state).await.unwrap();
+    assert!(storage::run(&state.db).await.unwrap().is_none());
+    assert!(
+        attention(state, cookie)
+            .await
+            .contains(&"backup-passphrase".into())
+    );
+    assert_ne!(
+        policy(json!({"policy":"automatic","retain":1,"format":"zip"})).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        policy(json!({"policy":"automatic","retain":1,"format":"plaintext"})).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        policy(json!({"policy":"automatic","retain":1})).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        saved().await,
+        json!({"policy":"automatic","retain":1,"format":"plaintext"})
+    );
+    assert!(
+        !attention(state, cookie)
+            .await
+            .contains(&"backup-passphrase".into())
+    );
+    // Without a saved passphrase, the window still holds updates for the backup.
+    assert!(holds_updates(state).await.unwrap());
+    tick(state).await.unwrap();
+    let run = current(state).await;
+    assert_eq!(run.state, "running");
+    assert_eq!(
+        posted(state, "backups"),
+        json!({"format":"plaintext","automatic":{"id":run.id,"retain":1}})
+    );
+    for (body, status) in [
+        (
+            json!({"passphrase":"a manual backup passphrase","confirm":true}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (json!({"passphrase":"","confirm":true}), StatusCode::OK),
+    ] {
+        let response = call(state, "/api/v1/admin/backups", "POST", body, cookie).await;
+        assert_eq!(response.0, status, "{}", response.2);
+    }
+    assert_eq!(posted(state, "backups"), json!({"format":"plaintext"}));
+    // Each archive is restored by its own format: an encrypted one still takes its passphrase.
+    let key = "11111111-1111-1111-1111-111111111111";
+    let path = format!("backups/{key}/restore");
+    state.managers.docker.lock().unwrap().insert(
+        format!("stack/{path}"),
+        json!({"id":key,"stage":"restore-queued"}),
+    );
+    for (body, expected) in [
+        (json!({"confirm":true}), json!({})),
+        (
+            json!({"passphrase":"an older archive passphrase","confirm":true}),
+            json!({"passphrase":"an older archive passphrase"}),
+        ),
+    ] {
+        let response = call(
+            state,
+            &format!("/api/v1/admin/{path}"),
+            "POST",
+            body,
+            cookie,
+        )
+        .await;
+        assert_eq!(response.0, StatusCode::OK, "{}", response.2);
+        assert_eq!(posted(state, &path), expected);
+    }
 }
