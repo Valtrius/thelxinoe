@@ -287,6 +287,42 @@ async fn automatic_rotation_spares_manual_imported_and_unfinished_backups() {
 }
 
 #[tokio::test]
+async fn deleting_removes_finished_and_imported_archives_but_never_unfinished_ones() {
+    let fixture = Docker::new();
+    fixture
+        .scope(async {
+            let operation = |n: u8, stage: &str| {
+                let r: Record = serde_json::from_value(json!({"id":format!("00000000-0000-0000-0000-{n:012}"),"stage":stage,"created_at":n,"error":null,"components":[],"format":"plaintext"})).unwrap();
+                private_dir(&work(&r.id)).unwrap();
+                record(&r).unwrap();
+                std::fs::write(archive_path(&r.id, r.format), "archive").unwrap();
+                r.id
+            };
+            let exists = |id: &str| work(id).exists() || Format::ALL.iter().any(|f| archive_path(id, *f).is_file());
+            let runtime = Runtime(Default::default());
+            let delete = |key: &str| remove(State(runtime.clone()), Path(key.to_owned()));
+            let manual = operation(1, "complete");
+            let failed = operation(2, "failed");
+            let unfinished = operation(3, "restoring");
+            let imported = "00000000-0000-0000-0000-000000000099";
+            std::fs::write(archive_root().join(format!("{imported}.age")), "archive").unwrap();
+            let held = runtime.0.try_lock_owned().unwrap();
+            assert_eq!(delete(&manual).await.unwrap_err().0, StatusCode::CONFLICT);
+            drop(held);
+            for key in [manual.as_str(), &failed, imported] {
+                assert_eq!(delete(key).await.unwrap().0["deleted"], true);
+                assert!(!exists(key), "{key}");
+            }
+            assert_eq!(delete(&unfinished).await.unwrap_err().0, StatusCode::CONFLICT);
+            assert!(exists(&unfinished));
+            assert_eq!(delete(imported).await.unwrap_err().0, StatusCode::NOT_FOUND);
+            assert_eq!(delete("../stack").await.unwrap_err().0, StatusCode::BAD_REQUEST);
+            assert_eq!(list().await.unwrap().0["items"].as_array().unwrap().len(), 1);
+        })
+        .await;
+}
+
+#[tokio::test]
 async fn retried_automatic_backup_returns_the_original_operation() {
     let fixture = Docker::new();
     fixture

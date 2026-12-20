@@ -508,15 +508,52 @@ fn prune(current: &Record, retain: usize) -> Result<()> {
         );
     }
     for r in expired {
-        id(&r.id)?;
-        // Remove the archive first: an interrupted prune leaves a record to retry, never an orphan.
-        match std::fs::remove_file(archive_path(&r.id, r.format)) {
+        discard(&r.id)?;
+    }
+    Ok(())
+}
+/// Removes the archive first: an interruption leaves a record to retry, never an orphan.
+fn discard(key: &str) -> Result<()> {
+    id(key)?;
+    for format in Format::ALL {
+        match std::fs::remove_file(archive_path(key, format)) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(unavailable()),
             _ => (),
         }
-        persisted(std::fs::remove_dir_all(work(&r.id)).map_err(Into::into))?;
     }
-    Ok(())
+    match std::fs::remove_dir_all(work(key)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(unavailable()),
+        _ => Ok(()),
+    }
+}
+/// Deletes a finished operation with its archive, or an imported archive. Unfinished
+/// operations keep the journal and captures their recovery needs.
+pub(super) async fn remove(
+    State(runtime): State<Runtime>,
+    Path(key): Path<String>,
+) -> Result<Json<Value>> {
+    id(&key)?;
+    let _guard = runtime
+        .0
+        .try_lock_owned()
+        .map_err(|_| conflict("Another Docker operation is active"))?;
+    let journal = work(&key).join("operation.json");
+    if journal.is_file() {
+        let r: Record = persisted(store::read(&journal))?;
+        if !matches!(
+            r.stage.as_str(),
+            "complete" | "failed" | "restored" | "restore-failed" | "imported"
+        ) {
+            return Err(conflict("Wait for this backup operation to finish"));
+        }
+    } else if !Format::ALL
+        .into_iter()
+        .any(|format| archive_path(&key, format).is_file())
+    {
+        return Err((StatusCode::NOT_FOUND, "Backup not found".into()));
+    }
+    discard(&key)?;
+    Ok(Json(json!({"deleted":true})))
 }
 pub(super) async fn create(
     State(runtime): State<Runtime>,

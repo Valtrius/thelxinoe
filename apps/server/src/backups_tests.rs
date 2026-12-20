@@ -258,6 +258,61 @@ async fn malformed_restore_selection_is_rejected_before_the_controller() {
     assert_eq!(audited, 0);
 }
 
+#[tokio::test]
+async fn deleting_a_backup_is_audited_only_once_the_controller_removed_it() {
+    let (_temp, state, cookie) = fixture().await;
+    admin(&state, ALWAYS).await;
+    let deleted = || async {
+        state
+            .db
+            .read("test.audit", |db| {
+                Ok(db.query_row(
+                    "SELECT COUNT(*) FROM audit WHERE action='backup.delete'",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )?)
+            })
+            .await
+            .unwrap()
+    };
+    let (status, _, _) = call(
+        &state,
+        "/api/v1/admin/backups/..%2Fstack",
+        "DELETE",
+        Value::Null,
+        &cookie,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let key = "11111111-1111-1111-1111-111111111111";
+    let path = format!("stack/backups/{key}/delete");
+    for (reply, status, audited) in [
+        (
+            json!({"__error":["conflict","Wait for this backup operation to finish"]}),
+            StatusCode::CONFLICT,
+            0,
+        ),
+        (json!({"deleted":true}), StatusCode::OK, 1),
+    ] {
+        state
+            .managers
+            .docker
+            .lock()
+            .unwrap()
+            .insert(path.clone(), reply);
+        let response = call(
+            &state,
+            &format!("/api/v1/admin/backups/{key}"),
+            "DELETE",
+            Value::Null,
+            &cookie,
+        )
+        .await;
+        assert_eq!(response.0, status, "{}", response.2);
+        assert_eq!(deleted().await, audited);
+    }
+}
+
 // Policies saved before backups had a format keep making encrypted archives.
 #[tokio::test]
 async fn plaintext_backups_need_no_passphrase_and_saved_policies_stay_encrypted() {

@@ -1731,6 +1731,7 @@ test('backup archives fit the settings column and keep Restore on screen at ever
   await page.goto('/');
   const card = page.getByRole('region', { name: 'Backup archives' });
   const restore = card.getByRole('button', { name: 'Restore this backup' });
+  const remove = card.getByRole('button', { name: 'Delete this backup' });
   // Below the width every column needs, each archive stacks without headers.
   for (const [width, stacked] of [
     [390, true],
@@ -1749,13 +1750,75 @@ test('backup archives fit the settings column and keep Restore on screen at ever
           node.getBoundingClientRect().right,
       ),
     ).toBe(true);
-    const bounds = (await restore.boundingBox())!;
-    expect(bounds.x + bounds.width).toBeLessThanOrEqual(width);
+    for (const button of [restore, remove]) {
+      const bounds = (await button.boundingBox())!;
+      expect(bounds.x + bounds.width).toBeLessThanOrEqual(width);
+    }
     await testInfo.attach(`backup-archives-${width}`, {
       body: await card.screenshot(),
       contentType: 'image/png',
     });
   }
+  expect(fixture.errors).toEqual([]);
+  expect(fixture.unexpected).toEqual([]);
+});
+
+test('finished backups can be deleted after confirmation', async ({ page }) => {
+  const fixture = await installUiFixture(page, {
+    role: 'admin',
+    settingsSection: 'backups',
+  });
+  const backup = (n: number, stage: string) => ({
+    id: [8, 4, 4, 4, 12].map((length) => String(n).repeat(length)).join('-'),
+    stage,
+    created_at: 1760000000 + n,
+    error: null,
+    archive: `archive-${n}.tar`,
+    automatic: false,
+  });
+  const failed = backup(2, 'failed');
+  let items = [backup(1, 'complete'), failed, backup(3, 'archiving')];
+  const deleted: string[] = [];
+  await page.route('**/api/v1/admin/backups**', (route) => {
+    const request = route.request();
+    if (request.method() === 'DELETE') {
+      const id = new URL(request.url()).pathname.split('/').pop()!;
+      deleted.push(id);
+      items = items.filter((item) => item.id !== id);
+      return route.fulfill({ json: { deleted: true } });
+    }
+    return route.fulfill({
+      json: {
+        items,
+        destination: '/backups',
+        policy: { policy: 'manual', retain: 7, format: 'plaintext' },
+        passphrase_saved: false,
+        automatic: null,
+        window: { start: 3, end: 5 },
+        timezone: 'UTC',
+      },
+    });
+  });
+  await page.goto('/');
+  const row = (archive: string) =>
+    page
+      .getByRole('region', { name: 'Backup archives' })
+      .getByRole('row')
+      .filter({ hasText: archive });
+  const remove = (archive: string) =>
+    row(archive).getByRole('button', { name: 'Delete this backup' });
+  await expect(remove('archive-1.tar')).toBeVisible();
+  await expect(remove('archive-2.tar')).toBeVisible();
+  // An unfinished operation keeps what its recovery needs.
+  await expect(remove('archive-3.tar')).toHaveCount(0);
+  page.once('dialog', (dialog) => dialog.dismiss());
+  await remove('archive-1.tar').click();
+  await expect(row('archive-1.tar')).toBeVisible();
+  expect(deleted).toEqual([]);
+  page.once('dialog', (dialog) => dialog.accept());
+  await remove('archive-2.tar').click();
+  await expect(row('archive-2.tar')).toHaveCount(0);
+  expect(deleted).toEqual([failed.id]);
   expect(fixture.errors).toEqual([]);
   expect(fixture.unexpected).toEqual([]);
 });
