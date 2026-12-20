@@ -12,7 +12,7 @@ use axum::{
     Json, Router,
     extract::{Path, State},
     http::HeaderMap,
-    routing::{get, post},
+    routing::{delete, get, post},
 };
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -32,6 +32,7 @@ pub(crate) fn router() -> Router<AppState> {
         .route("/api/v1/admin/backups", get(list).post(backup))
         .route("/api/v1/admin/backups/policy", post(policy))
         .route("/api/v1/admin/backups/passphrase", post(passphrase))
+        .route("/api/v1/admin/backups/{id}", delete(remove))
         .route("/api/v1/admin/backups/{id}/restore", post(restore))
 }
 /// The archive format of new backups. Policies saved before it existed stay encrypted.
@@ -176,6 +177,20 @@ async fn restore(
         return Err(ApiError::bad("Invalid backup ID"));
     }
     backup_command(state, headers, input, Some(key)).await
+}
+async fn remove(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(key): Path<String>,
+) -> Result<Json<Value>> {
+    let p = security::require(&state, &headers, Capability::ManageServer).await?;
+    if uuid::Uuid::parse_str(&key).is_err() {
+        return Err(ApiError::bad("Invalid backup ID"));
+    }
+    crate::managers::controller_request(&state, &format!("/backups/{key}/delete"), Some(json!({})))
+        .await?;
+    storage::audit(&state.db, Some(p.user.id), "backup.delete").await?;
+    Ok(Json(json!({"deleted":true})))
 }
 async fn backup_command(
     state: AppState,

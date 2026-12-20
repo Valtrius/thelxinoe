@@ -356,6 +356,7 @@ pub fn router() -> Router {
         .route("/stack/updates", get(updates::list))
         .route("/stack/backups", get(backups::list).post(backups::create))
         .route("/stack/backups/{id}/restore", post(backups::restore))
+        .route("/stack/backups/{id}/delete", post(backups::remove))
         .route("/stack/images/collect", post(images::collect_now))
         .route("/stack/product", get(product::list))
         .route("/stack/product/preflight", post(product::preflight))

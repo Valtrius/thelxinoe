@@ -54,6 +54,7 @@ const labels: Record<string, string> = {
   'settings.update': 'Updated server settings',
   'backup.create': 'Created a backup',
   'backup.restore': 'Restored a backup',
+  'backup.delete': 'Deleted a backup',
   'diagnostics.export': 'Exported diagnostics',
   'tools.settings': 'Updated tool settings',
   'tools.activated': 'Activated tools',

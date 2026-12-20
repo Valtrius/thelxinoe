@@ -77,6 +77,8 @@
     // replace what the operation reported.
     loadError = $state(''),
     busy = $state(false),
+    deleting = $state(''),
+    deleteError = $state(''),
     destination = $state('');
   let mode = $state<Policy['policy']>('manual'),
     retain = $state(7),
@@ -104,6 +106,8 @@
   const needsPassphrase = $derived(
     format === 'encrypted' || restoringEncrypted,
   );
+  const finished = (stage: string) =>
+    ['complete', 'restored', 'restore-failed', 'imported'].includes(stage);
   const stageTone = (stage: string) =>
     ['complete', 'restored', 'imported'].includes(stage)
       ? 'ok'
@@ -171,6 +175,25 @@
       if (owns()) passphraseMessage = String(e);
     } finally {
       if (owns()) savingPassphrase = false;
+    }
+  }
+  async function remove(item: Backup) {
+    if (
+      !confirm(
+        `Delete ${item.archive}? This permanently removes the archive from ${destination || 'the backup directory'}.`,
+      )
+    )
+      return;
+    deleting = item.id;
+    deleteError = '';
+    try {
+      await api(`/admin/backups/${item.id}`, 'DELETE');
+      if (restoreId === item.id) restoreId = '';
+      await load();
+    } catch (e) {
+      deleteError = errorMessage(e);
+    } finally {
+      deleting = '';
     }
   }
   async function create(restore = false) {
@@ -495,12 +518,21 @@
             <td
               class="text-right whitespace-nowrap @max-[48rem]/settings:order-1 @max-[48rem]/settings:col-span-2 @max-[48rem]/settings:text-left @max-[48rem]/settings:empty:hidden"
             >
-              {#if ['complete', 'restored', 'restore-failed', 'imported'].includes(item.stage)}<Button
-                  variant="secondary"
-                  size="sm"
-                  onclick={() => chooseRestore(item)}
-                  >Restore this backup</Button
-                >{/if}
+              {#if finished(item.stage) || item.stage === 'failed'}<div
+                  class="inline-flex gap-2"
+                >
+                  {#if finished(item.stage)}<Button
+                      variant="secondary"
+                      size="sm"
+                      onclick={() => chooseRestore(item)}
+                      >Restore this backup</Button
+                    >{/if}<Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={busy || !!deleting}
+                    onclick={() => void remove(item)}>Delete this backup</Button
+                  >
+                </div>{/if}
             </td>
           </tr>
         {/each}
@@ -566,6 +598,13 @@
           ? 'Enter the backup passphrase and confirm the service stop in the card above before restoring.'
           : 'Confirm the service stop in the card above before restoring.'}
       </p>
+    </div>
+  {/if}
+  {#if deleteError}
+    <div class={cardBlockClass}>
+      <Notice variant="error" role="alert" class="mb-0"
+        >Couldn't delete the backup: {deleteError}</Notice
+      >
     </div>
   {/if}
   {#if loadError}

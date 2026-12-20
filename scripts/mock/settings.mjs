@@ -881,6 +881,11 @@ export async function settingsApi(s, c) {
   }
   if (/^\/admin\/backups\/[^/]+\/restore$/.test(path))
     return json({ queued: true });
+  const backup = path.match(/^\/admin\/backups\/([^/]+)$/);
+  if (backup && method === 'DELETE') {
+    s.backups.items = s.backups.items.filter((item) => item.id !== backup[1]);
+    return json({ deleted: true });
+  }
   if (path === '/users') {
     if (method === 'POST') {
       const user = {
