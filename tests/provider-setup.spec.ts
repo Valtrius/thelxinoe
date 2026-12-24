@@ -77,7 +77,11 @@ async function providerFixture(page: Page, platform: string, admin = true) {
         youtube_network: 'auto',
         youtube_download_quality: 'best',
         youtube_video_codecs: ['av1', 'vp9', 'h264'],
-        youtube_network_status: { ipv4: true, ipv6: true, current: 'ipv4' },
+        youtube_network_status: {
+          ipv4: 'blocked',
+          ipv6: 'unreachable',
+          current: 'ipv4',
+        },
         quota: { used: 0, blocked: false },
       });
     }
@@ -418,6 +422,8 @@ test('YouTube public video network saves with the other preferences', async ({
   await expect(
     page.getByText('Public videos currently use IPv4.', { exact: false }),
   ).toBeVisible();
+  await expect(page.getByText('IPv4 blocked')).toBeVisible();
+  await expect(page.getByText('IPv6 no answer')).toBeVisible();
   await page.getByLabel('Public video network').selectOption('ipv6');
   await expect
     .poll(() => fixture.state.writes.at(-1))

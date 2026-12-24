@@ -1,7 +1,11 @@
 #[path = "../storage/online/downloads.rs"]
 mod storage;
 
-use super::{extract, network, process, sync, tools};
+use super::{
+    extract,
+    network::{self, Refused, Verdict},
+    process, sync, tools,
+};
 use crate::{
     AppState,
     error::{ApiError, Result},
@@ -267,20 +271,19 @@ async fn next(state: &AppState, parked: &mut Parked) -> anyhow::Result<()> {
     let admitted = crate::auto_delete::admit(state, &video, &generation).await;
     let outcome = match &admitted {
         Ok(true) => download(state, &video, &generation, &bundle).await,
-        Ok(false) => Ok("waiting_for_space"),
+        Ok(false) => Ok(("waiting_for_space", None)),
         Err(error) => Err(anyhow::anyhow!("Could not make room: {error:#}")),
     };
     let (status, reason) = match outcome {
-        Ok(status) => {
-            let reason = reason(status);
-            if reason.is_some() {
-                tracing::warn!(video, status, "YouTube download failed");
+        Ok((status, reason)) => {
+            if let Some(reason) = &reason {
+                tracing::warn!(video, status, "YouTube download failed: {reason}");
             }
             (status, reason)
         }
         Err(error) => {
             tracing::warn!(video, "YouTube download failed: {error:#}");
-            ("failed", Some(UNFINISHED))
+            ("failed", Some(UNFINISHED.into()))
         }
     };
     if status != "ready" {
@@ -329,7 +332,6 @@ async fn next(state: &AppState, parked: &mut Parked) -> anyhow::Result<()> {
 fn reason(status: &str) -> Option<&'static str> {
     match status {
         "failed" => Some("yt-dlp could not download this video"),
-        "network_blocked" => Some("YouTube is blocking public access from this server's network"),
         "extractor_authentication_required" => {
             Some("This video cannot be downloaded with public access")
         }
@@ -430,12 +432,106 @@ async fn publish_progress(state: &AppState, video: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// How an attempt over one address family ended without a video.
+enum Failure {
+    Space,
+    /// yt-dlp gave up, with its failure code and the cause to log.
+    Refused {
+        code: &'static str,
+        cause: &'static str,
+    },
+    /// yt-dlp stopped without an answer.
+    Tool(anyhow::Error),
+    Server(anyhow::Error),
+}
+impl Failure {
+    fn verdict(&self) -> Verdict {
+        match self {
+            Self::Refused { code, .. } => Verdict::of(code),
+            Self::Tool(_) => Verdict::Inconclusive,
+            Self::Space | Self::Server(_) => Verdict::Final,
+        }
+    }
+}
+impl<E: Into<anyhow::Error>> From<E> for Failure {
+    fn from(error: E) -> Self {
+        Self::Server(error.into())
+    }
+}
+
+/// Runs yt-dlp once, publishing its progress.
+async fn fetch(
+    state: &AppState,
+    video: &str,
+    generation: &str,
+    yt_dlp: &std::path::Path,
+    args: &[std::ffi::OsString],
+    directory: &std::path::Path,
+) -> std::result::Result<(), Failure> {
+    let (progress_tx, mut progress_rx) = tokio::sync::mpsc::channel(16);
+    let activity = process::Activity::new(STALLED);
+    let execution = process::run_progress(
+        state.tools.temporary()?,
+        yt_dlp,
+        args,
+        &activity,
+        Duration::MAX,
+        1024 * 1024,
+        Some(progress_tx),
+    );
+    tokio::pin!(execution);
+    let mut interval = tokio::time::interval(Duration::from_secs(2));
+    // The download's files, with their sizes and change times, as last seen.
+    let mut files = Vec::new();
+    let output = loop {
+        tokio::select! {
+            result=&mut execution => break result.map_err(Failure::Tool)?,
+            Some(line)=progress_rx.recv()=> {
+                let id=video.to_owned(); let version=generation.to_owned();
+                let changed=match parse_progress(&line) {
+                    Some(Progress::Download(progress))=>storage::save_progress(&state.db, id, version, progress).await?,
+                    Some(Progress::Processing)=>storage::save_processing(&state.db, id, version).await?,
+                    None=>0,
+                };
+                if changed==1 {publish_progress(state, video).await?;}
+            }
+            _=interval.tick()=> {
+                let video=video.to_owned();
+                let generation=generation.to_owned();
+                let interested=storage::has_interest(&state.db, video, generation).await?;
+                if !interested||!enabled(state).await? {return Err(anyhow::anyhow!("Download cancelled after its interest or permission changed").into());}
+                if fs2::available_space(directory)?<=1024*1024*1024 {return Err(Failure::Space);}
+                let mut seen=Vec::new();
+                let mut entries=tokio::fs::read_dir(directory).await?;
+                while let Some(entry)=entries.next_entry().await? {
+                    // yt-dlp renames and removes its files as it goes.
+                    let metadata=match tokio::fs::symlink_metadata(entry.path()).await {
+                        Err(error) if error.kind()==std::io::ErrorKind::NotFound=>continue,
+                        metadata=>metadata?,
+                    };
+                    if !metadata.is_file() {return Err(anyhow::anyhow!("Unexpected download output").into());}
+                    seen.push((entry.file_name(),metadata.len(),metadata.modified().ok()));
+                }
+                seen.sort();
+                if seen!=files {files=seen;activity.record();}
+            }
+        }
+    };
+    if output.success {
+        return Ok(());
+    }
+    Err(Failure::Refused {
+        code: extract::failure(&output.stderr),
+        cause: extract::cause(&output.stderr),
+    })
+}
+
 async fn download(
     state: &AppState,
     video: &str,
     generation: &str,
     bundle: &str,
-) -> anyhow::Result<&'static str> {
+) -> anyhow::Result<(&'static str, Option<String>)> {
     state
         .emit(None, "online.download.changed", json!({}))
         .await?;
@@ -457,15 +553,11 @@ async fn download(
     tokio::fs::create_dir_all(&directory).await?;
     let directory = directory.canonicalize()?;
     if fs2::available_space(&directory)? <= START_SPACE {
-        return Ok("waiting_for_space");
+        return Ok(("waiting_for_space", None));
     }
     let target = directory.join("media.mp4");
-    let families = network::families(state)
-        .await
-        .map_err(|error| anyhow::anyhow!(error.2))?;
-    let mut attempts = families.into_iter().peekable();
-    let output = loop {
-        let family = attempts.next().expect("at least one family is attempted");
+    let families = network::families(state).await?;
+    let attempt = network::attempt(state, families, Failure::verdict, |family| {
         let mut args = extract::arguments(&bundle, video, family);
         args.truncate(args.len() - 4); // replace metadata output flags and canonical URL
         args.extend(
@@ -503,71 +595,38 @@ async fn download(
             "--".into(),
             format!("https://www.youtube.com/watch?v={video}").into(),
         ]);
-        let (progress_tx, mut progress_rx) = tokio::sync::mpsc::channel(16);
-        let activity = process::Activity::new(STALLED);
-        let execution = process::run_progress(
-            state.tools.temporary()?,
-            &bundle.yt_dlp.path,
-            &args,
-            &activity,
-            Duration::MAX,
-            1024 * 1024,
-            Some(progress_tx),
-        );
-        tokio::pin!(execution);
-        let mut interval = tokio::time::interval(Duration::from_secs(2));
-        // The download's files, with their sizes and change times, as last seen.
-        let mut files = Vec::new();
-        let output = loop {
-            tokio::select! {
-                result=&mut execution => break result?,
-                Some(line)=progress_rx.recv()=> {
-                    let id=video.to_owned(); let version=generation.to_owned();
-                    let changed=match parse_progress(&line) {
-                        Some(Progress::Download(progress))=>storage::save_progress(&state.db, id, version, progress).await?,
-                        Some(Progress::Processing)=>storage::save_processing(&state.db, id, version).await?,
-                        None=>0,
-                    };
-                    if changed==1 {publish_progress(state, video).await?;}
-                }
-                _=interval.tick()=> {
-                    let video=video.to_owned();
-                    let generation=generation.to_owned();
-                    let interested=storage::has_interest(&state.db, video, generation).await?;
-                    ensure!(interested&&enabled(state).await?,"Download cancelled after its interest or permission changed");
-                    if fs2::available_space(&directory)?<=1024*1024*1024 {return Ok("waiting_for_space");}
-                    let mut seen=Vec::new();
-                    let mut entries=tokio::fs::read_dir(&directory).await?;
-                    while let Some(entry)=entries.next_entry().await? {
-                        // yt-dlp renames and removes its files as it goes.
-                        let metadata=match tokio::fs::symlink_metadata(entry.path()).await {
-                            Err(error) if error.kind()==std::io::ErrorKind::NotFound=>continue,
-                            metadata=>metadata?,
-                        };
-                        ensure!(metadata.is_file(),"Unexpected download output");
-                        seen.push((entry.file_name(),metadata.len(),metadata.modified().ok()));
-                    }
-                    seen.sort();
-                    if seen!=files {files=seen;activity.record();}
-                }
-            }
-        };
-        // Only YouTube's network block is retried, over the next family.
-        if output.success
-            || attempts.peek().is_none()
-            || extract::failure(&output.stderr) != "network_blocked"
-        {
-            if output.success {
-                network::worked(state, family);
-            }
-            break output;
+        let (yt_dlp, directory) = (&bundle.yt_dlp.path, &directory);
+        async move {
+            let result = fetch(state, video, generation, yt_dlp, &args, directory).await;
+            let cause = match &result {
+                Ok(()) | Err(Failure::Space) => return result,
+                Err(Failure::Refused { cause, .. }) => (*cause).into(),
+                Err(Failure::Tool(error) | Failure::Server(error)) => format!("{error:#}"),
+            };
+            tracing::warn!(
+                video,
+                family = family.as_str(),
+                cause,
+                "YouTube download attempt failed"
+            );
+            result
         }
-    };
-    if !output.success {
-        return Ok(match extract::failure(&output.stderr) {
-            "extraction_failed" => "failed",
-            state => state,
-        });
+    });
+    match attempt.await {
+        Ok(_) => {}
+        // Other downloads would meet the same network, so the queue waits with this one.
+        Err(Refused::Network(barrier)) => {
+            return Ok(("network_blocked", Some(barrier.to_string())));
+        }
+        Err(Refused::Attempt(Failure::Space)) => return Ok(("waiting_for_space", None)),
+        Err(Refused::Attempt(Failure::Refused { code, .. })) => {
+            let status = match code {
+                "extraction_failed" => "failed",
+                status => status,
+            };
+            return Ok((status, reason(status).map(Into::into)));
+        }
+        Err(Refused::Attempt(Failure::Tool(error) | Failure::Server(error))) => return Err(error),
     }
     let metadata = tokio::fs::metadata(&target).await?;
     let probe = process::run(
@@ -611,9 +670,9 @@ async fn download(
         )
         .await?
         {
-            "ready"
+            ("ready", None)
         } else {
-            "waiting_for_space"
+            ("waiting_for_space", None)
         },
     )
 }

@@ -170,7 +170,7 @@ pub(super) async fn claim_download(
 /// `retry` seconds later.
 pub(super) async fn finish_download(
     status: &'static str,
-    reason: Option<&'static str>,
+    reason: Option<String>,
     video: String,
     generation: String,
     retry: Option<i64>,

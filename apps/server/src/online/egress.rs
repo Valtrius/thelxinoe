@@ -100,7 +100,7 @@ async fn tunnel(mut client: TcpStream, family: Family) -> Result<()> {
     Ok(())
 }
 
-async fn connect(host: &str, family: Family) -> Option<TcpStream> {
+pub(super) async fn connect(host: &str, family: Family) -> Option<TcpStream> {
     let addresses = tokio::time::timeout(
         Duration::from_secs(10),
         tokio::net::lookup_host((host, 443)),

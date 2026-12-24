@@ -1512,8 +1512,8 @@ for (const admin of [false, true]) {
             youtube_download_quality: 'best',
             youtube_video_codecs: ['av1', 'vp9', 'h264'],
             youtube_network_status: {
-              ipv4: true,
-              ipv6: true,
+              ipv4: 'working',
+              ipv6: 'working',
               current: 'ipv4',
             },
             quota: { used: 0, blocked: false },
