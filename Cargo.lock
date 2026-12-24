@@ -6995,7 +6995,7 @@ dependencies = [
 
 [[package]]
 name = "thelxinoe-auth"
-version = "0.0.35"
+version = "0.0.36"
 dependencies = [
  "aes-gcm 0.11.1",
  "anyhow",
@@ -7013,7 +7013,7 @@ dependencies = [
 
 [[package]]
 name = "thelxinoe-backup"
-version = "0.0.35"
+version = "0.0.36"
 dependencies = [
  "age",
  "anyhow",
@@ -7024,7 +7024,7 @@ dependencies = [
 
 [[package]]
 name = "thelxinoe-catalog"
-version = "0.0.35"
+version = "0.0.36"
 dependencies = [
  "anyhow",
  "hex",
@@ -7043,7 +7043,7 @@ dependencies = [
 
 [[package]]
 name = "thelxinoe-core"
-version = "0.0.35"
+version = "0.0.36"
 dependencies = [
  "chrono",
  "serde",
@@ -7053,7 +7053,7 @@ dependencies = [
 
 [[package]]
 name = "thelxinoe-database"
-version = "0.0.35"
+version = "0.0.36"
 dependencies = [
  "anyhow",
  "rusqlite",
@@ -7066,7 +7066,7 @@ dependencies = [
 
 [[package]]
 name = "thelxinoe-desktop"
-version = "0.0.35"
+version = "0.0.36"
 dependencies = [
  "anyhow",
  "chrono",
@@ -7107,7 +7107,7 @@ dependencies = [
 
 [[package]]
 name = "thelxinoe-docker-controller"
-version = "0.0.35"
+version = "0.0.36"
 dependencies = [
  "anyhow",
  "axum",
@@ -7132,7 +7132,7 @@ dependencies = [
 
 [[package]]
 name = "thelxinoe-jobs"
-version = "0.0.35"
+version = "0.0.36"
 dependencies = [
  "anyhow",
  "rusqlite",
@@ -7146,7 +7146,7 @@ dependencies = [
 
 [[package]]
 name = "thelxinoe-playback"
-version = "0.0.35"
+version = "0.0.36"
 dependencies = [
  "anyhow",
  "fs2",
@@ -7163,7 +7163,7 @@ dependencies = [
 
 [[package]]
 name = "thelxinoe-releases"
-version = "0.0.35"
+version = "0.0.36"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -7179,7 +7179,7 @@ dependencies = [
 
 [[package]]
 name = "thelxinoe-server"
-version = "0.0.35"
+version = "0.0.36"
 dependencies = [
  "anyhow",
  "axum",
@@ -7232,7 +7232,7 @@ dependencies = [
 
 [[package]]
 name = "thelxinoe-tools"
-version = "0.0.35"
+version = "0.0.36"
 dependencies = [
  "anyhow",
  "serde",
