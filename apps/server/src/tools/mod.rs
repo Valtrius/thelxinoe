@@ -1174,7 +1174,7 @@ async fn qualify(state: &AppState, job: &Job, proposed: &[Generation]) -> anyhow
         "youtube"
     };
     // Probe over the same address families as playback; YouTube may block one.
-    let families: Vec<&str> = crate::online::network::families(state)
+    let families: Vec<&str> = crate::online::network::connected(state)
         .await
         .map(|families| families.into_iter().map(|f| f.as_str()).collect())
         .unwrap_or_default();

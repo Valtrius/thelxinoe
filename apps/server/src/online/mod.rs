@@ -321,7 +321,7 @@ async fn configuration(State(state): State<AppState>, headers: HeaderMap) -> Res
     security::require(&state, &headers, Capability::ManageServer).await?;
     let settings = storage::configuration(&state.db).await?;
     Ok(Json(
-        json!({"google_configured":google(&state).await.is_ok(),"redirect_uri":redirect_uri(&state).ok(),"youtube_downloads":settings.0,"youtube_daily_quota":settings.1,"youtube_network":settings.2,"youtube_network_status":network::status(&state,settings.2),"youtube_download_quality":settings.3,"youtube_video_codecs":settings.4,"quota":quota::status(&state).await?}),
+        json!({"google_configured":google(&state).await.is_ok(),"redirect_uri":redirect_uri(&state).ok(),"youtube_downloads":settings.0,"youtube_daily_quota":settings.1,"youtube_network":settings.2,"youtube_network_status":network::status(&state,settings.2).await,"youtube_download_quality":settings.3,"youtube_video_codecs":settings.4,"quota":quota::status(&state).await?}),
     ))
 }
 #[derive(Deserialize)]

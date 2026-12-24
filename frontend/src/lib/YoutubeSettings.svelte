@@ -20,6 +20,7 @@
   let { onConfigured }: { onConfigured?: () => void } = $props();
   type Family = 'ipv4' | 'ipv6';
   type Network = 'auto' | Family;
+  type Condition = 'working' | 'blocked' | 'unreachable';
   type Configuration = {
     google_configured: boolean;
     redirect_uri: string | null;
@@ -28,14 +29,18 @@
     youtube_network: Network;
     youtube_download_quality: YoutubeDownloadQuality;
     youtube_video_codecs: YoutubeVideoCodec[];
-    youtube_network_status: {
-      ipv4: boolean;
-      ipv6: boolean;
+    // Servers up to 0.0.35 only tell whether each family has a route.
+    youtube_network_status: Record<Family, Condition | boolean> & {
       current: Family | null;
     };
     quota: { used: number; blocked: boolean };
   };
   const familyLabels: Record<Family, string> = { ipv4: 'IPv4', ipv6: 'IPv6' };
+  const conditions = {
+    working: { tone: 'ok', label: 'working' },
+    blocked: { tone: 'bad', label: 'blocked' },
+    unreachable: { tone: 'neutral', label: 'no answer' },
+  } as const;
   const codecLabels: Record<YoutubeVideoCodec, string> = {
     av1: 'AV1',
     vp9: 'VP9',
@@ -61,18 +66,11 @@
     downloadQuality = config.youtube_download_quality;
     codecs = config.youtube_video_codecs;
   }
-  // The server reports no current family only when a fixed family has no route.
   function networkSummary(config: Configuration) {
-    const { current, ipv6 } = config.youtube_network_status;
-    if (config.youtube_network !== 'auto')
-      return current
-        ? `Public videos use ${familyLabels[current]}.`
-        : `${familyLabels[config.youtube_network]} is not available to this server.`;
-    return `Public videos currently use ${familyLabels[current ?? 'ipv4']}.${
-      ipv6
-        ? ''
-        : ' IPv6 is not available to this server, so it cannot replace a blocked IPv4 address.'
-    }`;
+    const { current } = config.youtube_network_status;
+    return config.youtube_network === 'auto' && current
+      ? ` Public videos currently use ${familyLabels[current]}.`
+      : '';
   }
   onMount(() => {
     void load().catch((e) => (message = String(e)));
@@ -254,10 +252,21 @@
         </SettingRow>
         <SettingRow
           label="Public video network"
-          description={`Automatic switches to IPv6 when YouTube blocks the IPv4 address. ${networkSummary(config)}`}
+          description={`Automatic switches to IPv6 when YouTube blocks the IPv4 address.${networkSummary(config)}`}
           for={`${ids}-network`}
           control="field"
         >
+          {#snippet badge()}
+            {#each ['ipv4', 'ipv6'] as const as family (family)}
+              {@const condition = config?.youtube_network_status[family]}
+              {#if typeof condition === 'string'}
+                <StatusChip tone={conditions[condition].tone}
+                  >{familyLabels[family]}
+                  {conditions[condition].label}</StatusChip
+                >
+              {/if}
+            {/each}
+          {/snippet}
           <select
             id={`${ids}-network`}
             class={formControlClass}

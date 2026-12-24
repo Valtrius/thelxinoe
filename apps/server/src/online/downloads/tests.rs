@@ -240,7 +240,7 @@ async fn both_admin_configuration_routes_control_the_same_download_policy() {
         .await
         .2;
     assert_eq!(online["youtube_network"], "ipv6");
-    assert!(online["youtube_network_status"]["ipv6"].is_boolean());
+    assert!(online["youtube_network_status"]["ipv6"].is_string());
     assert_eq!(online["youtube_download_quality"], "best");
     for (body, status) in [
         (json!({"youtube_download_quality":"1440p"}), StatusCode::OK),
@@ -745,7 +745,7 @@ async fn failed_downloads_tell_users_why_in_their_own_words() {
     let (_, generation, ..) = attempt(&state).await.unwrap();
     storage::finish_download(
         "network_blocked",
-        reason("network_blocked"),
+        Some("YouTube is blocking this server's IPv4 address".into()),
         VIDEO.into(),
         generation,
         Some(600),
@@ -755,14 +755,14 @@ async fn failed_downloads_tell_users_why_in_their_own_words() {
     .unwrap();
     assert_eq!(
         listed(&state).await["errorMessage"],
-        "YouTube is blocking public access from this server's network"
+        "YouTube is blocking this server's IPv4 address"
     );
     make_due(&state, VIDEO).await;
     let (_, generation, ..) = attempt(&state).await.unwrap();
     assert_eq!(listed(&state).await["errorMessage"], Value::Null);
     storage::finish_download(
         "failed",
-        Some(UNFINISHED),
+        Some(UNFINISHED.into()),
         VIDEO.into(),
         generation,
         Some(1800),

@@ -1,7 +1,7 @@
 //! Public extraction never receives provider credentials or browser state.
 
 use super::{
-    network::{self, Family},
+    network::{self, Family, Verdict},
     process, sync, tools,
 };
 use crate::{
@@ -34,15 +34,28 @@ where
         .and_then(|permit| permit.ok())
         .ok_or_else(|| ApiError::conflict("Both extraction slots are busy; try again shortly"))?;
     let bundle = tools::ready(state).await?;
-    network::attempt(state, |family| {
+    let families = network::families(state).await?;
+    let verdict = |error: &ApiError| Verdict::of(error.1);
+    let attempt = network::attempt(state, families, verdict, |family| {
         let bundle = &bundle;
         let inspect = &inspect;
         async move {
-            let metadata = extract(state, bundle, id, family).await?;
-            inspect(metadata, family).await
+            let result = match extract(state, bundle, id, family).await {
+                Ok(metadata) => inspect(metadata, family).await,
+                Err(error) => Err(error),
+            };
+            if let Err(error) = &result {
+                tracing::warn!(
+                    video = id,
+                    family = family.as_str(),
+                    cause = error.1,
+                    "YouTube extraction failed"
+                );
+            }
+            result
         }
-    })
-    .await
+    });
+    Ok(attempt.await?)
 }
 async fn extract(
     state: &AppState,
@@ -99,9 +112,6 @@ fn extraction_error(code: &'static str) -> ApiError {
         match code {
             "extractor_authentication_required" => {
                 "Extractor authentication required; this video cannot be played with public access"
-            }
-            "network_blocked" => {
-                "YouTube is blocking public access from this server's network; try again later"
             }
             "unavailable" => "This video is unavailable with public access",
             _ => "Public extraction failed; try again later",
@@ -182,9 +192,57 @@ pub(super) fn failure(stderr: &[u8]) -> &'static str {
         "extraction_failed"
     }
 }
+/// The kind of failure for the server log, as yt-dlp's own words can carry URLs and tokens.
+pub(super) fn cause(stderr: &[u8]) -> &'static str {
+    let failure = failure(stderr);
+    if failure != "extraction_failed" {
+        return failure;
+    }
+    let text = String::from_utf8_lossy(stderr).to_ascii_lowercase();
+    if text.contains("timed out") {
+        "timeout"
+    } else if [
+        "unable to connect",
+        "failed to resolve",
+        "failed to establish",
+        "unreachable",
+        "connection refused",
+        "connection reset",
+    ]
+    .iter()
+    .any(|s| text.contains(s))
+    {
+        "connection_failed"
+    } else {
+        failure
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn logged_causes_tell_network_failures_apart() {
+        for (stderr, expected) in [
+            (
+                "ERROR: Sign in to confirm you're not a bot",
+                "network_blocked",
+            ),
+            (
+                "ERROR: Unable to download API page: The read operation timed out",
+                "timeout",
+            ),
+            (
+                "ERROR: [Errno 101] Network is unreachable",
+                "connection_failed",
+            ),
+            (
+                "ERROR: HTTP Error 503 for https://secret.test/",
+                "extraction_failed",
+            ),
+        ] {
+            assert_eq!(cause(stderr.as_bytes()), expected, "{stderr}");
+        }
+    }
     #[test]
     fn authentication_failures_are_explicit_and_redacted() {
         assert_eq!(
