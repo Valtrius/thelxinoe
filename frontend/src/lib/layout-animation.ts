@@ -105,6 +105,14 @@ export function isVisible(
   );
 }
 
+// The size a card grid shows at, whether or not it has taken its zoom yet.
+export function cardGridScale(grid: HTMLElement): number {
+  return (
+    (Number.parseFloat(grid.style.zoom) || 1) *
+    (Number.parseFloat(grid.style.scale) || 1)
+  );
+}
+
 export function mediaZoom(element: Element): number {
   const value = Number.parseFloat(
     getComputedStyle(element).getPropertyValue('--youtube-media-scale'),

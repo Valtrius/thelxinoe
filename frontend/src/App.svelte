@@ -86,7 +86,6 @@
   let main = $state<HTMLElement | null>(null);
   let workspace = $state<HTMLElement | null>(null);
   let stopScrollRestoration = () => {};
-  let workspaceHeight = $state(0);
   let pinnedPlayerHeight = $state(0);
   let mobileNavOpen = $state(false);
   const compact = $derived(compactViewport.current);
@@ -1164,7 +1163,7 @@
       class="content flex min-w-0 flex-1 flex-col overflow-hidden compact:pt-(--mobile-player-height)"
       bind:this={main}
       style:--mobile-player-height={`${compact ? pinnedPlayerHeight : 0}px`}
-      style:--docks-height={`${(music ? dockHeight : 0) + (deviceCopies.docked ? downloadsHeight : 0)}px`}
+      style:--docks-height={`${compact ? (music ? dockHeight : 0) + (deviceCopies.docked ? downloadsHeight : 0) : 0}px`}
     >
       <header
         class="page-header hidden shrink-0 items-center gap-2.5 border-b border-line bg-background/88 px-3 py-1.5 compact:flex"
@@ -1210,8 +1209,6 @@
               : 'p-6 narrow:p-4 compact:p-3',
         ]}
         bind:this={workspace}
-        bind:clientHeight={workspaceHeight}
-        style:--workspace-height={`${workspaceHeight}px`}
         class:provider-workspace={providerPage}
         class:settings-workspace={section === 'Settings'}
         data-feed-scroll

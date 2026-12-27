@@ -14,6 +14,8 @@
   } from './attention';
   import MediaGrid from './ui/MediaGrid.svelte';
   import LibraryCard from './ui/LibraryCard.svelte';
+  import CardPlaceholder from './ui/CardPlaceholder.svelte';
+  import { CardMounting } from './card-mounting.svelte';
   import MediaSkeleton from './ui/MediaSkeleton.svelte';
   import Skeleton from './ui/Skeleton.svelte';
   import TitleMenu from './title/TitleMenu.svelte';
@@ -77,6 +79,7 @@
     busy = $state(true);
   // The grid reads its list a page at a time as the reader nears the end.
   const pageSize = 120;
+  const mounting = new CardMounting(() => items.length);
   // The list `items` holds, and its next page loading or failing.
   let listed = '',
     extending = $state(false),
@@ -241,35 +244,39 @@
 {#if items.length}<MediaGrid
     revision={items.map((i) => i.id).join(',')}
     label={domain}
+    reach={mounting.reach}
   >
-    {#each items as item (item.id)}<LibraryCard
-        {item}
-        activity={activityOf(item.id)}
-        attention={attentionOf(item.id)}
-        attentionError={attentionOf(item.id)
-          .map((entry) => $attentionErrors[entry.id])
-          .filter(Boolean)
-          .join('\n')}
-        onSeen={() => {
-          for (const entry of attentionOf(item.id))
-            void acknowledgeAttention(entry);
-        }}
-        open={() => opened(item.id)}
-        timezone={display.timezone}
-        detail={sortDetail(view.sort, item, display.timezone)}
-        >{#snippet menu(
-          card,
-        )}{#if !item.virtual || (admin && item.kind === 'movie')}<TitleMenu
-              bind:open={card.open}
-              id={item.virtual ? null : item.id}
-              kind={item.kind}
-              title={item.title}
-              {admin}
-              radarr={item.virtual ? item.id : null}
-              variant="card"
-              changed={() => void load()}
-            />{/if}{/snippet}</LibraryCard
-      >{/each}
+    {#each items as item, index (item.id)}{#if index < mounting.count}<LibraryCard
+          {item}
+          activity={activityOf(item.id)}
+          attention={attentionOf(item.id)}
+          attentionError={attentionOf(item.id)
+            .map((entry) => $attentionErrors[entry.id])
+            .filter(Boolean)
+            .join('\n')}
+          onSeen={() => {
+            for (const entry of attentionOf(item.id))
+              void acknowledgeAttention(entry);
+          }}
+          open={() => opened(item.id)}
+          timezone={display.timezone}
+          detail={sortDetail(view.sort, item, display.timezone)}
+          >{#snippet menu(
+            card,
+          )}{#if !item.virtual || (admin && item.kind === 'movie')}<TitleMenu
+                bind:open={card.open}
+                id={item.virtual ? null : item.id}
+                kind={item.kind}
+                title={item.title}
+                {admin}
+                radarr={item.virtual ? item.id : null}
+                variant="card"
+                changed={() => void load()}
+              />{/if}{/snippet}</LibraryCard
+        >{:else}<CardPlaceholder
+          key={`library:${item.id}`}
+          {index}
+        />{/if}{/each}
   </MediaGrid>
   {#if items.length < total}
     <!-- Mounted again after each read, so a list still short of the screen keeps loading. -->

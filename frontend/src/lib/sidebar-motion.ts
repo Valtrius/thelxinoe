@@ -1,5 +1,6 @@
 import {
   cancelLayoutAnimations,
+  cardGridScale,
   hasTransform,
   isVisible,
   mediaZoom,
@@ -12,6 +13,7 @@ import {
   type LayoutTransform,
   type PositionSnapshot,
 } from './layout-animation';
+import { settleResize } from './live-resize';
 
 interface SidebarOrigin extends PositionSnapshot {
   mode: string;
@@ -291,7 +293,7 @@ export function sidebarResizePlans(
       : snapshot.rect;
     let zoom = 1;
     if (mode === 'media') {
-      zoom = Number.parseFloat(element.style.zoom) || 1;
+      zoom = cardGridScale(element);
     } else if (element.hasAttribute('data-sidebar-resize-zoom')) {
       const owner =
         element.closest('[data-youtube-watchlist-scale]') ?? element;
@@ -374,9 +376,12 @@ export function sidebarResizePlans(
         Math.abs(relative.scaleX - 1) * final.width >= 0.5 ||
         Math.abs(relative.scaleY - 1) * final.height >= 0.5;
       const frame: Keyframe = { ...transformKeyframes(relative)[0], offset };
-      if (mode === 'width' || mode === 'xy-width') {
+      if (
+        (mode === 'width' || mode === 'xy-width') &&
+        Math.abs(rect.width - final.width) >= 0.5
+      ) {
         frame.width = `${(final.width + (rect.width - final.width) * remaining) / zoom}px`;
-        changed ||= Math.abs(rect.width - final.width) >= 0.5;
+        changed = true;
       }
       if (mode === 'viewport') {
         frame.clipPath = `inset(0px ${final.width - (final.width + (rect.width - final.width) * remaining)}px 0px 0px)`;
@@ -508,6 +513,7 @@ export function createSidebarMotion() {
       watchlist?: WatchlistChange,
     ) {
       const current = ++generation;
+      settleResize();
       const snapshots = captureSidebarResize(root, !animationsDisabled());
       if (watchlist) {
         watchlist.element.toggleAttribute('data-sidebar-exit', watchlist.exit);

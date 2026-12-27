@@ -6,6 +6,7 @@
     scaleCardScope,
     type CardKind,
   } from '../card-grid-zoom';
+  import { skipOffscreenCards } from '../offscreen-cards';
   import { createLayoutMotion } from '../layout-motion';
   import { compactViewport } from '../responsive';
   let {
@@ -14,12 +15,15 @@
     label = 'Media collection',
     kind = 'poster',
     class: className = '',
+    reach,
   }: {
     children: Snippet;
     revision?: string;
     label?: string;
     kind?: CardKind;
     class?: string;
+    /** Asks for the card at an index that the list has not mounted yet. */
+    reach?: (index: number) => void;
   } = $props();
   let root: HTMLDivElement;
   let width = $state(1200);
@@ -53,12 +57,13 @@
 
 <div
   bind:this={root}
-  class="media-scope w-full min-w-0"
+  class="media-scope flow-root w-full min-w-0"
   use:scaleCardScope={{ kind, columns }}
   use:motion.connect
 >
   <div
     class={`media-card-grid mb-6 grid grid-cols-6 items-stretch gap-3 [contain:layout_style] ${className}`}
+    use:skipOffscreenCards={{ kind, reach }}
     data-card-grid
     data-sidebar-resize="media"
     data-sidebar-group

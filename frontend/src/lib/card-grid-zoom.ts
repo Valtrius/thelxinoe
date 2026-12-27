@@ -16,6 +16,16 @@ import {
   captureSidebarResize,
   sidebarResizePlans,
 } from './sidebar-motion';
+import {
+  deferLayout,
+  forgetLayout,
+  largestStretch,
+  settleDeferred,
+  settleResize,
+  stretchGrids,
+} from './live-resize';
+import { pagePreparing } from './page-readiness';
+import { compactViewport } from './responsive';
 
 export type CardKind = 'poster' | 'video';
 
@@ -60,6 +70,7 @@ export function cardGridColumns() {
 const mediaLayoutSynchronizers = new Set<() => void>();
 
 export function syncMediaLayouts() {
+  settleResize();
   for (const synchronize of mediaLayoutSynchronizers) synchronize();
 }
 
@@ -204,25 +215,85 @@ function sidebarScalePlan(
   return { element: sidebar, keyframes: transformKeyframes(transform, end) };
 }
 
+// Gives the grids their final geometry. A new zoom restyles and lays out every
+// card, so `quick` scales them to it instead: nothing in a card depends on the
+// zoom it is laid out at. Returns whether a grid still has to take its zoom.
 function applyGridMetrics(
   grids: HTMLElement[],
   columns: number,
   metrics: CardGridMetrics,
-) {
+  quick = false,
+): boolean {
   const template = cardGridTemplate(columns, metrics.logicalWidth);
+  const scaled: { grid: HTMLElement; ratio: number }[] = [];
   for (const grid of grids) {
     grid.style.gridTemplateColumns = template;
     // Rails place their cards past the visible columns.
     grid.style.gridAutoColumns = `${metrics.logicalWidth}px`;
     grid.style.width = `${metrics.logicalGridWidth}px`;
     grid.style.gap = `${metrics.logicalGap}px`;
+    grid.style.removeProperty('margin-bottom');
+    const ratio = metrics.scale / Number.parseFloat(grid.style.zoom);
+    if (
+      quick &&
+      Math.abs(ratio - 1) > 0.0001 &&
+      ratio < largestStretch &&
+      ratio > 1 / largestStretch
+    ) {
+      grid.style.transformOrigin = '0 0';
+      grid.style.scale = String(ratio);
+      scaled.push({ grid, ratio });
+      continue;
+    }
+    grid.style.removeProperty('transform-origin');
+    grid.style.removeProperty('scale');
     grid.style.zoom = String(metrics.scale);
     grid.style.setProperty(
       '--media-card-inverse-scale',
       String(metrics.inverseScale),
     );
   }
+  // Scaling leaves the space a grid takes unchanged.
+  const margins = scaled.map(({ grid, ratio }) => {
+    const { height, marginBottom } = getComputedStyle(grid);
+    return (
+      Number.parseFloat(marginBottom) * ratio +
+      Number.parseFloat(height) * (ratio - 1)
+    );
+  });
+  scaled.forEach(
+    ({ grid }, index) => (grid.style.marginBottom = `${margins[index]}px`),
+  );
+  return scaled.length > 0;
 }
+
+const gridStyles = [
+  'grid-template-columns',
+  'grid-auto-columns',
+  'width',
+  'gap',
+  'zoom',
+  'scale',
+  'transform-origin',
+  'margin-bottom',
+  '--media-card-inverse-scale',
+];
+
+function clearGridMetrics(grids: HTMLElement[]) {
+  for (const grid of grids)
+    for (const property of gridStyles) grid.style.removeProperty(property);
+}
+
+// Compact cards size their text against the zoom. A page out of sight takes its
+// zoom now, as taking it later would cut its entry animation short.
+const quickLayouts = () =>
+  !animationsDisabled() && !compactViewport.current && !pagePreparing();
+
+const gridWidth = (metrics: CardGridMetrics) =>
+  metrics.logicalGridWidth * metrics.scale;
+
+const stretchRatio = (from: CardGridMetrics, to: CardGridMetrics) =>
+  gridWidth(to) / gridWidth(from);
 
 export interface CardScaleOptions {
   kind: CardKind;
@@ -233,17 +304,46 @@ export function scaleCardScope(node: HTMLElement, initial: CardScaleOptions) {
   // The sidebar's scope sizes these grids together with its sidebar.
   if (node.closest('[data-sidebar-media-scope]')) return;
   let options = initial;
-  let frame: number | null = null;
   let lastWidth: number | null = null;
   let observedWidth = 0;
+  let applied: CardGridMetrics | null = null;
   let grids: HTMLElement[] = [];
 
-  function apply(width = contentWidth(node)) {
+  function apply(quick = false) {
+    const width = contentWidth(node);
     const metrics = cardGridMetrics(width, options.columns, options.kind);
     if (!metrics) return;
     cancelLayoutAnimations(grids);
     lastWidth = width;
-    applyGridMetrics(grids, options.columns, metrics);
+    applied = metrics;
+    if (applyGridMetrics(grids, options.columns, metrics, quick))
+      deferLayout(settle);
+  }
+
+  const settle = () => apply();
+
+  const unchanged = () =>
+    lastWidth !== null && Math.abs(observedWidth - lastWidth) < 0.5;
+
+  function resize() {
+    if (unchanged()) return;
+    settleDeferred();
+    if (unchanged()) return;
+    const metrics = cardGridMetrics(
+      observedWidth,
+      options.columns,
+      options.kind,
+    );
+    if (!metrics) return;
+    if (
+      applied &&
+      stretchGrids(grids, stretchRatio(applied, metrics), settle)
+    ) {
+      lastWidth = observedWidth;
+      return;
+    }
+    settleResize();
+    settle();
   }
 
   function refreshGrids() {
@@ -259,22 +359,12 @@ export function scaleCardScope(node: HTMLElement, initial: CardScaleOptions) {
     );
   }
 
-  function schedule() {
-    if (frame !== null) return;
-    frame = requestAnimationFrame(() => {
-      frame = null;
-      if (lastWidth !== null && Math.abs(observedWidth - lastWidth) < 0.5)
-        return;
-      apply(observedWidth);
-    });
-  }
-
-  const synchronize = () => apply(contentWidth(node));
+  const synchronize = () => apply(quickLayouts());
 
   // Reading the width here would lay the page out again for every scope on it.
   const resizeObserver = new ResizeObserver(([entry]) => {
     observedWidth = entry.contentRect.width;
-    schedule();
+    resize();
   });
   const mutationObserver = new MutationObserver((records) => {
     if (
@@ -296,23 +386,17 @@ export function scaleCardScope(node: HTMLElement, initial: CardScaleOptions) {
     update(next: CardScaleOptions) {
       if (next.columns === options.columns && next.kind === options.kind)
         return;
+      settleResize();
       options = next;
-      apply();
+      apply(quickLayouts());
     },
     destroy() {
       resizeObserver.disconnect();
       mutationObserver.disconnect();
       mediaLayoutSynchronizers.delete(synchronize);
-      if (frame !== null) cancelAnimationFrame(frame);
+      forgetLayout(settle);
       cancelLayoutAnimations(grids);
-      for (const grid of grids) {
-        grid.style.removeProperty('grid-template-columns');
-        grid.style.removeProperty('grid-auto-columns');
-        grid.style.removeProperty('width');
-        grid.style.removeProperty('gap');
-        grid.style.removeProperty('zoom');
-        grid.style.removeProperty('--media-card-inverse-scale');
-      }
+      clearGridMetrics(grids);
     },
   };
 }
@@ -326,7 +410,6 @@ export function scaleYoutubeMediaScope(
   initial: YoutubeScaleOptions,
 ) {
   let options = initial;
-  let frame: number | null = null;
   let lastWidth: number | null = null;
   let lastHeight: number | null = null;
   let grids: HTMLElement[] = [];
@@ -335,6 +418,7 @@ export function scaleYoutubeMediaScope(
   let sidebarFrame: HTMLElement | null = null;
   let sidebarScale: HTMLElement | null = null;
   let sidebarAnimationGeneration = 0;
+  let applied: YoutubeMediaMetrics | null = null;
 
   function refreshTargets() {
     grids = [...node.querySelectorAll<HTMLElement>('[data-card-grid]')];
@@ -361,6 +445,7 @@ export function scaleYoutubeMediaScope(
     gutter: number,
     animateGrid = false,
     sidebarAnimation: SidebarAnimationMode | null = null,
+    quick = false,
   ) {
     const metrics = youtubeMediaMetrics(
       width,
@@ -411,7 +496,9 @@ export function scaleYoutubeMediaScope(
     ]);
     lastWidth = width;
     lastHeight = height;
-    applyGridMetrics(grids, options.columns, metrics);
+    applied = metrics;
+    if (applyGridMetrics(grids, options.columns, metrics, quick))
+      deferLayout(settled);
 
     if (sidebarFrame) {
       sidebarFrame.style.width = `${metrics.sidebarWidth}px`;
@@ -427,6 +514,7 @@ export function scaleYoutubeMediaScope(
       sidebarScale.style.width = `${YOUTUBE_SIDEBAR_LOGICAL_WIDTH_PX}px`;
       sidebarScale.style.height = `${height / metrics.scale}px`;
       sidebarScale.style.zoom = String(metrics.scale);
+      sidebarScale.style.removeProperty('scale');
       sidebarScale.style.transform = 'none';
       sidebarScale.style.transformOrigin = 'top left';
       sidebarScale.style.setProperty(
@@ -493,27 +581,55 @@ export function scaleYoutubeMediaScope(
     }
   }
 
-  function schedule() {
-    if (frame !== null) return;
-    frame = requestAnimationFrame(() => {
-      frame = null;
-      const width = node.clientWidth;
-      const height = node.clientHeight;
-      const gutter = feedInset();
-      const widthChanged =
-        lastWidth === null || Math.abs(width - lastWidth) >= 0.5;
+  const settle = (quick = false) =>
+    apply(node.clientWidth, node.clientHeight, feedInset(), false, null, quick);
+  const settled = () => settle();
+  const synchronize = () => settle(quickLayouts());
+
+  function unchanged(width: number, height: number) {
+    return (
+      lastWidth !== null &&
+      Math.abs(width - lastWidth) < 0.5 &&
       // Height only sizes the watchlist sidebar. Without it (mobile), the
       // pinned player's reveal must not re-apply the layout every frame.
-      const heightChanged =
-        sidebarFrame !== null &&
-        (lastHeight === null || Math.abs(height - lastHeight) >= 0.5);
-      if (!widthChanged && !heightChanged) return;
-      apply(width, height, gutter);
-    });
+      (sidebarFrame === null ||
+        (lastHeight !== null && Math.abs(height - lastHeight) < 0.5))
+    );
   }
 
-  const synchronize = () =>
-    apply(node.clientWidth, node.clientHeight, feedInset());
+  function resize() {
+    const width = node.clientWidth;
+    const height = node.clientHeight;
+    if (unchanged(width, height)) return;
+    settleDeferred();
+    if (unchanged(width, height)) return;
+    const metrics = youtubeMediaMetrics(
+      width,
+      options.columns,
+      options.sidebarOpen,
+      options.kind,
+      feedInset(),
+    );
+    if (!metrics) return;
+    if (
+      !applied ||
+      !stretchGrids(grids, stretchRatio(applied, metrics), settled)
+    ) {
+      settleResize();
+      settle();
+      return;
+    }
+    lastWidth = width;
+    lastHeight = height;
+    if (sidebarFrame) {
+      sidebarFrame.style.width = `${metrics.sidebarWidth}px`;
+      sidebarFrame.style.height = `${height}px`;
+    }
+    if (sidebarScale) {
+      sidebarScale.style.scale = String(metrics.scale / applied.scale);
+      sidebarScale.style.height = `${height / metrics.scale}px`;
+    }
+  }
 
   function containsTarget(target: Node) {
     return (
@@ -528,7 +644,7 @@ export function scaleYoutubeMediaScope(
     );
   }
 
-  const resizeObserver = new ResizeObserver(schedule);
+  const resizeObserver = new ResizeObserver(resize);
   const mutationObserver = new MutationObserver((records) => {
     if (
       records.some(
@@ -538,14 +654,14 @@ export function scaleYoutubeMediaScope(
       )
     ) {
       refreshTargets();
-      apply(node.clientWidth, node.clientHeight, feedInset());
+      settle();
     }
   });
   resizeObserver.observe(node);
   mutationObserver.observe(node, { childList: true, subtree: true });
   mediaLayoutSynchronizers.add(synchronize);
   refreshTargets();
-  apply(node.clientWidth, node.clientHeight, feedInset());
+  settle();
 
   return {
     update(next: YoutubeScaleOptions) {
@@ -560,6 +676,7 @@ export function scaleYoutubeMediaScope(
         : columnsChanged && next.sidebarOpen
           ? 'scale'
           : null;
+      settleResize();
       options = next;
       const width = node.clientWidth;
       const height = node.clientHeight;
@@ -570,13 +687,14 @@ export function scaleYoutubeMediaScope(
         gutter,
         sidebarChanged && !columnsChanged,
         sidebarAnimation,
+        quickLayouts(),
       );
     },
     destroy() {
       resizeObserver.disconnect();
       mutationObserver.disconnect();
       mediaLayoutSynchronizers.delete(synchronize);
-      if (frame !== null) cancelAnimationFrame(frame);
+      forgetLayout(settled);
       sidebarAnimationGeneration += 1;
       captureSidebarResize(sidebarScale, false);
       cancelLayoutAnimations([
@@ -585,20 +703,14 @@ export function scaleYoutubeMediaScope(
         ...(feed ? [feed] : []),
         ...(sidebarScale ? [sidebarScale] : []),
       ]);
-      for (const grid of grids) {
-        grid.style.removeProperty('grid-template-columns');
-        grid.style.removeProperty('grid-auto-columns');
-        grid.style.removeProperty('width');
-        grid.style.removeProperty('gap');
-        grid.style.removeProperty('zoom');
-        grid.style.removeProperty('--media-card-inverse-scale');
-      }
+      clearGridMetrics(grids);
       sidebarFrame?.style.removeProperty('width');
       sidebarFrame?.style.removeProperty('height');
       if (sidebarScale) {
         sidebarScale.style.removeProperty('width');
         sidebarScale.style.removeProperty('height');
         sidebarScale.style.removeProperty('zoom');
+        sidebarScale.style.removeProperty('scale');
         sidebarScale.style.removeProperty('transform');
         sidebarScale.style.removeProperty('transform-origin');
         sidebarScale.style.removeProperty('visibility');
