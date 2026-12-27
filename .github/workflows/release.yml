@@ -110,7 +110,31 @@ jobs:
           name: unsigned-desktop
           path: release-desktop/
           if-no-files-found: error
-  # Nothing is compiled and no dependency script runs in this job.
+  desktop-linux:
+    needs: version
+    runs-on: ubuntu-24.04
+    container: registry.fedoraproject.org/fedora:45
+    steps:
+      - name: Install build packages
+        run: |
+          dnf -y --setopt=retries=10 --setopt=install_weak_deps=False install \
+            git gcc gcc-c++ make perl-core pkgconf openssl-devel \
+            webkit2gtk4.1-devel gtk3-devel librsvg2-devel rpm-build
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26
+          cache: pnpm
+      - uses: ./.github/actions/setup-rust
+      - run: pnpm install --frozen-lockfile
+      - run: node scripts/release.mjs desktop
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-desktop-linux
+          path: release-linux/
+          if-no-files-found: error
+  # Nothing is compiled and no dependency script runs in the signing jobs.
   sign:
     needs: [verify, desktop]
     runs-on: ubuntu-24.04
@@ -137,6 +161,35 @@ jobs:
         with:
           name: signed-desktop
           path: release-desktop/
+          if-no-files-found: error
+  sign-linux:
+    needs: [version, verify, desktop-linux]
+    runs-on: ubuntu-24.04
+    container: registry.fedoraproject.org/fedora:45
+    environment: release-signing
+    steps:
+      - name: Install signing packages
+        run: |
+          dnf -y --setopt=retries=10 --setopt=install_weak_deps=False install \
+            rpm-sign createrepo_c gnupg2 tar gzip git
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned-desktop-linux
+          path: release-linux
+      - run: node scripts/linux-package.mjs sign release-linux "https://github.com/Valtrius/thelxinoe/releases/download/$VERSION/"
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          RPM_SIGNING_PRIVATE_KEY: ${{ secrets.RPM_SIGNING_PRIVATE_KEY }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed-desktop-linux
+          path: release-linux/
           if-no-files-found: error
   images:
     needs: version
@@ -213,7 +266,7 @@ jobs:
           "ghcr.io/valtrius/thelxinoe-server@$SERVER_DIGEST"
           "ghcr.io/valtrius/thelxinoe-controller@$CONTROLLER_DIGEST"
   draft:
-    needs: [verify, sign, images, smoke]
+    needs: [verify, sign, sign-linux, images, smoke]
     runs-on: ubuntu-24.04
     environment: release-signing
     permissions:
@@ -235,6 +288,10 @@ jobs:
         with:
           name: signed-desktop
           path: release-desktop
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signed-desktop-linux
+          path: release-linux
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
@@ -256,7 +313,7 @@ jobs:
           writeFileSync(key, secret, {mode:0o600});
           try {
             const file = 'release-desktop/' + readdirSync('release-desktop').find(n => n.endsWith('.exe'));
-            execFileSync(process.execPath, ['scripts/release.mjs','assemble','release-assets',file,file+'.sig','release-desktop/updater.pub',key,'ghcr.io/valtrius/thelxinoe-server@'+process.env.SERVER_DIGEST,'ghcr.io/valtrius/thelxinoe-controller@'+process.env.CONTROLLER_DIGEST], {stdio:'inherit', env});
+            execFileSync(process.execPath, ['scripts/release.mjs','assemble','release-assets',file,file+'.sig','release-desktop/updater.pub',key,'ghcr.io/valtrius/thelxinoe-server@'+process.env.SERVER_DIGEST,'ghcr.io/valtrius/thelxinoe-controller@'+process.env.CONTROLLER_DIGEST,'release-linux'], {stdio:'inherit', env});
           } finally {unlinkSync(key);}
           NODE
       - run: node scripts/release.mjs draft release-assets
@@ -269,6 +326,8 @@ jobs:
     permissions:
       contents: write
       packages: write
+      pages: write
+      id-token: write
     uses: ./.github/workflows/publish-release.yml
     with:
       tag: ${{ needs.version.outputs.version }}

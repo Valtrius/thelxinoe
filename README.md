@@ -7,7 +7,7 @@
 [![Rust](https://img.shields.io/badge/Rust-000000?logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![Svelte](https://img.shields.io/badge/Svelte-FF3E00?logo=svelte&logoColor=white)](https://svelte.dev/)
 
-Self-hosted movies, shows, music, YouTube, Twitch and Kick. Rust server, Svelte web app (PWA) and Windows desktop app. [MIT](LICENSE); bundled components keep their own licenses ([notices](THIRD_PARTY_NOTICES.md)).
+Self-hosted movies, shows, music, YouTube, Twitch and Kick. Rust server, Svelte web app (PWA) and desktop app for Windows and Fedora. [MIT](LICENSE); bundled components keep their own licenses ([notices](THIRD_PARTY_NOTICES.md)).
 
 ## Start using Thelxinoe
 
@@ -50,6 +50,14 @@ services:
 Thelxinoe updates itself: **Settings → Server** installs new releases automatically in a nightly maintenance window, or on request. The window's hours follow the server default timezone, UTC until you change it. Keep `THELXINOE_SERVER_IMAGE` and `THELXINOE_CONTROLLER_IMAGE` unset: updates rely on the `latest` tags, and a pinned version comes back with the next `docker compose up -d`. To update by hand, or to repair an installation that missed updates, run `docker compose pull && docker compose up -d`; it always installs the latest release. After editing `.env` or `compose.override.yaml`, run `docker compose up -d`. The controller adopts recreated containers as the same deployment; pointing Thelxinoe at a different state folder starts a different deployment.
 
 The desktop app for Windows is on the [releases page](https://github.com/Valtrius/thelxinoe/releases/latest). It is not code-signed, so Windows SmartScreen asks first: choose **More info → Run anyway**. The app keeps itself up to date.
+
+On Fedora 45, install the desktop app with its update repository:
+
+```sh
+sudo dnf install https://github.com/Valtrius/thelxinoe/releases/latest/download/thelxinoe.x86_64.rpm
+```
+
+It plays videos with the system's MPV. Fedora leaves out some decoders, such as HEVC; [RPM Fusion](https://rpmfusion.org/Howto/Multimedia) has them.
 
 To build the server from source instead, run `docker compose up --build -d` from the repository.
 
@@ -153,7 +161,7 @@ Code and tests define behavior. Keep docs to commands, operational prerequisites
 
 ## Limits
 
-Supported targets: Linux x86-64 server, Windows x64 desktop app and Chromium web app/PWA. Hardware transcoding supports Intel GPUs only. Provider playback is public media only; connecting an online account does not grant restricted playback. Offline media, casting, background Web Push, remote API-only managers and full Jellyfin server compatibility are outside scope.
+Supported targets: Linux x86-64 server, Windows x64 and Fedora 45 x86-64 desktop app and Chromium web app/PWA. Hardware transcoding supports Intel GPUs only. Provider playback is public media only; connecting an online account does not grant restricted playback. Offline media, casting, background Web Push, remote API-only managers and full Jellyfin server compatibility are outside scope.
 
 Wholphin 1.0.8 and Jellyfin Android TV 0.19.10 were locally checked for local media; online libraries were checked in Wholphin only. Wholphin can lose a long active subtitle cue after seeking. Universal audio transcoding without playback-info is unsupported. LAN broadcast discovery still needs testing on a real LAN. Repeat client checks before claiming support for newer versions.
 

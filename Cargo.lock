@@ -7105,6 +7105,7 @@ dependencies = [
  "webkit2gtk",
  "which",
  "windows-sys 0.61.2",
+ "zbus",
  "zip",
 ]
 

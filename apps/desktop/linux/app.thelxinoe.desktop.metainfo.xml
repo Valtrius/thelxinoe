@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>app.thelxinoe.desktop</id>
+  <launchable type="desktop-id">thelxinoe-desktop.desktop</launchable>
+  <name>Thelxinoe</name>
+  <summary>Desktop app for a Thelxinoe media server</summary>
+  <description>
+    <p>Plays the movies, shows, music and online videos of a self-hosted Thelxinoe server.</p>
+  </description>
+  <developer id="app.thelxinoe"><name>Valtrius</name></developer>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT</project_license>
+  <url type="homepage">https://github.com/Valtrius/thelxinoe</url>
+  <url type="bugtracker">https://github.com/Valtrius/thelxinoe/issues</url>
+  <content_rating type="oars-1.1"/>
+</component>

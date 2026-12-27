@@ -1,6 +1,5 @@
 <script lang="ts">
   import { ArrowUp, ArrowDownToLine, RefreshCw, Pause } from '@lucide/svelte';
-  import { linuxDesktop } from './api';
   import { desktopUpdates, desktopUpdate } from './desktop-updates';
   import OrbitAction from './ui/OrbitAction.svelte';
   import VersionCard from './ui/VersionCard.svelte';
@@ -90,7 +89,7 @@
   {inline}
   tools={hold && !busy && !failure ? requirement : undefined}
 >
-  {#if !linuxDesktop}<OrbitAction
+  {#if status?.supported !== false}<OrbitAction
       label={busy
         ? view.title
         : status?.release

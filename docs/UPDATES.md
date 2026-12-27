@@ -1,7 +1,8 @@
 # Updates
 
 The server and the desktop app share one release version. GitHub Releases supplies
-the signed publisher envelope and Windows installer; GHCR supplies Linux amd64
+the signed publisher envelope, Windows installer and Fedora package; GitHub Pages
+serves the index of the package's dnf repository; GHCR supplies Linux amd64
 server/controller images pinned by digest. Web assets travel with the server.
 
 Server **Notify** discovers releases and adds an attention item for administrators
@@ -42,6 +43,8 @@ release the reachable server cannot accept waits, saying to update the server
 first, and installs once the server accepts it; an unreachable server never holds
 an update. Downloads are held for the current desktop session, also when starting
 the installer fails, and Automatic retries a failed start after a growing pause.
+On Fedora the app updates its own package through PackageKit. `dnf upgrade` and
+software centers update it too, without waiting for the server to accept the release.
 See [server policy](../apps/server/src/product.rs),
 [controller recovery](../apps/docker-controller/src/product.rs) and
 [desktop updater](../apps/desktop/src/updates.rs).
@@ -153,6 +156,9 @@ CI runs the server lab and the published-release update as separate Linux jobs
 (`pnpm run ci:updates:server` locally) and the desktop lab on Windows
 (`pnpm run ci:updates:desktop`). The Linux lab uses an unused
 desktop placeholder; the Windows lane tests real signed installer bytes.
+The Fedora package has its own lane, which updates it through PackageKit from a
+repository signed with a disposable key. Run it on Fedora with Podman:
+`pnpm run ci desktop updates-desktop-linux`.
 
 ## Release setup and operation
 
@@ -164,10 +170,15 @@ the latest full release, so a pre-release would be invisible to every installati
 Configure these GitHub environments before running release workflows:
 
 - `release-signing`: secrets `MANIFEST_SIGNING_PRIVATE_KEY` (Ed25519 PKCS#8 PEM),
-  `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`; variable
+  `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`,
+  `RPM_SIGNING_PRIVATE_KEY` (armored OpenPGP, without a passphrase); variable
   `TAURI_UPDATER_PUBLIC_KEY` (the Tauri public key). The manifest private key must
-  match [releases/release.pub](../releases/release.pub). Back up both private keys
-  outside GitHub and never publish them.
+  match [releases/release.pub](../releases/release.pub), and the RPM key
+  [releases/RPM-GPG-KEY-thelxinoe](../releases/RPM-GPG-KEY-thelxinoe), which installed
+  packages trust: with another key, every Fedora user has to reinstall. Back up the
+  private keys outside GitHub and never publish them.
+- `github-pages`: enable Pages with **GitHub Actions** as its source, then permit
+  release tags.
 - `release-publish`: restrict permitted release tags.
   Protect `X.Y.Z` release tags from replacement. Give Actions package write permission and
   make both GHCR packages publicly pullable before publishing the first release.
@@ -178,7 +189,8 @@ is present: the release verifier is built before the signing step, the manifest 
 written to the runner's temporary directory only for signing and deleted afterward, and
 no child process inherits it. The desktop is built without its updater key; a
 separate job that compiles nothing and runs no dependency scripts gives it to
-`tauri signer sign`, for the finished installer. Neither private key
+`tauri signer sign`, for the finished installer. The Fedora package is built and
+signed in the same way. No private key
 is included in images, installers or release assets. Local labs generate separate
 `signing.pem` and `updater.key` files under their ignored `.local/thelxinoe-update-*`
 directory; these are disposable test keys. Provision production keys before the
@@ -199,7 +211,7 @@ Authenticode/SmartScreen signing; no Authenticode certificate is configured here
    change ships with its migration (see `AGENTS.md`), and the manifest lets every
    schema from `MIGRATION_BASE` update.
 2. The tag starts **Assemble release draft**. While **Build and verify** runs on the
-   tagged commit, it builds the Windows installer and Linux images, then starts the
+   tagged commit, it builds the Windows installer, Fedora package and Linux images, then starts the
    staged images with `compose.release.yaml` and requires both to become healthy
    and report the version. It signs nothing until Build and verify passed for the
    commit's tree: its `develop` push run (never cancelled), or a manual run of a
@@ -210,7 +222,8 @@ Authenticode/SmartScreen signing; no Authenticode certificate is configured here
    tag, fix `develop`, then tag the fix. Once signed, it verifies the installer
    signature/hash and image identities (version, and revision equal to the tagged
    commit), and attaches the installer, `.sig`, `windows-x64.json`, signed
-   `latest.json`, `release.pub`, `compose.yaml`, `env.example` and `SHA256SUMS` to
+   `latest.json`, `release.pub`, `compose.yaml`, `env.example`, the signed RPM, its
+   signed repository index and `SHA256SUMS` to
    a **draft** release. Images initially have `sha-<commit>` staging tags.
    `SHA256SUMS` is uploaded last, so a failed upload can simply be re-run.
    Another run, such as a repeated tag push, stops at its draft step instead of
@@ -223,6 +236,7 @@ Authenticode/SmartScreen signing; no Authenticode certificate is configured here
    release, checks image identities and anonymous pulls, then tags the exact
    digests `X.Y.Z`, publishes the GitHub release and moves both `latest` tags last,
    so `docker compose pull` never reaches a release whose feed is not public.
+   A last job deploys the repository index to GitHub Pages.
    Nothing is rebuilt. To retry after a partial failure, also once the release is
    published but `latest` has not moved, run **Publish release draft** from the
    tag: `gh workflow run publish-release.yml --ref X.Y.Z -f tag=X.Y.Z`.
@@ -233,7 +247,8 @@ Authenticode/SmartScreen signing; no Authenticode certificate is configured here
 **Check live release feed** runs weekly and on demand without secrets. It verifies
 the live `latest.json` against `releases/release.pub`, fails when fewer than 60 days
 of validity remain, and requires the GHCR `latest` and version tags to name the
-feed's digests and both images to pull anonymously. Act on a failure before
+feed's digests, both images to pull anonymously and GitHub Pages to serve the latest
+release's repository index. Act on a failure before
 installations stop seeing updates: publish a renewed release, or rerun publication
 for missing tags.
 

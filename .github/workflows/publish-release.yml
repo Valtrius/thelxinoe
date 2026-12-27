@@ -55,3 +55,29 @@ jobs:
           node scripts/release.mjs check "$RELEASE_TAG"
           gh release download "$RELEASE_TAG" --dir release-assets
           node scripts/release.mjs publish "$RELEASE_TAG" release-assets
+  # Its index names the package of the release above, which is public by now.
+  dnf-repository:
+    needs: publish
+    runs-on: ubuntu-24.04
+    environment: github-pages
+    concurrency:
+      group: github-pages
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    steps:
+      - env:
+          RELEASE_TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release download "$RELEASE_TAG" --pattern dnf-repository.tar.gz --pattern SHA256SUMS
+          sha256sum --check --strict --ignore-missing SHA256SUMS
+          mkdir -p site/rpm
+          tar -xzf dnf-repository.tar.gz -C site/rpm
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: site
+      - uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
