@@ -229,17 +229,6 @@ test.describe('on Linux', () => {
     await nav.getByRole('link', { name: 'Desktop', exact: true }).click();
     await expect(page.getByLabel('Desktop version')).toBeVisible();
     await expect(page.getByText('Server address')).toBeVisible();
-    await expect
-      .poll(() =>
-        page.evaluate(() =>
-          [...document.fonts].some(
-            (font) =>
-              font.family.includes('Inter Variable') &&
-              font.status === 'loaded',
-          ),
-        ),
-      )
-      .toBe(true);
     await expect(
       page.getByRole('button', { name: /desktop updates/ }),
     ).toHaveCount(0);
@@ -263,6 +252,19 @@ test.describe('on Linux', () => {
       page.getByRole('button', { name: 'Auto-detect' }),
     ).toBeVisible();
     await expect(page.getByText('/usr/bin/mpv')).toBeVisible();
+    for (const family of ['Inter Variable', 'JetBrains Mono Variable'])
+      await expect
+        .poll(() =>
+          page.evaluate(
+            (family) =>
+              [...document.fonts].some(
+                (font) =>
+                  font.family.includes(family) && font.status === 'loaded',
+              ),
+            family,
+          ),
+        )
+        .toBe(true);
     await expect(page.getByText('Managed by Thelxinoe')).toHaveCount(0);
     expect(fixture.errors).toEqual([]);
     expect(fixture.unexpected).toEqual([]);

@@ -65,7 +65,8 @@ export const yamlTheme = [
     },
     '.cm-scroller': {
       overflow: 'auto',
-      fontFamily: 'ui-monospace, SFMono-Regular, Consolas, monospace',
+      fontFamily: 'var(--font-mono)',
+      fontFeatureSettings: 'var(--font-mono--font-feature-settings)',
       lineHeight: '1.7',
     },
     '.cm-content': { caretColor: 'var(--accent)', padding: '12px 0' },

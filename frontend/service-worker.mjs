@@ -3,9 +3,8 @@ import { readFile, readdir } from 'node:fs/promises';
 
 const template = new URL('./sw.js', import.meta.url);
 const publicDirectory = new URL('./public/', import.meta.url);
-// Pages that never open the application, and the Linux desktop app's font.
-const excluded =
-  /^\/(about\/|splashscreen\.html$|assets\/inter-[^/]*\.(css|woff2)$)|\.map$/;
+// Pages that never open the application.
+const excluded = /^\/(about\/|splashscreen\.html$)|\.map$/;
 
 /** @param {string} source @param {string[]} files @param {string} release */
 export function renderServiceWorker(source, files, release) {
