@@ -5,7 +5,6 @@
   import PlatformIcon from '../../../ui/PlatformIcon.svelte';
   import VideoActionsMenu from './VideoActionsMenu.svelte';
   import type { YoutubeVideoActions } from '../../youtube-video-actions';
-  import { linuxDesktop } from '../../../api';
   import { longPress } from '../../../long-press';
   import {
     mediaCardMotionClass,
@@ -25,12 +24,6 @@
   } from '../../types';
   import YoutubeThumbnail from './YoutubeThumbnail.svelte';
   import { relativeTime, youtubeAvatarSet } from '../../utils';
-
-  // WebKitGTK lays out every loaded card again whenever the grid's zoom changes,
-  // which delays the animation by the length of the feed.
-  const skipOffscreenClass = linuxDesktop
-    ? '[contain-intrinsic-size:auto_17rem] [content-visibility:auto]'
-    : '';
 
   let {
     actions,
@@ -127,7 +120,7 @@
   }}
   data-video-id={video.videoId}
   data-playing={isPlaying}
-  class={`group group/media-card relative flex h-full flex-col overflow-hidden border bg-surface shadow-card ${skipOffscreenClass} ${mediaCardMotionClass} touch:select-none touch:[-webkit-touch-callout:none] ${fadeWatchedCards && video.isWatched && !isBusy ? 'opacity-55 focus-within:opacity-100 hover:opacity-100' : 'opacity-100'} ${menuOpen || shortcutDeleteConfirming ? 'z-50' : ''} ${isBusy ? 'border-accent' : menuOpen || shortcutDeleteConfirming ? 'border-line-strong' : 'border-line hover:border-line-strong'}`}
+  class={`group group/media-card relative flex h-full flex-col overflow-hidden border bg-surface shadow-media ${mediaCardMotionClass} touch:select-none touch:[-webkit-touch-callout:none] ${fadeWatchedCards && video.isWatched && !isBusy ? 'opacity-55 focus-within:opacity-100 hover:opacity-100' : 'opacity-100'} ${menuOpen || shortcutDeleteConfirming ? 'z-50' : ''} ${isBusy ? 'border-accent' : menuOpen || shortcutDeleteConfirming ? 'border-line-strong' : 'border-line hover:border-line-strong'}`}
 >
   {#if isPlaying}
     <span

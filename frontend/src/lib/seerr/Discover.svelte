@@ -507,8 +507,7 @@
   <div class="w-full min-w-0">
     <form
       class="mb-6 flex items-center gap-3 border border-line bg-surface px-4 focus-within:border-accent"
-      data-sidebar-resize="xy-width"
-      data-sidebar-group
+      data-sidebar-resize="xy"
       onsubmit={(event) => {
         event.preventDefault();
         clearTimeout(searchTimer);
@@ -516,7 +515,12 @@
       }}
       role="search"
     >
-      <Search size={20} class="shrink-0 text-muted" /><input
+      <Search
+        data-sidebar-resize="xy-pos"
+        size={20}
+        class="shrink-0 text-muted"
+      /><input
+        data-sidebar-resize="xy-pos"
         class={`${formControlClass} min-w-0 flex-1 border-0 bg-transparent py-4 text-sm shadow-none outline-none focus:ring-0`}
         aria-label={tab === 'music'
           ? 'Search albums and artists'
@@ -543,8 +547,7 @@
     </form>
     <nav
       class="mb-7 flex gap-1 overflow-x-auto border-b border-line"
-      data-sidebar-resize="xy-width"
-      data-sidebar-group
+      data-sidebar-resize="xy"
       aria-label="Discover navigation"
     >
       {#each [{ id: 'discover', label: 'Discover' }, { id: 'movies', label: 'Movies' }, { id: 'tv', label: 'Shows' }, { id: 'music', label: 'Music' }, { id: 'requests', label: user.role === 'admin' ? 'Requests' : 'My requests' }] as item (item.id)}<button

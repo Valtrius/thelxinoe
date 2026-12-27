@@ -119,8 +119,7 @@
     class="pointer-events-none absolute right-0 bottom-0 left-0 h-px bg-line"
   ></span>
   <form
-    data-sidebar-resize="xy-width"
-    data-sidebar-group
+    data-sidebar-resize="xy"
     class={`relative flex h-9 min-w-0 items-center border bg-surface focus-within:border-line-strong ${directVideoId ? 'border-line-strong' : 'border-line'}`}
     onsubmit={submitSearch}
   >
@@ -130,14 +129,17 @@
       />
     {:else if directVideoId}
       <Play
+        data-sidebar-resize="xy-pos"
         class="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-accent"
       />
     {:else}
       <Search
+        data-sidebar-resize="xy-pos"
         class="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted"
       />
     {/if}
     <input
+      data-sidebar-resize="xy-pos"
       bind:value={filters.searchText}
       onkeydown={searchKeydown}
       type="search"
@@ -151,6 +153,8 @@
     />
     {#if directVideoId}
       <div
+        data-sidebar-resize="xy-pos"
+        data-sidebar-group
         class="mr-2 flex shrink-0 items-center gap-2 text-[0.625rem] text-accent"
       >
         <button

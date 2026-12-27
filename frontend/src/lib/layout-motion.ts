@@ -1,4 +1,5 @@
 import {
+  cardGridScale,
   isVisible,
   layoutAnimationTiming,
   mediaZoom,
@@ -10,6 +11,8 @@ import {
   type LayoutRect,
   type LayoutTransform,
 } from './layout-animation';
+
+import { settleResize } from './live-resize';
 
 export type { LayoutRect } from './layout-animation';
 
@@ -62,7 +65,7 @@ function gridZoom(
   const parent = element.parentElement;
   if (!parent?.hasAttribute('data-card-grid')) return undefined;
   if (!zooms.has(parent)) {
-    zooms.set(parent, Number.parseFloat(getComputedStyle(parent).zoom) || 1);
+    zooms.set(parent, cardGridScale(parent));
   }
   return zooms.get(parent);
 }
@@ -129,6 +132,7 @@ export class LayoutMotionController {
   };
 
   capture(): LayoutSnapshot | null {
+    settleResize();
     const snapshot = this.captureCurrent();
     this.stopAnimations();
     return snapshot;

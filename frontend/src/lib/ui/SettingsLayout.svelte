@@ -81,11 +81,26 @@
         }))
       : groups,
   );
+
+  function workspaceHeight(node: HTMLElement) {
+    const workspace = node.closest<HTMLElement>('.workspace-scroll');
+    if (!workspace) return;
+    const apply = () =>
+      node.style.setProperty(
+        '--workspace-height',
+        `${workspace.clientHeight}px`,
+      );
+    apply();
+    const observer = new ResizeObserver(apply);
+    observer.observe(workspace);
+    return { destroy: () => observer.disconnect() };
+  }
 </script>
 
 <svelte:window onkeydown={focusSearch} />
 
 <div
+  use:workspaceHeight
   class="settings-layout mx-auto flex h-(--workspace-height) min-h-0 w-full max-w-520 items-start gap-8 px-8 pt-7 narrow:gap-5 narrow:px-5 compact:h-auto compact:min-h-full compact:flex-col compact:gap-6 compact:px-4 compact:py-4"
 >
   <nav

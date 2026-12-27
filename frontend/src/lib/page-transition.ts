@@ -105,8 +105,8 @@ function counterpart(source: Element, copy: Element, element: Element) {
 
 // A still copy of the outgoing content plays the leave animation, so the
 // incoming page can mount and request its data underneath it straight away.
-// It sits beside the original, fixed over the scroller, so neither scrolling
-// nor the new content moves it.
+// It sits fixed over the scroller, so neither scrolling nor the new content
+// moves it, and outside the app, where adding it restyles nothing else.
 function depart(source: HTMLElement): Departure {
   const viewport =
     source.closest<HTMLElement>('[data-feed-scroll]') ?? source.parentElement!;
@@ -199,7 +199,7 @@ function depart(source: HTMLElement): Departure {
     parent = stand;
   }
   parent.append(copy);
-  source.after(frame);
+  document.body.append(frame);
   for (const [element, scrollTop, scrollLeft] of scrolled) {
     element.scrollTop = scrollTop;
     element.scrollLeft = scrollLeft;
@@ -398,15 +398,19 @@ export class PageTransition {
           surface.contains(document.activeElement)
         )
           focused = document.activeElement;
-        surface.inert = true;
       }
       if (previous && previous !== this.departure) previous.frame.remove();
       // The incoming page mounts hidden, as soon as the leave animation is on
       // screen: its requests run during the animation, and however long the
       // mount takes cannot hold the animation back.
       preparation = preparePage();
+      const mount = () => {
+        // This restyles all of the surface, so leave it until its content goes.
+        if (surface) surface.inert = true;
+        return update();
+      };
       const mounted = (
-        this.departure ? framePainted(signal).then(update) : update()
+        this.departure ? framePainted(signal).then(mount) : mount()
       ).then(() => {
         signal.throwIfAborted();
         const incoming = content();
@@ -448,7 +452,8 @@ export class PageTransition {
       if (root && surface) {
         root.dataset.pagePhase = 'entering';
         surface.style.opacity = '1';
-        await Promise.all(
+        // The page's own layout may cut one of these short.
+        await Promise.allSettled(
           playAnimations(this.plans(surface, true), layoutAnimationTiming).map(
             (animation) => animation.finished,
           ),
