@@ -464,6 +464,51 @@ pub(super) async fn devices(db: &Database, p: Principal, clients: bool) -> Resul
         Ok(c.prepare(if clients {"SELECT id,name,created_at,last_seen FROM auth_client_passwords WHERE user_id=?1 ORDER BY last_seen DESC"}else{"SELECT id,name,created_at,last_seen FROM auth_remembered_devices WHERE user_id=?1 ORDER BY last_seen DESC"})?.query_map([p.user.id],|r|Ok(Device{id:r.get(0)?,name:r.get(1)?,created_at:r.get(2)?,last_seen:r.get(3)?}))?.collect::<rusqlite::Result<Vec<_>>>()?)
     }).await
 }
+/// Renames one of the caller's sessions or remembered devices. A remembered device and the
+/// sessions signed in from it share one name. Returns whether there was anything to rename.
+pub(super) async fn rename(
+    db: &Database,
+    p: Principal,
+    key: String,
+    name: String,
+    remembered: bool,
+) -> Result<bool> {
+    db.write("authentication.device.rename", move |c| {
+        let tx = c.transaction()?;
+        authorized(&tx, &p, false)?;
+        let device = if remembered {
+            Some(key)
+        } else {
+            let renamed: Option<Option<String>> = tx
+                .query_row(
+                    "UPDATE sessions SET name=?3 WHERE id=?1 AND user_id=?2 RETURNING remembered_device_id",
+                    params![key, p.user.id, name],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(device) = renamed else {
+                return Ok(false);
+            };
+            device
+        };
+        if let Some(device) = device {
+            if tx.execute(
+                "UPDATE auth_remembered_devices SET name=?3 WHERE id=?1 AND user_id=?2",
+                params![device, p.user.id, name],
+            )? == 0
+            {
+                return Ok(false);
+            }
+            tx.execute(
+                "UPDATE sessions SET name=?3 WHERE remembered_device_id=?1 AND user_id=?2",
+                params![device, p.user.id, name],
+            )?;
+        }
+        tx.commit()?;
+        Ok(true)
+    })
+    .await
+}
 pub(super) async fn forget(db: &Database, p: Principal, key: String, clients: bool) -> Result<()> {
     db.write("authentication.device.forget", move |c| {
         let tx = c.transaction()?;

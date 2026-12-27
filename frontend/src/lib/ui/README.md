@@ -13,6 +13,8 @@ coordinates, chart data, and measured animation geometry.
   or textarea inside it and apply `formControlClass`, so Svelte retains native
   numeric values, file bindings, browser validation, and label association. Use
   `twMerge(formControlClass, extraClasses)` for overrides.
+- `SelectMenu` is mounted once in `App` and draws the menu of every `<select>`,
+  so features write plain selects.
 - `AutoSaveForm` owns the save state, validation, disabled fieldset, and retry
   behavior for preferences that save on change.
 - `Notice` provides callouts and error boxes. Set the appropriate `role` at the

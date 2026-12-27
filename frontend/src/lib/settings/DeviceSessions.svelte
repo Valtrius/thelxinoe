@@ -8,6 +8,7 @@
   import { LatestRequest } from '../latest-request';
   import { isServerUpdateInterruption } from '../server-updates';
   import { captureSession } from '../session';
+  import DeviceControls from './DeviceControls.svelte';
   import Button from '../ui/Button.svelte';
   import ContentSkeleton from '../ui/ContentSkeleton.svelte';
   import Notice from '../ui/Notice.svelte';
@@ -60,6 +61,20 @@
         error = String(caught);
     }
   }
+  async function rename(session: Session, name: string) {
+    busy = true;
+    error = '';
+    try {
+      await api(`/auth/sessions/${session.id}`, 'PATCH', { name });
+      if (ownsSession()) await load();
+      return true;
+    } catch (caught) {
+      if (ownsSession()) error = String(caught);
+      return false;
+    } finally {
+      if (ownsSession()) busy = false;
+    }
+  }
   async function revoke(session: Session) {
     busy = true;
     error = '';
@@ -104,12 +119,18 @@
         {#if session.remembered}<StatusChip dot={false}>Remembered</StatusChip
           >{/if}
       {/snippet}
-      <Button
-        size="form"
-        variant="ghost"
-        disabled={busy}
-        onclick={() => void revoke(session)}>Revoke</Button
+      <DeviceControls
+        name={session.name}
+        {busy}
+        rename={(name) => rename(session, name)}
       >
+        <Button
+          size="form"
+          variant="ghost"
+          disabled={busy}
+          onclick={() => void revoke(session)}>Revoke</Button
+        >
+      </DeviceControls>
     </SettingRow>
   {/each}
 </SettingsCard>

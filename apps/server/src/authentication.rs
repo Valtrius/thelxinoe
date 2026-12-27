@@ -36,7 +36,14 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/me/auth/password", delete(password_remove))
         .route("/api/v1/me/auth/oidc", delete(oidc_remove))
         .route("/api/v1/auth/devices", get(devices))
-        .route("/api/v1/auth/devices/{id}", delete(forget))
+        .route(
+            "/api/v1/auth/sessions/{id}",
+            delete(accounts::revoke).patch(rename_session),
+        )
+        .route(
+            "/api/v1/auth/devices/{id}",
+            delete(forget).patch(rename_device),
+        )
         .route(
             "/api/v1/me/auth/client-passwords",
             get(client_passwords).post(client_create),
@@ -552,6 +559,43 @@ async fn client_revoke(
 #[derive(Deserialize)]
 struct Named {
     name: String,
+}
+async fn rename_session(
+    state: State<AppState>,
+    headers: HeaderMap,
+    key: Path<String>,
+    input: Json<Named>,
+) -> Result<Json<Value>> {
+    rename(state, headers, key, input, false).await
+}
+async fn rename_device(
+    state: State<AppState>,
+    headers: HeaderMap,
+    key: Path<String>,
+    input: Json<Named>,
+) -> Result<Json<Value>> {
+    rename(state, headers, key, input, true).await
+}
+async fn rename(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(key): Path<String>,
+    Json(input): Json<Named>,
+    remembered: bool,
+) -> Result<Json<Value>> {
+    let p = security::principal(&state, &headers).await?;
+    let user = p.user.id.clone();
+    let name = label(&input.name)?;
+    if !storage::rename(&state.db, p, key, name, remembered)
+        .await
+        .map_err(failure)?
+    {
+        return Err(ApiError::not_found());
+    }
+    state
+        .emit(Some(user), "sessions.changed", json!({}))
+        .await?;
+    Ok(Json(json!({"saved":true})))
 }
 async fn client_create(
     State(state): State<AppState>,

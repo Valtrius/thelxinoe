@@ -120,7 +120,11 @@ test('mobile watchlists stay below pinned playback and preserve the desktop side
           (await grid.boundingBox())!.width -
           (await page
             .locator('[data-feed-content]')
-            .evaluate((element) => element.clientWidth)),
+            .evaluate(
+              (element) =>
+                element.clientWidth -
+                Number.parseFloat(getComputedStyle(element).paddingRight),
+            )),
       )
       .toBeCloseTo(0, 0);
     const feedBounds = await grid.boundingBox();

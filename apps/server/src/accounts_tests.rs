@@ -372,3 +372,90 @@ async fn stale_password_change_verifies_current_password_and_revokes_other_devic
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn a_renamed_device_keeps_its_name_across_its_sessions_and_sign_ins() {
+    let (_temp, state, cookie) = fixture().await;
+    state
+        .db
+        .write("test.devices", |db| {
+            let now = thelxinoe_core::now();
+            db.execute("INSERT INTO auth_remembered_devices(id,user_id,token_hash,name,created_at,last_seen) VALUES ('laptop','alice','laptop','Browser',?1,?1)", [now])?;
+            for (id, user, device) in [
+                ("first", "alice", Some("laptop")),
+                ("second", "alice", Some("laptop")),
+                ("other", "alice", None),
+                ("theirs", "bob", None),
+            ] {
+                db.execute("INSERT INTO sessions(id,user_id,token_hash,transport,name,created_at,expires_at,last_seen,remembered_device_id) VALUES (?1,?2,?1,'web','Browser',?3,?3+3600,?3,?4)", rusqlite::params![id, user, now, device])?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let rename = async |path: &str, name: &str| {
+        let path = format!("/api/v1/auth/{path}");
+        call(&state, &path, "PATCH", json!({"name":name}), &cookie)
+            .await
+            .0
+    };
+    let names = async || {
+        state
+            .db
+            .read("test.names", |db| {
+                Ok(db
+                    .prepare("SELECT id||':'||name FROM sessions WHERE id IN ('first','second','other','theirs') UNION ALL SELECT id||':'||name FROM auth_remembered_devices ORDER BY 1")?
+                    .query_map([], |r| r.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?)
+            })
+            .await
+            .unwrap()
+    };
+
+    assert_eq!(rename("sessions/first", " Desk ").await, StatusCode::OK);
+    assert_eq!(rename("sessions/other", "Phone").await, StatusCode::OK);
+    let desk = [
+        "first:Desk",
+        "laptop:Desk",
+        "other:Phone",
+        "second:Desk",
+        "theirs:Browser",
+    ];
+    assert_eq!(names().await, desk);
+    for (path, name, status) in [
+        ("sessions/theirs", "Mine", StatusCode::NOT_FOUND),
+        ("devices/missing", "Mine", StatusCode::NOT_FOUND),
+        ("sessions/first", "  ", StatusCode::BAD_REQUEST),
+    ] {
+        assert_eq!(rename(path, name).await, status, "{path}");
+    }
+    assert_eq!(names().await, desk);
+
+    assert_eq!(rename("devices/laptop", "Office").await, StatusCode::OK);
+    let token = thelxinoe_auth::issue_session(
+        &state.db,
+        thelxinoe_auth::SessionAuthorization::Verified {
+            user_id: "alice".into(),
+            auth_version: 0,
+            verified_at: 0,
+            remembered_device_id: Some("laptop".into()),
+        },
+        "web".into(),
+        "Browser".into(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let signed_in = state
+        .db
+        .read("test.signed_in", move |db| {
+            Ok(db.query_row(
+                "SELECT name FROM sessions WHERE token_hash=?1",
+                [thelxinoe_auth::digest(&token)],
+                |r| r.get::<_, String>(0),
+            )?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(signed_in, "Office");
+}

@@ -442,3 +442,86 @@ test('library hierarchy, watchlist edits, online feeds and statistics work', asy
   const diagnostic = await page.request.get('/__mock/diagnostics');
   expect((await diagnostic.json()).unhandled).toEqual([]);
 });
+
+test('selects open an in-app menu that leaves their popover open', async ({
+  page,
+}) => {
+  const menu = page.getByRole('listbox');
+  await page.goto('/#library/movies');
+  await page
+    .getByRole('button', { name: /filter/i })
+    .first()
+    .click();
+  const genre = page.getByRole('combobox', { name: 'Genre', exact: true });
+  await genre.click();
+  await expect(menu).toBeVisible();
+  await menu.getByRole('option', { name: 'Drama', exact: true }).click();
+  await expect(menu).toHaveCount(0);
+  await expect(genre).toHaveValue('Drama');
+  await expect(genre).toBeFocused();
+
+  await genre.press('Enter');
+  await page.keyboard.type('adv');
+  await page.keyboard.press('Enter');
+  await expect(genre).toHaveValue('Adventure');
+
+  // Escape and a press elsewhere close the menu without choosing.
+  await genre.press('ArrowDown');
+  await page.keyboard.press('Home');
+  await page.keyboard.press('Escape');
+  await expect(menu).toHaveCount(0);
+  await expect(genre).toHaveValue('Adventure');
+  await genre.click();
+  await expect(menu).toBeVisible();
+  await genre.click();
+  await expect(menu).toHaveCount(0);
+});
+
+test('provider feeds keep the page margin right of their cards', async ({
+  page,
+}) => {
+  for (const provider of ['youtube', 'twitch', 'kick']) {
+    await page.goto(`/#online/${provider}`);
+    const grid = page.locator('[data-card-grid]').first();
+    await expect(grid).toBeVisible();
+    await expect
+      .poll(() =>
+        grid.evaluate((element) => {
+          const workspace = document.querySelector('.workspace-scroll')!;
+          const cards = element.getBoundingClientRect();
+          const frame = workspace.getBoundingClientRect();
+          return frame.right - cards.right - (cards.left - frame.left);
+        }),
+      )
+      .toBeGreaterThanOrEqual(-0.5);
+  }
+});
+
+test('devices can be renamed from their session or remembered entry', async ({
+  page,
+}) => {
+  await page.goto('/#settings/devices');
+  const rename = async (from: string, to: string, entry: number) => {
+    await page
+      .getByRole('button', { name: `Rename ${from}`, exact: true })
+      .nth(entry)
+      .click();
+    const input = page.getByLabel(`New name for ${from}`, { exact: true });
+    await expect(input).toBeFocused();
+    await input.fill(to);
+    await input.press('Enter');
+    // The session and the remembered device share one name.
+    await expect(
+      page.getByRole('button', { name: `Rename ${to}`, exact: true }),
+    ).toHaveCount(2);
+  };
+  await rename('Living room desktop', 'Living room', 0);
+  await rename('Living room', 'Bedroom', 1);
+
+  await page.getByRole('button', { name: 'Rename Phone', exact: true }).click();
+  await page.keyboard.type('Discarded');
+  await page.keyboard.press('Escape');
+  await expect(
+    page.getByRole('button', { name: 'Rename Phone', exact: true }),
+  ).toBeFocused();
+});
