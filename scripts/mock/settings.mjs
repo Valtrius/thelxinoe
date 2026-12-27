@@ -914,6 +914,14 @@ export async function settingsApi(s, c) {
   }
   if (path === '/auth/sessions')
     return json({ current: 'session-0', items: s.sessions });
+  if (/^\/auth\/(sessions|devices)\//.test(path) && method === 'PATCH') {
+    const session = s.sessions.find(
+      (item) => item.id === path.split('/').at(-1),
+    );
+    session.name = body.name;
+    c.emit('sessions.changed', {});
+    return json({ saved: true });
+  }
   if (path.startsWith('/auth/sessions/') && method === 'DELETE') {
     s.sessions = s.sessions.filter(
       (item) => item.id !== path.split('/').at(-1),

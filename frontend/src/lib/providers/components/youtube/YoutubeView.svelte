@@ -163,6 +163,8 @@
   let appliedProgress = $state<YoutubeProgressUpdate | null>(null);
   let missingProgressFingerprint = $state<string | null>(null);
   let feedScroll = $state<HTMLElement | null>(null);
+  let feedWidth = $state(0);
+  let feedInnerWidth = $state(0);
   const layoutMotion = createLayoutMotion();
   function connectLayoutMotion(node: HTMLElement) {
     feedScroll = node.closest<HTMLElement>('[data-feed-scroll]');
@@ -900,6 +902,7 @@
 <div
   data-sidebar-resize="x"
   class="flex h-full min-h-0 flex-col overflow-hidden"
+  style:--feed-gutter={`${feedWidth - feedInnerWidth}px`}
 >
   {#if account}
     <YoutubeFeedToolbar
@@ -937,8 +940,9 @@
       data-sidebar-resize="x"
       data-sidebar-resize-origin
       data-feed-scroll
-      class="relative min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto [overflow-anchor:none] [scrollbar-gutter:stable]"
-      class:pr-3={!account}
+      class="relative min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto pr-3 [scrollbar-color:var(--line-strong)_transparent] [overflow-anchor:none] [scrollbar-gutter:stable] [scrollbar-width:thin]"
+      bind:offsetWidth={feedWidth}
+      bind:clientWidth={feedInnerWidth}
       data-feed-content
       data-page-scale
     >

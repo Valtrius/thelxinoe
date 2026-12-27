@@ -360,7 +360,7 @@
     use:scaleCardScope={{ kind: 'video', columns: cardColumns }}
     onwheel={handleCardGridWheel}
     data-sidebar-resize="xy"
-    class={`relative ${account ? 'pt-3 pr-1' : 'pr-3'}`}
+    class={['relative pr-3', account && 'pt-3']}
     data-feed-content
   >
     {#if !account}

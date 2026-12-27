@@ -60,6 +60,7 @@ const effects: Record<string, { reload?: Revision[]; stale?: CachedPage[] }> = {
   'recyclarr.changed': { reload: ['settings'] },
   'retention.changed': { reload: ['settings'] },
   'users.changed': { reload: ['settings'] },
+  'sessions.changed': { reload: ['settings'] },
   'requests.changed': { stale: ['discover'] },
   'attention.changed': { stale: ['discover'] },
 };

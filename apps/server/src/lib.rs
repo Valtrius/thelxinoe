@@ -247,7 +247,6 @@ pub fn router(state: AppState) -> Router {
             post(jellyfin::quick_connect::approve),
         )
         .route("/api/v1/auth/sessions", get(accounts::sessions))
-        .route("/api/v1/auth/sessions/{id}", delete(accounts::revoke))
         .route(
             "/api/v1/users",
             get(accounts::users).post(accounts::create_user),

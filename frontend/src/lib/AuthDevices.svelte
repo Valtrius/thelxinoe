@@ -1,9 +1,13 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { untrack } from 'svelte';
   import { Laptop, Tv } from '@lucide/svelte';
   import { api } from './api';
   import { withVerification } from './authentication';
+  import { LatestRequest } from './latest-request';
+  import { revisions } from './server-events.svelte';
+  import { isServerUpdateInterruption } from './server-updates';
   import { captureSession } from './session';
+  import DeviceControls from './settings/DeviceControls.svelte';
   import SettingsCard from './ui/SettingsCard.svelte';
   import SettingRow from './ui/SettingRow.svelte';
   import Button from './ui/Button.svelte';
@@ -20,16 +24,24 @@
   let busy = $state(false),
     error = $state(''),
     password = $state('');
-  onMount(() => {
-    void load().catch((e) => (error = String(e)));
+  const requests = new LatestRequest();
+  $effect(() => {
+    void revisions.settings;
+    untrack(
+      () =>
+        void load().catch((caught) => {
+          if (!isServerUpdateInterruption(caught)) error = String(caught);
+        }),
+    );
+    return () => requests.invalidate();
   });
   async function load() {
-    const owns = captureSession();
+    const latest = requests.begin();
     const [remembered, app] = await Promise.all([
       api<{ items: Device[] }>('/auth/devices'),
       api<{ items: Device[] }>('/me/auth/client-passwords'),
     ]);
-    if (owns()) {
+    if (latest()) {
       devices = remembered.items;
       clients = app.items;
     }
@@ -39,10 +51,12 @@
     busy = true;
     error = '';
     try {
-      await withVerification(action);
+      const done = await withVerification(action);
       if (owns()) await load();
+      return done;
     } catch (caught) {
       if (owns()) error = String(caught);
+      return false;
     } finally {
       if (owns()) busy = false;
     }
@@ -58,16 +72,25 @@
       {#snippet lead()}
         <Laptop size={16} class="shrink-0 text-muted" aria-hidden="true" />
       {/snippet}
-      <Button
-        variant="ghost"
-        size="form"
-        disabled={busy}
-        aria-label={`Forget ${device.name}`}
-        onclick={() =>
+      <DeviceControls
+        name={device.name}
+        {busy}
+        rename={(name) =>
           act(async () => {
-            await api(`/auth/devices/${device.id}`, 'DELETE');
-          })}>Forget device</Button
+            await api(`/auth/devices/${device.id}`, 'PATCH', { name });
+          })}
       >
+        <Button
+          variant="ghost"
+          size="form"
+          disabled={busy}
+          aria-label={`Forget ${device.name}`}
+          onclick={() =>
+            act(async () => {
+              await api(`/auth/devices/${device.id}`, 'DELETE');
+            })}>Forget device</Button
+        >
+      </DeviceControls>
     </SettingRow>
   {:else}
     <p class="m-0 {cardBlockClass} text-xs text-muted">No remembered devices</p>

@@ -35,7 +35,7 @@ pub(super) async fn issue_session(
         };
         let inserted = c.execute(
             "INSERT INTO sessions(id,user_id,token_hash,transport,name,created_at,expires_at,last_seen,verified_at,remembered_device_id,client_password_id)
-             SELECT ?1,id,?3,?4,?5,?6,?7,?6,?11,?12,?13 FROM users
+             SELECT ?1,id,?3,?4,COALESCE((SELECT name FROM auth_remembered_devices WHERE id=?12 AND user_id=?2),?5),?6,?7,?6,?11,?12,?13 FROM users
              WHERE id=?2 AND NOT EXISTS(SELECT 1 FROM auth_recovery WHERE user_id=?2)
              AND (?14 IS NULL OR EXISTS(SELECT 1 FROM auth_oidc_provider p JOIN auth_oidc_identities o ON o.issuer=p.issuer
                  WHERE p.id=1 AND p.version=?14 AND o.issuer=?15 AND o.subject=?16 AND o.user_id=?2)) AND (

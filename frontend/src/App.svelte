@@ -28,6 +28,7 @@
   import { dockReveal, playerFrameReveal } from './lib/player-reveal';
   import FeatureOutlet from './lib/FeatureOutlet.svelte';
   import PageLoading from './lib/ui/PageLoading.svelte';
+  import SelectMenu from './lib/ui/SelectMenu.svelte';
   import { PageTransition, pageIdentity } from './lib/page-transition';
   import {
     allowedRoute,
@@ -1203,7 +1204,7 @@
         class={[
           'workspace-scroll relative min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto [overflow-anchor:none]',
           providerPage
-            ? 'pt-3 pr-0 pb-0 pl-3 scrollbar-stable'
+            ? 'pt-3 pr-0 pb-0 pl-3'
             : section === 'Settings' || section === 'Music'
               ? 'p-0'
               : 'p-6 narrow:p-4 compact:p-3',
@@ -1304,3 +1305,5 @@
     </main>
   </div>
 {/if}
+
+<SelectMenu />

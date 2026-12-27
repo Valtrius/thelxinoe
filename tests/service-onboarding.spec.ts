@@ -799,7 +799,16 @@ for (const width of [1440, 390]) {
       contentType: 'image/png',
     });
     await search.fill('drunken');
-    await protocol.selectOption('torrent');
+    // The dialog makes everything outside it inert, the select's menu included.
+    const menu = page.getByRole('listbox');
+    await protocol.click();
+    await expect(menu).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(menu).toHaveCount(0);
+    await expect(dialog).toBeVisible();
+    await protocol.click();
+    await menu.getByRole('option', { name: 'Torrent' }).click();
+    await expect(protocol).toHaveValue('torrent');
     await expect(
       dialog.getByText('No indexers match your search.'),
     ).toBeVisible();

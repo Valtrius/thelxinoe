@@ -11,6 +11,8 @@ pub(super) async fn issue(
     db.write("jellyfin.auth.issue", move|db|{
         let tx=db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let session:String=tx.query_row("SELECT id FROM sessions WHERE token_hash=?1",[hash],|r|r.get(0))?;
+        // The session it replaces may have been renamed.
+        tx.execute("UPDATE sessions SET name=COALESCE((SELECT s.name FROM sessions s JOIN compat_devices d ON d.session_id=s.id WHERE s.user_id=?2 AND d.device_id=?3 AND d.client=?4 ORDER BY s.last_seen DESC LIMIT 1),name) WHERE id=?1",params![session,user,device.id,device.client])?;
         tx.execute("DELETE FROM sessions WHERE user_id=?1 AND id IN (SELECT session_id FROM compat_devices WHERE device_id=?2 AND client=?3)",params![user,device.id,device.client])?;
         tx.execute("INSERT INTO compat_devices VALUES (?1,?2,?3,?4)",params![session,device.id,device.client,device.version])?;
         crate::authentication::know(&tx,&user,None,&device.known())?;
