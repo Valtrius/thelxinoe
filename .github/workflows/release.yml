@@ -171,7 +171,7 @@ jobs:
       - name: Install signing packages
         run: |
           dnf -y --setopt=retries=10 --setopt=install_weak_deps=False install \
-            rpm-sign createrepo_c gnupg2 tar gzip git
+            rpm-sign createrepo_c gnupg2 tar gzip git libatomic
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
