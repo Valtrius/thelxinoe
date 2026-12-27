@@ -246,7 +246,9 @@
         <th scope="col" class="px-5.5 py-2 font-medium">Time</th>
         <th scope="col" class="px-3 py-2 font-medium">User</th>
         <th scope="col" class="px-3 py-2 font-medium">Event</th>
-        <th scope="col" class="px-3 py-2 font-medium">Target</th>
+        <th scope="col" class="px-3 py-2 font-medium"
+          ><span class="block">Target</span></th
+        >
       </tr>
     </thead>
     {#each days as day, index (day.key)}
@@ -258,9 +260,11 @@
             colspan="4"
             class="bg-surface-strong px-5.5 py-1.5 text-[0.7rem] font-semibold tracking-normal text-foreground normal-case compact:px-4 table-stack:block"
           >
-            {day.label}<span class="ml-2 font-normal text-muted"
-              >{day.rows.length}{partial ? '+' : ''}
-              {day.rows.length === 1 && !partial ? 'event' : 'events'}</span
+            <span class="block"
+              >{day.label}<span class="ml-2 font-normal text-muted"
+                >{day.rows.length}{partial ? '+' : ''}
+                {day.rows.length === 1 && !partial ? 'event' : 'events'}</span
+              ></span
             >
           </th>
         </tr>
@@ -313,7 +317,7 @@
             <td
               class="px-3 py-1.5 font-mono text-[0.6875rem] text-muted wrap-anywhere table-stack:order-4 table-stack:col-span-2 table-stack:border-0 table-stack:p-0"
             >
-              {row.target}
+              <span class="block">{row.target}</span>
             </td>
           </tr>
         {/each}
@@ -471,7 +475,9 @@
               data-motion-row="head"
             >
               <tr>
-                <th scope="col" class="px-3 py-2 font-medium">Title</th>
+                <th scope="col" class="px-3 py-2 font-medium"
+                  ><span class="block">Title</span></th
+                >
                 {#if appliedScope !== 'mine'}
                   <th scope="col" class="px-3 py-2 font-medium">User</th>
                 {/if}
@@ -491,7 +497,7 @@
                   data-motion-row={`${row.kind ?? 'media'}:${row.id}`}
                 >
                   <td class="px-3 py-3 font-medium wrap-anywhere">
-                    {row.title}
+                    <span class="block">{row.title}</span>
                   </td>
                   {#if appliedScope !== 'mine'}
                     <td class="truncate px-3 py-3" title={row.username}>

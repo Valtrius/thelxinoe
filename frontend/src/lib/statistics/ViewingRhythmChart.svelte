@@ -132,11 +132,7 @@
     </div>
   </header>
 
-  <div
-    class="mt-4 overflow-x-auto pb-2"
-    data-sidebar-resize="xy"
-    data-sidebar-group
-  >
+  <div class="mt-4 overflow-x-auto pb-2" data-sidebar-resize="xy">
     <div
       bind:this={gridElement}
       class="grid min-w-232 grid-cols-[2rem_repeat(24,minmax(1.25rem,1fr))] items-center gap-1.5"

@@ -244,7 +244,9 @@
         colspan="5"
         class="bg-surface-strong px-5.5 py-1.5 text-[0.7rem] font-semibold tracking-normal text-foreground normal-case compact:px-4 table-stack:block"
       >
-        {label}<span class="ml-2 font-normal text-muted">{count}</span>
+        <span class="block"
+          >{label}<span class="ml-2 font-normal text-muted">{count}</span></span
+        >
       </th>
     </tr>
   </tbody>
@@ -300,8 +302,11 @@
       <td
         class="px-3 py-1.5 wrap-anywhere table-stack:order-4 table-stack:border-0 table-stack:p-0 table-stack:text-muted"
       >
-        {#if target}{target}{:else}<span class="text-muted italic">Removed</span
-          >{/if}
+        <span class="block"
+          >{#if target}{target}{:else}<span class="text-muted italic"
+              >Removed</span
+            >{/if}</span
+        >
       </td>
       <td
         class="px-3 py-1.5 whitespace-nowrap tabular-nums table-stack:order-5 table-stack:border-0 table-stack:p-0 table-stack:text-right table-stack:text-muted"
@@ -329,7 +334,7 @@
           colspan="5"
           class="px-5.5 pt-0 pb-2 text-danger wrap-anywhere compact:px-4 table-stack:block table-stack:border-0"
         >
-          {job.error}
+          <span class="block">{job.error}</span>
         </td>
       </tr>
     {/if}
@@ -417,7 +422,9 @@
           <tr>
             <th scope="col" class="px-5.5 py-2 font-medium">Time</th>
             <th scope="col" class="px-3 py-2 font-medium">Job</th>
-            <th scope="col" class="px-3 py-2 font-medium">Target</th>
+            <th scope="col" class="px-3 py-2 font-medium"
+              ><span class="block">Target</span></th
+            >
             <th scope="col" class="px-3 py-2 font-medium">Duration</th>
             <th scope="col" class="py-2 pr-5.5 pl-3 font-medium">Status</th>
           </tr>

@@ -11,6 +11,7 @@ export default defineConfig({
     'mock-service-scenarios.spec.ts',
     'mock-titles.spec.ts',
     'season-motion.spec.ts',
+    'sidebar-motion.spec.ts',
     'mock-ownership-motion.spec.ts',
     'page-transition.spec.ts',
     'animation-duration.spec.ts',

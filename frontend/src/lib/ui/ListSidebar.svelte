@@ -705,7 +705,7 @@
         </div>
       {:else}
         <div
-          data-sidebar-resize="y-scale-scroll"
+          data-sidebar-resize="y"
           data-sidebar-resize-zoom
           role="presentation"
           style:height={shownRowHeight === undefined

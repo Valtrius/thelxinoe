@@ -101,13 +101,16 @@
       {/if}
     </div>
     <nav
-      class="primary-navigation grid min-h-0 shrink overflow-y-auto scrollbar-none"
+      class={[
+        'primary-navigation grid min-h-0 shrink overflow-y-auto scrollbar-none',
+        // As wide as the open sidebar, for items to shrink without being cut.
+        !onClose && 'pointer-events-none w-45 *:pointer-events-auto',
+        !onClose && collapsed && 'grid-cols-[4.5rem]',
+      ]}
       aria-label="Main navigation"
-      data-sidebar-resize="width"
     >
       {#each library as name (name)}<SidebarButton
           label={name}
-          resizeWithSidebar={false}
           {collapsed}
           title={collapsed ? name : undefined}
           aria-label={name}
@@ -128,11 +131,11 @@
           ></SidebarButton
         >{/each}
       {#if Object.values($availability).some(Boolean)}<div
+          data-sidebar-resize="x"
           class="h-px bg-line"
         ></div>{/if}
       {#each providers.filter((item) => $availability[item.provider]) as item (item.name)}<SidebarButton
           label={item.name}
-          resizeWithSidebar={false}
           {collapsed}
           title={collapsed ? item.name : undefined}
           aria-label={item.name}
