@@ -29,7 +29,8 @@ impl Backend {
             origin: crate::server_url(app.clone()).map_err(anyhow::Error::msg)?,
             token: crate::credential(app)
                 .map_err(anyhow::Error::msg)?
-                .get_password()?,
+                .get_password()
+                .map_err(|error| anyhow::Error::msg(crate::wallet_error(error)))?,
         })
     }
     pub async fn call(&self, path: &str, method: &str, body: Option<Value>) -> Result<Value> {

@@ -142,7 +142,7 @@
     >
       <YoutubeThumbnail
         url={presentation.unavailable ? null : video.thumbnailUrl}
-        class="size-full object-contain"
+        class="absolute inset-0 size-full object-contain"
         sizes="auto, 160px"
         draggable="false"
         onload={updateThumbnailRatio}

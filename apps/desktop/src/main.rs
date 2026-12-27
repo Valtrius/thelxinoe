@@ -1,4 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#[cfg(target_os = "linux")]
+mod display_linux;
 mod error;
 mod models;
 mod mpv;
@@ -159,16 +161,29 @@ fn http() -> Result<reqwest::Client, String> {
         })
         .clone()
 }
+fn wallet_error(error: keyring::Error) -> String {
+    match error {
+        // The store is opened once per run.
+        keyring::Error::NoDefaultStore if cfg!(target_os = "linux") => {
+            "No password wallet is available. Turn on KDE Wallet or GNOME Keyring, then restart Thelxinoe."
+                .into()
+        }
+        keyring::Error::NoStorageAccess(_) if cfg!(target_os = "linux") => {
+            "Your password wallet is locked. Unlock it, then try again.".into()
+        }
+        error => error.to_string(),
+    }
+}
 fn credential(app: &tauri::AppHandle) -> Result<keyring::Entry, String> {
-    keyring::Entry::new(&app.config().identifier, "server-session").map_err(|e| e.to_string())
+    keyring::Entry::new(&app.config().identifier, "server-session").map_err(wallet_error)
 }
 fn remembered_credential(app: &tauri::AppHandle) -> Result<keyring::Entry, String> {
-    keyring::Entry::new(&app.config().identifier, "server-remember").map_err(|e| e.to_string())
+    keyring::Entry::new(&app.config().identifier, "server-remember").map_err(wallet_error)
 }
 /// Marks this desktop app as one that signed in before, so others' failed guesses can't lock it
 /// out.
 fn known_credential(app: &tauri::AppHandle) -> Result<keyring::Entry, String> {
-    keyring::Entry::new(&app.config().identifier, "server-known").map_err(|e| e.to_string())
+    keyring::Entry::new(&app.config().identifier, "server-known").map_err(wallet_error)
 }
 #[tauri::command]
 async fn open_auth_browser(app: tauri::AppHandle, url: String) -> Result<(), String> {
@@ -291,12 +306,12 @@ async fn change_server(app: tauri::AppHandle, value: String) -> Result<String, S
     app.state::<mpv::DesktopPlayback>().player.stop(None).await;
     match credential(&app)?.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => {}
-        Err(e) => return Err(e.to_string()),
+        Err(e) => return Err(wallet_error(e)),
     }
     for entry in [remembered_credential(&app)?, known_credential(&app)?] {
         match entry.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => {}
-            Err(e) => return Err(e.to_string()),
+            Err(e) => return Err(wallet_error(e)),
         }
     }
     std::fs::write(config_path(&app)?, &origin).map_err(|e| e.to_string())?;
@@ -345,7 +360,7 @@ async fn backend_request(
                 match entry.get_password() {
                     Ok(raw) => value[field] = Value::String(raw),
                     Err(keyring::Error::NoEntry) => {}
-                    Err(e) => return Err(e.to_string()),
+                    Err(e) => return Err(wallet_error(e)),
                 }
             }
         }
@@ -362,7 +377,7 @@ async fn backend_request(
     match credential(&app)?.get_password() {
         Ok(token) => request = request.bearer_auth(token),
         Err(keyring::Error::NoEntry) => {}
-        Err(e) => return Err(e.to_string()),
+        Err(e) => return Err(wallet_error(e)),
     }
     if let Some(body) = body {
         request = request.json(&body);
@@ -383,7 +398,7 @@ async fn backend_request(
         if let Some(token) = value["token"].as_str() {
             credential(&app)?
                 .set_password(token)
-                .map_err(|e| e.to_string())?;
+                .map_err(wallet_error)?;
         }
         if let Some(object) = value.as_object_mut() {
             object.remove("token");
@@ -395,7 +410,7 @@ async fn backend_request(
                     .remove(field)
                     .and_then(|v| v.as_str().map(str::to_owned))
                 {
-                    entry.set_password(&raw).map_err(|e| e.to_string())?;
+                    entry.set_password(&raw).map_err(wallet_error)?;
                 }
             }
         }
@@ -403,7 +418,7 @@ async fn backend_request(
     if path == "/auth/logout" && status == 200 {
         match credential(&app)?.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => {}
-            Err(e) => return Err(e.to_string()),
+            Err(e) => return Err(wallet_error(e)),
         }
     }
     Ok(serde_json::json!({"status":status,"body":value}))
@@ -424,6 +439,13 @@ fn main() {
             updates::start(app.handle().clone());
             reveal_after_timeout(app.handle().clone());
             tools::initialize(app)?;
+            #[cfg(target_os = "linux")]
+            if let Some(window) = app.get_webview_window("main") {
+                display_linux::initialize(&window.gtk_window()?);
+                window.with_webview(|webview| {
+                    display_linux::disable_backdrop_filters(&webview.inner());
+                })?;
+            }
             Ok(())
         })
         .plugin(tauri_plugin_dialog::init())

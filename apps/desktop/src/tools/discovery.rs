@@ -60,9 +60,10 @@ pub(crate) async fn detect_candidates(
                     kind: kind.to_string(),
                     detected: true,
                     path: Some(path.display().to_string()),
+                    warning: (kind == "mpv" && outdated_mpv(&version))
+                        .then(|| "MPV 0.38 or later is required.".to_string()),
                     version: Some(version),
                     source: Some(source.clone()),
-                    warning: None,
                     update_available: false,
                     error: None,
                 };
@@ -145,6 +146,18 @@ async fn executable_version(path: &Path) -> Result<String, AppError> {
         })
 }
 
+/// Older versions reject `loadfile` with a playlist index. Development builds
+/// without a release number pass.
+fn outdated_mpv(version: &str) -> bool {
+    let mut numbers = version
+        .strip_prefix("mpv ")
+        .unwrap_or_default()
+        .trim_start_matches('v')
+        .split(|c: char| !c.is_ascii_digit())
+        .map_while(|part| part.parse::<u32>().ok());
+    matches!((numbers.next(), numbers.next()), (Some(0), Some(minor)) if minor < 38)
+}
+
 fn executable_names(kind: &str) -> &'static [&'static str] {
     match kind {
         "mpv" => &["mpv.exe", "mpv"],
@@ -183,4 +196,24 @@ fn common_paths(kind: &str) -> Vec<PathBuf> {
         paths.push(PathBuf::from(chocolatey).join("bin").join(executable));
     }
     paths
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_mpv_releases_before_0_38_are_outdated() {
+        for version in ["mpv 0.37.0 Copyright", "mpv v0.35.1", "mpv v0.37.0-12-gabc"] {
+            assert!(outdated_mpv(version), "{version}");
+        }
+        for version in [
+            "mpv v0.38.0 Copyright",
+            "mpv v0.41.0-dev-g12ab",
+            "mpv v1.0.0",
+            "mpv git-2026-01-01-abc",
+        ] {
+            assert!(!outdated_mpv(version), "{version}");
+        }
+    }
 }

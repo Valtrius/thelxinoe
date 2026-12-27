@@ -251,6 +251,9 @@ impl Player {
         let executable = diagnostic
             .path
             .context("Install or select MPV in MPV settings")?;
+        if let Some(warning) = diagnostic.warning {
+            anyhow::bail!(warning);
+        }
         let backend = Backend::new(&app)?;
         let (commands, rx) = mpsc::channel(32);
         let initial = View {
@@ -662,6 +665,7 @@ async fn run(
                         }
                         Some("file-loaded") => {
                             loaded = true;
+                            if !music { require_decoder(&mut ipc).await?; }
                             if let Some(entry) = prepared.get(&current) {
                                 let mut qualities = entry.data["qualities"].as_array().cloned().unwrap_or_default();
                                 if !qualities.is_empty() { qualities.insert(0, json!({"value":"auto","label":"Auto"})); }
@@ -827,6 +831,35 @@ async fn chapters(ipc: &mut Ipc, data: &Value) -> Result<()> {
     }
     ipc.call(json!(["set_property", "chapter-list", chapters]))
         .await?;
+    Ok(())
+}
+/// MPV plays only the sound of a video it has no decoder for, as on distributions
+/// that leave patented codecs out of FFmpeg.
+async fn require_decoder(ipc: &mut Ipc) -> Result<()> {
+    // Sound alone is what a user's own `vid=no` asks for.
+    if ipc.call(json!(["get_property", "options/vid"])).await? == false {
+        return Ok(());
+    }
+    let tracks = ipc.call(json!(["get_property", "track-list"])).await?;
+    let videos: Vec<_> = tracks
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|track| track["type"] == "video" && track["albumart"] != true)
+        .collect();
+    let Some(video) = videos.first() else {
+        return Ok(());
+    };
+    ensure!(
+        videos.iter().any(|track| track["selected"] == true),
+        "MPV has no decoder for {} video. {}",
+        video["codec"].as_str().unwrap_or("this").to_uppercase(),
+        if cfg!(windows) {
+            "Install a complete MPV build."
+        } else {
+            "Install your distribution's complete FFmpeg; Fedora has it in RPM Fusion."
+        }
+    );
     Ok(())
 }
 fn quality_allowed(data: &Value, quality: &str) -> bool {
