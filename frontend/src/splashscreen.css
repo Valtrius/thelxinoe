@@ -1,4 +1,5 @@
 @import 'tailwindcss' source(none);
+@import './fonts.css';
 @source '../splashscreen.html';
 
 @custom-variant light (@media (prefers-color-scheme: light));

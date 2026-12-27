@@ -1,0 +1,12 @@
+@import '@fontsource-variable/inter';
+@import '@fontsource-variable/inter/wght-italic.css';
+@import '@fontsource-variable/jetbrains-mono';
+
+@theme {
+  /* Bundled fonts first: WebKitGTK looks system fonts up again for every new
+     text size, which card grids reach on each frame of a resize. */
+  --font-sans: 'Inter Variable', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono Variable', ui-monospace, monospace;
+  /* No ligatures: `!=` and `->` stay as typed in configuration files. */
+  --font-mono--font-feature-settings: 'calt' 0;
+}

@@ -48,8 +48,8 @@ JASSUB repository pins every library as a submodule. Portions of this software
 are copyright © 2026 The FreeType Project (https://freetype.org). All rights
 reserved.
 
-The Linux desktop app shows its text in [Inter](https://github.com/rsms/inter)
-(OFL-1.1).
+The web app shows its text in [Inter](https://github.com/rsms/inter) and
+[JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) (both OFL-1.1).
 
 ## Windows app
 
