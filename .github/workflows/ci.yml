@@ -65,7 +65,7 @@ jobs:
       - name: Ensure FFmpeg is available
         timeout-minutes: 8
         run: bash scripts/ci-install-media.sh
-      - run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm exec playwright install chromium
       - run: pnpm run ci:web
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
@@ -92,7 +92,7 @@ jobs:
       - name: Ensure FFmpeg is available
         timeout-minutes: 8
         run: bash scripts/ci-install-media.sh
-      - run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm exec playwright install chromium
       - run: pnpm run ci:mock
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
@@ -275,7 +275,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - if: matrix.phase == 'updates-server'
-        run: pnpm exec playwright install --with-deps chromium
+        run: pnpm exec playwright install chromium
       - run: node scripts/ci.mjs ${{ matrix.phase }}
         env:
           # A published version whose controller cannot update, while its fix ships.

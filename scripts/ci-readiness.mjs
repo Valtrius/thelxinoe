@@ -26,6 +26,19 @@ export const requestBudget = (path) =>
         ? budgets.liveGuides
         : budgets.request;
 
+/** Adding a library record needs the managers' public metadata APIs, which can fail briefly. */
+export async function retryMetadata(label, run, attempts = 4) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await run();
+    } catch (error) {
+      if (attempt >= attempts)
+        throw Error(`${label}: ${error.message}`, { cause: error });
+      await delay(5000 * attempt);
+    }
+  }
+}
+
 export async function waitForState(
   label,
   read,

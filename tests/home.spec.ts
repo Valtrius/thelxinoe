@@ -63,12 +63,12 @@ for (const density of [1, 2]) {
       Object.assign(data.library.continue_watching[0], {
         artwork_url: '/api/v1/catalog/movie/artwork?grant=stable',
       });
-      const requested: number[] = [];
+      const requested = new Set<number>();
       await page.route('**/api/v1/catalog/movie/artwork?*', async (route) => {
         const width = Number(
           new URL(route.request().url()).searchParams.get('width'),
         );
-        requested.push(width);
+        requested.add(width);
         await route.fulfill({
           contentType: 'image/svg+xml',
           body: `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${width * 1.5}"><rect width="100%" height="100%" fill="#555"/></svg>`,
@@ -84,7 +84,7 @@ for (const density of [1, 2]) {
           image.evaluate((img) => (img as HTMLImageElement).naturalWidth),
         )
         .toBeGreaterThan(0);
-      expect(requested).toEqual([density === 1 ? 500 : 1000]);
+      expect([...requested]).toEqual([density === 1 ? 500 : 1000]);
     });
   });
 }

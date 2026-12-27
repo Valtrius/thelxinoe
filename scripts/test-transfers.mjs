@@ -7,6 +7,7 @@ import { expect } from '@playwright/test';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { docker, fixture } from './service-access-fixture.mjs';
 import { imageManifest } from './ci-images.mjs';
+import { retryMetadata } from './ci-readiness.mjs';
 
 const output = 'test-results/transfers';
 mkdirSync(output, { recursive: true });
@@ -101,18 +102,6 @@ async function connected(kind) {
     )
     .toEqual([]);
 }
-const retry = async (label, run, attempts = 4) => {
-  for (let attempt = 1; ; attempt++) {
-    try {
-      return await run();
-    } catch (error) {
-      // Library records need the services' public metadata APIs.
-      if (attempt >= attempts)
-        throw Error(`${label}: ${error.message}`, { cause: error });
-      await new Promise((resolve) => setTimeout(resolve, 5000 * attempt));
-    }
-  }
-};
 const pick = (rows, fields) =>
   rows.map((row) => Object.fromEntries(fields.map((key) => [key, row[key]])));
 /**
@@ -193,7 +182,7 @@ async function populate(sources) {
       radarr,
       '/media/movies/The Matrix (1999)/The.Matrix.1999.1080p.WEB-DL.mkv',
     );
-    const movie = await retry('Radarr movie metadata', () =>
+    const movie = await retryMetadata('Radarr movie metadata', () =>
       radarr.direct('movie', 'POST', {
         title: 'The Matrix',
         titleSlug: 'the-matrix-603',
@@ -269,7 +258,7 @@ async function populate(sources) {
     const root = await sonarr.direct('rootfolder', 'POST', {
       path: '/media/tv',
     });
-    const series = await retry('Sonarr series metadata', () =>
+    const series = await retryMetadata('Sonarr series metadata', () =>
       sonarr.direct('series', 'POST', {
         title: 'Fixture Series',
         titleSlug: 'fixture-series',

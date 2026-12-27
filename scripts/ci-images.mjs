@@ -30,6 +30,7 @@ function failureCategory(message) {
   return 'transport';
 }
 
+const budget = 600000;
 export async function pullFixtureImage(reference) {
   const image = fixtureImage(reference);
   const evidence = [];
@@ -55,11 +56,11 @@ export async function pullFixtureImage(reference) {
   } catch {
     // An exact digest cache hit avoids registry access; a miss is staged below.
   }
-  for (let attempt = 1; attempt <= 4; attempt++) {
+  for (let attempt = 1; ; attempt++) {
     try {
       console.log(`Staging ${image} (attempt ${attempt})`);
       execFileSync('docker', ['pull', image], {
-        timeout: Math.min(120000, 300000 - (Date.now() - started)),
+        timeout: Math.min(120000, budget - (Date.now() - started)),
         encoding: 'utf8',
         windowsHide: true,
         stdio: 'pipe',
@@ -101,8 +102,8 @@ export async function pullFixtureImage(reference) {
       // login pulls it elsewhere, so only these fail at once.
       if (
         ['missing-manifest', 'storage'].includes(category) ||
-        attempt === 4 ||
-        Date.now() - started >= 290000
+        attempt >= (category === 'rate-limit' ? 7 : 4) ||
+        Date.now() - started >= budget - 10000
       )
         throw Error(
           `Image staging failed: ${image} (${category}: ${detail}); see .local/ci-image-staging.json`,
@@ -111,7 +112,7 @@ export async function pullFixtureImage(reference) {
       // Parallel CI runs share registry quotas; seconds rarely outlast a 429.
       await delay(
         category === 'rate-limit'
-          ? 20000 * 2 ** (attempt - 1)
+          ? Math.min(90000, 20000 * 2 ** (attempt - 1))
           : 1000 * 3 ** (attempt - 1),
       );
     }

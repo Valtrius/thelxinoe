@@ -175,6 +175,8 @@ const server = await preview({
                   let raw = '';
                   for await (const chunk of req) raw += chunk;
                   controlScenario(state, JSON.parse(raw));
+                  // The periodic comparison misses a change undone between two looks.
+                  events.emit('stack.changed', {});
                 } else if (req.method !== 'GET') {
                   res.writeHead(405);
                   return res.end();
