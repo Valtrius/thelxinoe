@@ -2453,8 +2453,11 @@ test('web player supports YouTube playback shortcuts and single-click play and p
 
   await video.evaluate((element) => {
     element.currentTime = 20;
-    element.dispatchEvent(new Event('timeupdate'));
   });
+  // The player only follows the video once it can show the sought frame.
+  await expect(
+    page.getByRole('slider', { name: 'Playback position' }),
+  ).toHaveValue('20');
   await player.focus();
   for (const [key, expected] of [
     ['ArrowLeft', 15],
@@ -3076,8 +3079,10 @@ for (const touch of [false, true])
       }
       const hovered = touch ? null : await preview.textContent();
       await press(at.x);
+      await expect
+        .poll(async () => Number(await slider.inputValue()))
+        .toBeGreaterThan(42);
       const held = Number(await slider.inputValue());
-      expect(held).toBeGreaterThan(30);
       await shows(held);
       if (hovered) expect(hovered).toBe(await preview.textContent());
       // Playback keeps updating its position while the bar stays held.

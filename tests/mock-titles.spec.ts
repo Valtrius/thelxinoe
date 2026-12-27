@@ -1031,6 +1031,13 @@ test('a season opened past the end of a long strip scrolls into it, not the page
 
   // A strip that narrows, as on a turning phone, keeps it too.
   await page.setViewportSize({ width: 1440, height: 844 });
+  // Resize observers only run with a frame, and two resizes can share one.
+  await page.evaluate(
+    () =>
+      new Promise((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(resolve)),
+      ),
+  );
   await staysInStrip();
   await page.setViewportSize({ width: 390, height: 844 });
   await staysInStrip();

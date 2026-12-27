@@ -20,7 +20,9 @@ spec.loader.exec_module(package)
 download = package.acquire
 ATTEMPTS = 5
 # Pinned artifacts never change, so any other HTTP answer (404, 403, 410) is final.
-RETRY_STATUS = {408, 425, 429, 500, 502, 503, 504}
+# GitHub's file host answers 618 when a redirect's signature has expired; the next
+# attempt gets a new one.
+RETRY_STATUS = {408, 425, 429, 500, 502, 503, 504, 618}
 NETWORK_ERRNO = {errno.ENETUNREACH, errno.EHOSTUNREACH, errno.ENETDOWN}
 
 

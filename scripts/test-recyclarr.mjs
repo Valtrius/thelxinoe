@@ -7,6 +7,7 @@ import { waitForProxy } from './service-access-fixture.mjs';
 import {
   budgets,
   requestBudget,
+  retryMetadata,
   waitForProvision,
   waitForJob,
 } from './ci-readiness.mjs';
@@ -618,11 +619,8 @@ try {
             seasonFolder: true,
             addOptions: { searchForMissingEpisodes: false },
           };
-    assigned[kind] = await arr(
-      kind,
-      kind === 'radarr' ? 'movie' : 'series',
-      'POST',
-      body,
+    assigned[kind] = await retryMetadata(`${kind} metadata`, () =>
+      arr(kind, kind === 'radarr' ? 'movie' : 'series', 'POST', body),
     );
     const catalog = await api(`/admin/recyclarr/catalog/${kind}`);
     const uhd = catalog.items.find(
