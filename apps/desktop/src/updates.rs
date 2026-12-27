@@ -1,7 +1,6 @@
 //! Publisher discovery and installer trust are independent of the connected server.
 use serde_json::{Value, json};
 use tauri::{Emitter, Manager};
-use tauri_plugin_window_state::{AppHandleExt, StateFlags};
 use thelxinoe_releases::Manifest;
 
 #[cfg_attr(windows, path = "updates/installer.rs")]
@@ -256,7 +255,7 @@ async fn install(app: &tauri::AppHandle, wait_for_playback: bool) -> Result<Valu
         // and keep their locks until installation starts or fails.
         let tools = app.state::<crate::tools::DesktopTools>();
         let _tools_guard = tools.restart_guard().await;
-        app.save_window_state(StateFlags::POSITION | StateFlags::SIZE | StateFlags::MAXIMIZED)
+        crate::save_window_state(app)
             .map_err(|_| "Could not save desktop window state before restarting")?;
         change(app, json!({"phase":"installing","error":null}));
         platform::install(app, &pending.artifact).await?;

@@ -7,10 +7,27 @@ mod mpv;
 mod tools;
 mod updates;
 mod utils;
+#[cfg(target_os = "linux")]
+mod window_size_linux;
 use serde_json::Value;
 use tauri::{Manager, webview::PageLoadEvent};
 use tauri_plugin_opener::OpenerExt;
 use tauri_plugin_window_state::{AppHandleExt, StateFlags, WindowExt};
+
+/// What the plugin keeps. Linux compositors place windows, and `window_size_linux` sizes them.
+const WINDOW_STATE: StateFlags = if cfg!(target_os = "linux") {
+    StateFlags::MAXIMIZED
+} else {
+    StateFlags::POSITION
+        .union(StateFlags::SIZE)
+        .union(StateFlags::MAXIMIZED)
+};
+fn save_window_state(app: &tauri::AppHandle) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    window_size_linux::save(app).map_err(|e| e.to_string())?;
+    app.save_window_state(WINDOW_STATE)
+        .map_err(|e| e.to_string())
+}
 
 #[tauri::command]
 fn finish_startup(app: tauri::AppHandle, window: tauri::WebviewWindow) -> Result<(), String> {
@@ -424,11 +441,10 @@ async fn backend_request(
     Ok(serde_json::json!({"status":status,"body":value}))
 }
 fn main() {
-    let window_state = StateFlags::POSITION | StateFlags::SIZE | StateFlags::MAXIMIZED;
     tauri::Builder::default()
         .plugin(
             tauri_plugin_window_state::Builder::default()
-                .with_state_flags(StateFlags::POSITION | StateFlags::SIZE)
+                .with_state_flags(WINDOW_STATE.difference(StateFlags::MAXIMIZED))
                 .with_denylist(&["splashscreen"])
                 .build(),
         )
@@ -441,7 +457,9 @@ fn main() {
             tools::initialize(app)?;
             #[cfg(target_os = "linux")]
             if let Some(window) = app.get_webview_window("main") {
-                display_linux::initialize(&window.gtk_window()?);
+                let gtk_window = window.gtk_window()?;
+                window_size_linux::restore(app.handle(), &gtk_window)?;
+                display_linux::initialize(&gtk_window);
                 window.with_webview(|webview| {
                     display_linux::disable_backdrop_filters(&webview.inner());
                 })?;
@@ -459,14 +477,14 @@ fn main() {
                 tracing::warn!(%error, "Could not show desktop splashscreen");
             }
         })
-        .on_window_event(move |window, event| {
+        .on_window_event(|window, event| {
             if window.label() != "main" {
                 return;
             }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 let app = window.app_handle().clone();
-                if let Err(error) = app.save_window_state(window_state) {
+                if let Err(error) = save_window_state(&app) {
                     tracing::warn!(%error, "Could not save desktop window state");
                 }
                 tauri::async_runtime::spawn(async move {
