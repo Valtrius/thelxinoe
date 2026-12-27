@@ -7073,6 +7073,7 @@ dependencies = [
  "fs2",
  "futures",
  "futures-util",
+ "gtk",
  "keyring",
  "libc",
  "open",

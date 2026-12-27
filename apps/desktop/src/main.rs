@@ -1,4 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#[cfg(target_os = "linux")]
+mod display_linux;
 mod error;
 mod models;
 mod mpv;
@@ -437,6 +439,10 @@ fn main() {
             updates::start(app.handle().clone());
             reveal_after_timeout(app.handle().clone());
             tools::initialize(app)?;
+            #[cfg(target_os = "linux")]
+            if let Some(window) = app.get_webview_window("main") {
+                display_linux::initialize(&window.gtk_window()?);
+            }
             Ok(())
         })
         .plugin(tauri_plugin_dialog::init())
