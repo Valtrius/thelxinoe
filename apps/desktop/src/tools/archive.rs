@@ -129,6 +129,14 @@ pub fn extract(archive: &Path, destination: &Path, format: &str, entry: &str) ->
                 let size = item.size();
                 let dir = item.is_dir();
                 extraction.entry(&name, size, dir, &mut item)?;
+                #[cfg(unix)]
+                if !dir && item.unix_mode().is_some_and(|mode| mode & 0o111 != 0) {
+                    use std::os::unix::fs::PermissionsExt;
+                    fs::set_permissions(
+                        destination.join(safe_relative(&name)?),
+                        fs::Permissions::from_mode(0o755),
+                    )?;
+                }
             }
         }
         "7z" => {
@@ -200,6 +208,35 @@ mod tests {
             assert!(safe_relative(name).is_err(), "{name}");
         }
         assert!(safe_relative("scripts/uosc/main.lua").is_ok());
+    }
+    #[cfg(unix)]
+    #[test]
+    fn zip_extraction_keeps_programs_executable() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        let archive = directory.path().join("plugin.zip");
+        let mut zip = zip::ZipWriter::new(File::create(&archive).unwrap());
+        for (name, mode) in [("bin/program", 0o755), ("main.lua", 0o644)] {
+            zip.start_file(
+                name,
+                zip::write::SimpleFileOptions::default().unix_permissions(mode),
+            )
+            .unwrap();
+            zip.write_all(b"content").unwrap();
+        }
+        zip.finish().unwrap();
+        let target = directory.path().join("extracted");
+        extract(&archive, &target, "zip", "main.lua").unwrap();
+        let executable = |name| {
+            fs::metadata(target.join(name))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o111
+                != 0
+        };
+        assert!(executable("bin/program"));
+        assert!(!executable("main.lua"));
     }
     #[test]
     fn extraction_rejects_wrong_size_and_duplicates() {

@@ -14,6 +14,8 @@ pnpm run ci <phase...>     # CI phases, for example `services media`
 [`scripts/ci.mjs`](../scripts/ci.mjs) defines the phases and GitHub Actions runs each
 as its own job. Container phases build this revision's images when they are missing.
 On Windows, Linux checks require Docker Desktop running Linux containers.
+On Linux, the `desktop` phase needs MPV 0.38+, an FFmpeg with libx264 and the packages
+its [CI job](../.github/workflows/ci.yml) installs.
 
 Playwright saves an HTML report under `playwright-report/` and traces of failed
 tests under `test-results/`. CI uploads both when a job fails. Container fixtures

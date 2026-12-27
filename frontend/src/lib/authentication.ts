@@ -230,7 +230,6 @@ export async function nativeBrowserSignIn(
     url: string;
     server_id: string;
   }>('/auth/desktop/start', 'POST', {
-    device_name: 'Windows desktop',
     purpose: verify ? 'verify' : 'login',
   });
   const origin = serverUrl();

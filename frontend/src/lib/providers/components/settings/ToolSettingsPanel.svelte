@@ -16,6 +16,7 @@
     pluginSelection,
     toolOperationActive,
   } from '../../tools-presentation';
+  import { linuxDesktop } from '../../../api';
   import Button from '../../../ui/Button.svelte';
   import ToolSourceChoices from './ToolSourceChoices.svelte';
   import ToolVersions from './ToolVersions.svelte';
@@ -65,7 +66,9 @@
       const path = await open({
         title: `Select ${toolNames[tool.id]} executable`,
         multiple: false,
-        filters: [{ name: 'Windows executable', extensions: ['exe'] }],
+        filters: linuxDesktop
+          ? undefined
+          : [{ name: 'Windows executable', extensions: ['exe'] }],
       });
       if (typeof path === 'string')
         await toolsState.preference(tool.id, {

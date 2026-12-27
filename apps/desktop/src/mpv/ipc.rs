@@ -1,9 +1,9 @@
+use crate::tools::pipe::Connection;
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader, WriteHalf},
-    net::windows::named_pipe::NamedPipeClient,
     sync::{Mutex, mpsc, oneshot},
     task::JoinHandle,
 };
@@ -13,13 +13,13 @@ type Pending = Arc<Mutex<Option<(u64, oneshot::Sender<Value>)>>>;
 // Read replies separately from events: an awaited command must not stall the
 // event reader or depend on the timing of playlist property notifications.
 pub struct Ipc {
-    writer: WriteHalf<NamedPipeClient>,
+    writer: WriteHalf<Connection>,
     pending: Pending,
     serial: u64,
     reader: JoinHandle<()>,
 }
 impl Ipc {
-    pub fn new(client: NamedPipeClient) -> (Self, mpsc::Receiver<Value>) {
+    pub fn new(client: Connection) -> (Self, mpsc::Receiver<Value>) {
         let (reader, writer) = tokio::io::split(client);
         let pending: Pending = Arc::new(Mutex::new(None));
         let replies = pending.clone();

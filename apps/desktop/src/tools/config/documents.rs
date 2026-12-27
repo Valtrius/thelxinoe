@@ -287,8 +287,14 @@ pub(super) fn copy_tree(source: &Path, target: &Path) -> AppResult<()> {
     let mut count = 0;
     while let Some((source, target)) = queue.pop() {
         let meta = fs::symlink_metadata(&source)?;
-        use std::os::windows::fs::MetadataExt;
-        if meta.file_attributes() & 0x400 != 0 {
+        #[cfg(windows)]
+        let linked = {
+            use std::os::windows::fs::MetadataExt;
+            meta.file_attributes() & 0x400 != 0
+        };
+        #[cfg(unix)]
+        let linked = meta.is_symlink();
+        if linked {
             return Err(AppError::validation(
                 "Configuration imports cannot contain symbolic links or junctions.",
             ));

@@ -119,12 +119,11 @@ impl ToolManager {
         if !id.plugin()
             && preference.source == ToolSource::Custom
             && preference.custom_path.as_deref().is_none_or(|p| {
-                !Path::new(p).is_absolute() || !p.to_ascii_lowercase().ends_with(".exe")
+                !Path::new(p).is_absolute()
+                    || cfg!(windows) && !p.to_ascii_lowercase().ends_with(".exe")
             })
         {
-            return Err(AppError::validation(
-                "Select an absolute Windows executable path.",
-            ));
+            return Err(AppError::validation("Select an absolute executable path."));
         }
         let _selection = self.selection.lock().unwrap_or_else(|e| e.into_inner());
         let changed_selection = self.edit(|s| {

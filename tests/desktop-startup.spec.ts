@@ -2,9 +2,14 @@ import { expect, test, type Page } from '@playwright/test';
 import { current } from './helpers/versions';
 import { installUiFixture } from './helpers/ui-fixture';
 
-async function desktopFixture(page: Page, signedIn = false) {
+async function desktopFixture(
+  page: Page,
+  signedIn = false,
+  tools: unknown = { tools: [], mpv: {} },
+) {
   const fixture = await installUiFixture(page, { signedIn });
-  await page.addInitScript((version) => {
+  const state = { version: current, tools };
+  await page.addInitScript(({ version, tools }) => {
     const bridge = window as unknown as {
       isTauri: boolean;
       startupReveals: { text: string; iconsReady: boolean; theme: string }[];
@@ -61,7 +66,7 @@ async function desktopFixture(page: Page, signedIn = false) {
           return;
         }
         if (command === 'mpv_sessions') return [];
-        if (command === 'tools_get') return { tools: [], mpv: {} };
+        if (command === 'tools_get') return tools;
         if (command === 'plugin:app|version') return version;
         if (command === 'desktop_update_status') return null;
         if (command === 'plugin:event|listen') {
@@ -75,7 +80,7 @@ async function desktopFixture(page: Page, signedIn = false) {
       `thelxinoe:${location.origin}:layout-fixture:navigation`,
       JSON.stringify({ section: 'Settings', settingsSection: 'account' }),
     );
-  }, current);
+  }, state);
   return fixture;
 }
 
@@ -149,6 +154,81 @@ test('desktop update and tool activity reaches settings navigation independently
   await expect(tools).toHaveCount(0);
   expect(fixture.errors).toEqual([]);
   expect(fixture.unexpected).toEqual([]);
+});
+
+test.describe('on Linux', () => {
+  test.use({
+    userAgent:
+      'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15',
+  });
+  test('desktop offers only the system MPV and no Windows updates', async ({
+    page,
+  }) => {
+    const fixture = await desktopFixture(page, true, {
+      tools: [
+        {
+          id: 'mpv',
+          preference: {
+            source: 'system',
+            customPath: null,
+            active: null,
+            previous: null,
+            pinned: false,
+            updatePolicy: 'automatic',
+            channel: 'recommended',
+            enabled: false,
+            heldVersions: [],
+          },
+          diagnostic: {
+            kind: 'mpv',
+            detected: true,
+            path: '/usr/bin/mpv',
+            version: 'mpv v0.41.0',
+            source: 'PATH',
+            warning: null,
+            updateAvailable: false,
+            error: null,
+          },
+          checkedAt: null,
+          selectedPath: null,
+          importedPaths: [],
+          versions: [],
+          installed: [],
+          inUse: [],
+        },
+      ],
+      mpv: { source: 'native', directory: null },
+      operation: {
+        tool: null,
+        packageId: null,
+        phase: '',
+        downloaded: 0,
+        total: 0,
+        error: null,
+      },
+      lastChecked: null,
+      catalogError: null,
+      directory: '/home/viewer/.local/share/app.thelxinoe.desktop/tools',
+    });
+    await page.goto('/');
+    const nav = page.getByRole('navigation', { name: 'Settings navigation' });
+    await nav.getByRole('link', { name: 'Desktop', exact: true }).click();
+    await expect(page.getByLabel('Desktop version')).toBeVisible();
+    await expect(page.getByText('Server address')).toBeVisible();
+    await expect(
+      page.getByRole('button', { name: /desktop updates/ }),
+    ).toHaveCount(0);
+    await expect(page.getByText('Desktop updates')).toHaveCount(0);
+    await nav.getByRole('link', { name: 'MPV', exact: true }).click();
+    await page.getByText('mpv v0.41.0').click();
+    await expect(
+      page.getByRole('button', { name: 'Auto-detect' }),
+    ).toBeVisible();
+    await expect(page.getByText('/usr/bin/mpv')).toBeVisible();
+    await expect(page.getByText('Managed by Thelxinoe')).toHaveCount(0);
+    expect(fixture.errors).toEqual([]);
+    expect(fixture.unexpected).toEqual([]);
+  });
 });
 
 test('desktop opens new-tab links in the system browser', async ({ page }) => {

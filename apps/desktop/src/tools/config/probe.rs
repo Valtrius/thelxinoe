@@ -3,7 +3,7 @@ use super::*;
 pub(super) struct Probe {
     pub(super) child: Child,
     pub(super) _job: ProcessJob,
-    pub(super) pipe: BufReader<NamedPipeClient>,
+    pub(super) pipe: BufReader<pipe::Connection>,
     pub(super) next: u64,
     pub(super) log: tokio::task::JoinHandle<String>,
 }
@@ -17,7 +17,7 @@ impl Probe {
         extra: &[String],
         scripts: bool,
     ) -> AppResult<Self> {
-        let name = format!(r"\\.\pipe\thelxinoe-options-{}", uuid::Uuid::new_v4());
+        let address = pipe::address();
         let mut command = Command::new(executable);
         command.args(extra);
         if !scripts {
@@ -35,7 +35,7 @@ impl Probe {
                 "--ao=null",
                 "--ytdl=no",
             ])
-            .arg(format!("--input-ipc-server={name}"))
+            .arg(format!("--input-ipc-server={address}"))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -60,7 +60,7 @@ impl Probe {
         });
         let connection = tokio::time::timeout(Duration::from_secs(8), async {
             loop {
-                if let Ok(pipe) = ClientOptions::new().open(&name) {
+                if let Ok(pipe) = pipe::connect(&address).await {
                     break Ok(pipe);
                 }
                 if child.try_wait()?.is_some() {

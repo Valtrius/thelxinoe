@@ -11,6 +11,7 @@ use tokio::process::Command;
 use crate::error::AppError;
 use crate::models::ExecutableDiagnostic;
 
+#[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 pub async fn detect_named_executable(kind: &str, configured: Option<&str>) -> ExecutableDiagnostic {
@@ -74,7 +75,7 @@ pub(crate) async fn detect_candidates(
         _ => "The playback executable was not found or could not be started.",
     };
     let action = match kind {
-        "mpv" => "Install MPV or select mpv.exe in MPV settings.",
+        "mpv" => "Install MPV or select its executable in MPV settings.",
         _ => "Install or select the executable in MPV settings.",
     };
     ExecutableDiagnostic {
@@ -94,8 +95,9 @@ pub(crate) async fn detect_candidates(
 
 async fn executable_version(path: &Path) -> Result<String, AppError> {
     let mut command = Command::new(path);
+    #[cfg(windows)]
+    command.creation_flags(CREATE_NO_WINDOW);
     command
-        .creation_flags(CREATE_NO_WINDOW)
         .arg("--version")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

@@ -2,7 +2,7 @@ use super::{
     backend::{Backend, Rejected},
     ipc::Ipc,
 };
-use crate::tools::{LaunchTools, ToolManager, models::ToolId, process::ProcessJob};
+use crate::tools::{LaunchTools, ToolManager, models::ToolId, pipe, process::ProcessJob};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -14,7 +14,6 @@ use std::{
 };
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::{
-    net::windows::named_pipe::ClientOptions,
     process::{Child, Command},
     sync::{Mutex, mpsc, watch},
     task::JoinHandle,
@@ -477,7 +476,7 @@ async fn run(
         prepared.insert(next, entry);
         next += 1;
     }
-    let pipe = format!(r"\\.\pipe\thelxinoe-{}", uuid::Uuid::new_v4());
+    let address = pipe::address();
     let segment_script = app.path().app_local_data_dir()?.join("segments.lua");
     install_script(&segment_script, include_str!("segments.lua"))?;
     let quality_script = app
@@ -504,7 +503,7 @@ async fn run(
             "--replaygain-clip=no",
             "--msg-level=all=no",
         ])
-        .arg(format!("--input-ipc-server={pipe}"))
+        .arg(format!("--input-ipc-server={address}"))
         .args(if music {
             vec!["--vid=no", "--audio-display=no", "--force-window=no"]
         } else {
@@ -513,7 +512,7 @@ async fn run(
     let (mut child, _job) = spawn_player(&mut command)?;
     let client = tokio::time::timeout(Duration::from_secs(15), async {
         loop {
-            match ClientOptions::new().open(&pipe) {
+            match pipe::connect(&address).await {
                 Ok(client) => return Ok::<_, anyhow::Error>(client),
                 Err(_) => {
                     ensure!(
@@ -786,8 +785,8 @@ async fn run(
     work
 }
 
-/// MPV runs in a kill-on-close job. Windows closes the job with the desktop app's process,
-/// so a crashed or ended desktop app cannot leave MPV playing with no window to stop it.
+/// MPV runs in a job that ends with the desktop app's process, so a crashed or ended
+/// desktop app cannot leave MPV playing with no window to stop it.
 fn spawn_player(command: &mut Command) -> Result<(Child, ProcessJob)> {
     command
         .stdin(Stdio::null())
@@ -934,7 +933,7 @@ mod restart_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod process_tests {
     use super::*;
     // Windows closes every handle of a process that crashes or is ended, including the job.

@@ -86,7 +86,12 @@ impl ToolManager {
                                 .find(|p| p.tool == *dependency && p.recommended)
                         })
                         .cloned()
-                        .ok_or_else(|| AppError::validation("A required tool is unavailable."))?;
+                        .ok_or_else(|| {
+                            AppError::validation(format!(
+                                "{} is required but is not installed.",
+                                dependency.key()
+                            ))
+                        })?;
                     let package_id = p.id.clone();
                     self.install_one_selected(p, false, state.tools.get(dependency).cloned())
                         .await?;

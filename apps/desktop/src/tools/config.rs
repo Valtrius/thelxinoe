@@ -6,6 +6,7 @@ mod schema;
 use super::{
     ToolManager, archive,
     models::{MpvConfigSource, MpvPreferences, Registry, ToolId},
+    pipe,
     process::ProcessJob,
 };
 use crate::error::{AppError, AppResult};
@@ -21,7 +22,6 @@ use std::{
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
-    net::windows::named_pipe::{ClientOptions, NamedPipeClient},
     process::{Child, Command},
 };
 
