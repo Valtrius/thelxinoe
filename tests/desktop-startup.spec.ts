@@ -6,10 +6,11 @@ async function desktopFixture(
   page: Page,
   signedIn = false,
   tools: unknown = { tools: [], mpv: {} },
+  updates: unknown = null,
 ) {
   const fixture = await installUiFixture(page, { signedIn });
-  const state = { version: current, tools };
-  await page.addInitScript(({ version, tools }) => {
+  const state = { version: current, tools, updates };
+  await page.addInitScript(({ version, tools, updates }) => {
     const bridge = window as unknown as {
       isTauri: boolean;
       startupReveals: { text: string; iconsReady: boolean; theme: string }[];
@@ -68,7 +69,7 @@ async function desktopFixture(
         if (command === 'mpv_sessions') return [];
         if (command === 'tools_get') return tools;
         if (command === 'plugin:app|version') return version;
-        if (command === 'desktop_update_status') return null;
+        if (command === 'desktop_update_status') return updates;
         if (command === 'plugin:event|listen') {
           listeners.set(String(args.event), Number(args.handler));
           return ++callback;
@@ -161,10 +162,22 @@ test.describe('on Linux', () => {
     userAgent:
       'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15',
   });
-  test('desktop offers only the system MPV and no Windows updates', async ({
+  test('desktop offers only the system MPV, and updates only its package', async ({
     page,
   }) => {
-    const fixture = await desktopFixture(page, true, {
+    const updates = {
+      installed: current,
+      supported: false,
+      phase: 'idle',
+      policy: 'notify',
+      release: null,
+      hold: null,
+      error: null,
+      received: 0,
+      total: 0,
+      checked_at: null,
+    };
+    const tools = {
       tools: [
         {
           id: 'mpv',
@@ -209,7 +222,8 @@ test.describe('on Linux', () => {
       lastChecked: null,
       catalogError: null,
       directory: '/home/viewer/.local/share/app.thelxinoe.desktop/tools',
-    });
+    };
+    const fixture = await desktopFixture(page, true, tools, updates);
     await page.goto('/');
     const nav = page.getByRole('navigation', { name: 'Settings navigation' });
     await nav.getByRole('link', { name: 'Desktop', exact: true }).click();
@@ -230,6 +244,19 @@ test.describe('on Linux', () => {
       page.getByRole('button', { name: /desktop updates/ }),
     ).toHaveCount(0);
     await expect(page.getByText('Desktop updates')).toHaveCount(0);
+    await page.evaluate(
+      (payload) =>
+        (
+          window as unknown as {
+            emitDesktopEvent: (name: string, payload: unknown) => void;
+          }
+        ).emitDesktopEvent('desktop-update-changed', payload),
+      { ...updates, supported: true },
+    );
+    await expect(
+      page.getByRole('button', { name: 'Check for desktop updates' }),
+    ).toBeVisible();
+    await expect(page.getByText('Desktop updates')).toBeVisible();
     await nav.getByRole('link', { name: 'MPV', exact: true }).click();
     await page.getByText('mpv v0.41.0').click();
     await expect(

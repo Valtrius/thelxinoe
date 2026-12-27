@@ -1,10 +1,12 @@
 //! Publisher discovery and installer trust are independent of the connected server.
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use tauri::{Emitter, Manager};
-use tauri_plugin_updater::{Update, UpdaterExt};
 use tauri_plugin_window_state::{AppHandleExt, StateFlags};
 use thelxinoe_releases::Manifest;
+
+#[cfg_attr(windows, path = "updates/installer.rs")]
+#[cfg_attr(not(windows), path = "updates/packagekit.rs")]
+mod platform;
 
 #[derive(Default)]
 pub struct Runtime {
@@ -15,8 +17,7 @@ pub struct Runtime {
 }
 struct Prepared {
     release: Manifest,
-    update: Update,
-    bytes: Vec<u8>,
+    artifact: platform::Artifact,
 }
 /// Automatic attempts back off after failures, so a blocked installer launch or a
 /// broken artifact is not retried (and downloaded again) every few minutes.
@@ -50,8 +51,6 @@ const CHANNEL: &str = match option_env!("THELXINOE_RELEASE_URL") {
     None => thelxinoe_releases::DEFAULT_CHANNEL,
 };
 const CA: Option<&str> = option_env!("THELXINOE_RELEASE_CA_PEM");
-/// Releases only carry a Windows installer.
-const SUPPORTED: bool = cfg!(windows);
 
 fn policy_path(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
     let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
@@ -67,7 +66,7 @@ fn change(app: &tauri::AppHandle, patch: Value) -> Value {
             .and_then(|p| std::fs::read_to_string(p).ok())
             .filter(|v| v == "automatic" || v == "notify")
             .unwrap_or_else(|| "automatic".into());
-        *value = json!({"installed":app.package_info().version.to_string(),"policy":policy,"phase":"idle","checked_at":null,"release":null,"hold":null,"error":null,"received":0,"total":0});
+        *value = json!({"installed":app.package_info().version.to_string(),"supported":platform::supported(app),"policy":policy,"phase":"idle","checked_at":null,"release":null,"hold":null,"error":null,"received":0,"total":0});
     }
     for (key, field) in patch.as_object().into_iter().flatten() {
         value[key] = field.clone();
@@ -78,8 +77,8 @@ fn change(app: &tauri::AppHandle, patch: Value) -> Value {
     status
 }
 async fn candidate(app: &tauri::AppHandle) -> Result<Option<Manifest>, String> {
-    if !SUPPORTED {
-        return Err("Desktop updates are only available on Windows".into());
+    if !platform::supported(app) {
+        return Err("This copy of the desktop app does not update itself".into());
     }
     let (_, manifest) = thelxinoe_releases::fetch(CHANNEL, PUBLIC_KEY, CA)
         .await
@@ -183,80 +182,9 @@ pub async fn desktop_update_check(app: tauri::AppHandle) -> Result<Value, String
     }
 }
 async fn download(app: &tauri::AppHandle, release: Manifest) -> Result<(), String> {
-    let endpoint = thelxinoe_releases::https(&release.windows_x64.url)
-        .and_then(|url| Ok(url.join("windows-x64.json")?))
-        .map_err(|_| "Invalid desktop release endpoint")?;
-    // The installer must verify against the updater key built into this desktop app. The
-    // manifest names its key only so a release for a different key is refused up front.
-    let trusted = app
-        .config()
-        .plugins
-        .0
-        .get("updater")
-        .and_then(|updater| updater["pubkey"].as_str())
-        .map(str::trim)
-        .unwrap_or_default();
-    if trusted.is_empty() || trusted != release.windows_x64.updater_public_key.trim() {
-        return Err("This release is signed for a different desktop updater key".into());
-    }
-    let mut builder = app
-        .updater_builder()
-        .endpoints(vec![endpoint])
-        .map_err(|_| "Invalid desktop release endpoint")?
-        .timeout(std::time::Duration::from_secs(1800));
-    let certificate = CA
-        .map(|pem| reqwest::Certificate::from_pem(pem.as_bytes()))
-        .transpose()
-        .map_err(|_| "Invalid publisher TLS certificate")?;
-    builder = builder.configure_client(move |client| {
-        let client = client
-            .https_only(true)
-            .redirect(reqwest::redirect::Policy::limited(5));
-        if let Some(certificate) = &certificate {
-            client.add_root_certificate(certificate.clone())
-        } else {
-            client
-        }
-    });
-    let update = builder
-        .build()
-        .map_err(|_| "Could not initialize desktop updates")?
-        .check()
-        .await
-        .map_err(|_| "Desktop release metadata is unavailable")?
-        .ok_or("Desktop artifact is unavailable")?;
-    if update.version != release.version
-        || update.download_url.as_str() != release.windows_x64.url
-        || update.signature != release.windows_x64.signature
-    {
-        return Err("Desktop app metadata does not match the signed release".into());
-    }
-    let limit = release.windows_x64.bytes;
-    let overflow = std::sync::Arc::new(tokio::sync::Notify::new());
-    let signal = overflow.clone();
-    let mut received = 0u64;
-    let handle = app.clone();
-    change(app, json!({"release":summary(&release),"total":limit}));
-    let bytes = tokio::select! {
-        result=update.download(move|chunk,total| {
-            received=received.saturating_add(chunk as u64);
-            if received>limit || total.is_some_and(|n|n!=limit) { signal.notify_one(); }
-            change(&handle,json!({"received":received}));
-        },||{}) => result.map_err(|_|"Desktop download or signature verification failed")?,
-        _=overflow.notified() => return Err("Desktop artifact exceeds its signed size".into()),
-    };
-    let hash = Sha256::digest(&bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect::<String>();
-    if bytes.len() as u64 != limit || hash != release.windows_x64.sha256 {
-        return Err("Desktop artifact hash does not match the signed release".into());
-    }
-    *app.state::<Runtime>().prepared.lock().await = Some(Prepared {
-        release,
-        update,
-        bytes,
-    });
+    change(app, json!({"release":summary(&release)}));
+    let artifact = platform::download(app, &release).await?;
+    *app.state::<Runtime>().prepared.lock().await = Some(Prepared { release, artifact });
     Ok(())
 }
 #[tauri::command]
@@ -331,19 +259,7 @@ async fn install(app: &tauri::AppHandle, wait_for_playback: bool) -> Result<Valu
         app.save_window_state(StateFlags::POSITION | StateFlags::SIZE | StateFlags::MAXIMIZED)
             .map_err(|_| "Could not save desktop window state before restarting")?;
         change(app, json!({"phase":"installing","error":null}));
-        // The updater hides every window before starting the installer. Keep the
-        // verified download and show them again if Windows refuses to start it.
-        let visible = app
-            .webview_windows()
-            .into_values()
-            .filter(|window| window.is_visible().unwrap_or(false))
-            .collect::<Vec<_>>();
-        pending.update.install(&pending.bytes).map_err(|_| {
-            for window in &visible {
-                let _ = window.show();
-            }
-            "Windows could not start the signed desktop installer".to_string()
-        })?;
+        platform::install(app, &pending.artifact).await?;
         Ok::<_, String>(None)
     }
     .await;
@@ -435,10 +351,7 @@ async fn apply(app: &tauri::AppHandle, expected: Option<String>) -> Result<(), S
         return Ok(());
     }
     if !ready {
-        change(
-            app,
-            json!({"phase":"downloading","received":0,"total":release.windows_x64.bytes}),
-        );
+        change(app, json!({"phase":"downloading","received":0,"total":0}));
         download(app, release).await?;
     }
     install(app, true).await?;
@@ -486,7 +399,7 @@ async fn recheck_hold(app: &tauri::AppHandle) {
 }
 pub fn start(app: tauri::AppHandle) {
     change(&app, json!({}));
-    if !SUPPORTED {
+    if !platform::supported(&app) {
         return;
     }
     tauri::async_runtime::spawn(async move {

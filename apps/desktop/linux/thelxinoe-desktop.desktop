@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Thelxinoe
+Comment=Movies, shows, music and online videos
+Exec=thelxinoe-desktop
+Icon=thelxinoe-desktop
+Categories=AudioVideo;Player;
+StartupWMClass=thelxinoe-desktop
+Terminal=false

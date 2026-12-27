@@ -1,7 +1,9 @@
 import { qualifyHostRecovery } from './auth-host-recovery.mjs';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
+  chmodSync,
+  copyFileSync,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -417,6 +419,38 @@ async function desktop() {
         'windows_environment_isolated_and_tree_killed',
       ]),
     );
+  else keepLinuxUpdateBinaries();
+}
+
+const linuxUpdateBinaries = '.local/linux-update';
+/** Saves the binaries that `updates-desktop-linux` packages and runs outside this container. */
+function keepLinuxUpdateBinaries() {
+  const messages = execFileSync(
+    'cargo',
+    [
+      'test',
+      '--locked',
+      '-p',
+      'thelxinoe-desktop',
+      '--no-run',
+      '--message-format=json',
+    ],
+    { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
+  );
+  const tests = messages
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line))
+    .find(
+      ({ target, executable }) =>
+        executable && target.name === 'thelxinoe-desktop',
+    );
+  mkdirSync(linuxUpdateBinaries, { recursive: true });
+  copyFileSync(tests.executable, join(linuxUpdateBinaries, 'tests'));
+  copyFileSync(
+    'target/release/thelxinoe-desktop',
+    join(linuxUpdateBinaries, 'app'),
+  );
 }
 
 // The lab serves on host loopback, which a browser on the runner reaches directly.
@@ -446,6 +480,63 @@ async function updatesDesktop() {
   );
 }
 
+// PackageKit needs a running system, which Podman provides without Docker's cgroup setup.
+async function updatesDesktopLinux() {
+  if (isWindows) throw new Error('Linux package updates require Linux.');
+  const binaries = ['app', 'tests'].map((name) =>
+    join(linuxUpdateBinaries, name),
+  );
+  if (!binaries.every((file) => existsSync(file)))
+    throw new Error('Run the desktop phase on Fedora first.');
+  // Downloaded artifacts lose their mode.
+  for (const file of binaries) chmodSync(file, 0o755);
+  const name = 'thelxinoe-linux-updates';
+  const podman = (...args) => run('podman', args);
+  podman(
+    'build',
+    '--tag',
+    name,
+    '--file',
+    'scripts/updates/Containerfile.linux',
+    'scripts/updates',
+  );
+  await group('desktop-package-updates', () => {
+    podman(
+      'run',
+      '--detach',
+      '--rm',
+      '--replace',
+      '--name',
+      name,
+      '--privileged',
+      '--systemd=always',
+      '--volume',
+      `${resolve('.')}:/thelxinoe:ro,z`,
+      '--workdir',
+      '/thelxinoe',
+      name,
+    );
+    try {
+      podman(
+        'exec',
+        name,
+        'sh',
+        '-c',
+        'for i in $(seq 60); do systemctl start packagekit && exit; sleep 1; done; exit 1',
+      );
+      podman(
+        'exec',
+        name,
+        'node',
+        'scripts/updates/test-linux.mjs',
+        ...binaries,
+      );
+    } finally {
+      podman('stop', name);
+    }
+  });
+}
+
 const phases = {
   server,
   web,
@@ -460,10 +551,11 @@ const phases = {
   'updates-server': updatesServer,
   'updates-published': updatesPublished,
   'updates-desktop': updatesDesktop,
+  'updates-desktop-linux': updatesDesktopLinux,
 };
-const windowsOnly = ['updates-desktop'];
+const otherPlatform = isWindows ? 'updates-desktop-linux' : 'updates-desktop';
 const all = Object.keys(phases).filter(
-  (phase) => phase !== 'images' && (isWindows || !windowsOnly.includes(phase)),
+  (phase) => phase !== 'images' && phase !== otherPlatform,
 );
 const requested = process.argv
   .slice(2)

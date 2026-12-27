@@ -234,6 +234,30 @@ jobs:
       - uses: ./.github/actions/setup-rust
       - run: pnpm install --frozen-lockfile
       - run: pnpm run ci:desktop
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-update-binaries
+          path: .local/linux-update/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+  updates-desktop-linux:
+    needs: desktop-linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-update-binaries
+          path: .local/linux-update
+      - run: node scripts/ci.mjs updates-desktop-linux
   updates-server:
     runs-on: ubuntu-24.04
     timeout-minutes: 60

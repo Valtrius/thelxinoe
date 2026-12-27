@@ -6,6 +6,8 @@ import { publishDesktopActivity } from './activity';
 
 export type DesktopUpdateStatus = {
   installed: string;
+  /** False for a Linux build started outside its package. */
+  supported: boolean;
   policy: 'notify' | 'automatic';
   phase:
     'idle' | 'checking' | 'downloading' | 'ready' | 'waiting' | 'installing';

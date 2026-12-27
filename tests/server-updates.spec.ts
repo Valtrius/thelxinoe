@@ -40,6 +40,7 @@ async function setup(
           if (command === 'desktop_update_status')
             return {
               installed: version,
+              supported: true,
               phase: 'idle',
               policy: 'notify',
               release: null,

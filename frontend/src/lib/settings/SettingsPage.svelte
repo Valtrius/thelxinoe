@@ -3,8 +3,9 @@
   import { SearchX } from '@lucide/svelte';
   import { twMerge } from 'tailwind-merge';
   import DesktopVersion from '../DesktopVersion.svelte';
+  import { desktopUpdates } from '../desktop-updates';
   import { prefetchSettings, settingsPages } from '../pages';
-  import { desktop, linuxDesktop, serverUrl, type User } from '../api';
+  import { desktop, serverUrl, type User } from '../api';
   import { captureSession } from '../session';
   import type { AppRoute, SettingsSection } from '../navigation';
   import SettingsLayout from '../ui/SettingsLayout.svelte';
@@ -174,13 +175,13 @@
     >
       <SettingRow
         label="Desktop version"
-        description={linuxDesktop
-          ? undefined
-          : 'Use the status button to check for updates or install one.'}
+        description={$desktopUpdates?.supported !== false
+          ? 'Use the status button to check for updates or install one.'
+          : undefined}
       >
         <DesktopVersion inline />
       </SettingRow>
-      {#if !linuxDesktop}{#await settingsPages.DesktopUpdatePreferences()}<div
+      {#if $desktopUpdates?.supported !== false}{#await settingsPages.DesktopUpdatePreferences()}<div
             class={cardBlockClass}
           >
             <ContentSkeleton

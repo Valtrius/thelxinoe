@@ -1,4 +1,4 @@
-// Assemble publication from final Windows bytes and immutable Linux image identities.
+// Assemble publication from final desktop packages and immutable Linux image identities.
 import {
   readFileSync,
   writeFileSync,
@@ -22,6 +22,13 @@ import {
   requireNewer,
   verifyEnvelope,
 } from './release-checks.mjs';
+import {
+  buildPackage,
+  dnfRepository,
+  packageFile,
+  repositoryFile,
+  verifyPackage,
+} from './linux-package.mjs';
 
 const [command, ...args] = process.argv.slice(2);
 const version = JSON.parse(readFileSync('package.json', 'utf8')).version;
@@ -99,6 +106,51 @@ async function registryDigest(repository, reference) {
     }
   }
 }
+/** Fedora installations update from GitHub Pages, deployed after the release. */
+async function checkDnfRepository() {
+  const read = async (url) => {
+    const response = await fetch(url, { signal: AbortSignal.timeout(60000) });
+    if (!response.ok) throw Error(`${url} HTTP ${response.status}`);
+    return Buffer.from(await response.arrayBuffer());
+  };
+  const assets = new URL('.', feed);
+  const sums = (await read(new URL('SHA256SUMS', assets))).toString();
+  // Releases before the first Linux package have none.
+  if (!sums.includes(repositoryFile)) return;
+  const directory = mkdtempSync(join(tmpdir(), 'thelxinoe-repository-'));
+  for (const name of [packageFile, repositoryFile]) {
+    const file = join(directory, name);
+    writeFileSync(file, await read(new URL(name, assets)));
+    if (!sums.split(/\r?\n/).includes(`${sha256(file)}  ${name}`))
+      throw Error(`${name} does not match SHA256SUMS`);
+  }
+  verifyPackage(directory);
+  run('tar', ['-xzf', join(directory, repositoryFile), '-C', directory]);
+  for (const name of readdirSync(join(directory, 'repodata'))) {
+    const file = `repodata/${name}`;
+    const served = await read(new URL(file, dnfRepository));
+    if (!served.equals(readFileSync(join(directory, file))))
+      throw Error(`${dnfRepository}${file} is not the latest release's`);
+  }
+  rmSync(directory, { recursive: true, force: true });
+}
+function withoutTestOverrides() {
+  for (const key of [
+    'THELXINOE_RELEASE_URL',
+    'THELXINOE_RELEASE_PUBLIC_KEY',
+    'THELXINOE_RELEASE_CA_PEM',
+  ])
+    if (process.env[key])
+      throw Error(`Remove test override ${key} from release builds`);
+}
+const desktopIcons = (cli) =>
+  run(process.execPath, [
+    cli,
+    'icon',
+    'frontend/public/icon.svg',
+    '--output',
+    'apps/desktop/icons',
+  ]);
 const verify = (directory, installer) =>
   run('cargo', [
     'run',
@@ -129,21 +181,21 @@ if (command === 'check') {
     throw Error(
       `Database schema ${schema} ships in this release; pin it with pnpm run version:sync`,
     );
+} else if (command === 'desktop' && process.platform === 'linux') {
+  withoutTestOverrides();
+  const cli = resolve('node_modules/@tauri-apps/cli/tauri.js');
+  desktopIcons(cli);
+  run(process.execPath, [cli, 'build', '--no-bundle'], { cwd: 'apps/desktop' });
+  buildPackage(version, 'target/release/thelxinoe-desktop', 'release-linux');
 } else if (command === 'desktop') {
   if (process.platform !== 'win32')
-    throw Error('Release desktop builds require Windows');
+    throw Error('Release desktop builds require Windows or Linux');
   if (!process.env.TAURI_UPDATER_PUBLIC_KEY)
     throw Error('Missing TAURI_UPDATER_PUBLIC_KEY');
   // No build script or bundler step ever runs beside the updater signing key.
   if (process.env.TAURI_SIGNING_PRIVATE_KEY)
     throw Error('Build the desktop app without TAURI_SIGNING_PRIVATE_KEY');
-  for (const key of [
-    'THELXINOE_RELEASE_URL',
-    'THELXINOE_RELEASE_PUBLIC_KEY',
-    'THELXINOE_RELEASE_CA_PEM',
-  ])
-    if (process.env[key])
-      throw Error(`Remove test override ${key} from release builds`);
+  withoutTestOverrides();
   mkdirSync('.local', { recursive: true });
   const config = resolve('.local/desktop-release.json');
   const settings = JSON.parse(
@@ -155,13 +207,7 @@ if (command === 'check') {
   writeFileSync(config, JSON.stringify(settings));
   const cli = resolve('node_modules/@tauri-apps/cli/tauri.js');
   try {
-    run(process.execPath, [
-      cli,
-      'icon',
-      'frontend/public/icon.svg',
-      '--output',
-      'apps/desktop/icons',
-    ]);
+    desktopIcons(cli);
     run(process.execPath, [cli, 'build', '--config', config], {
       cwd: 'apps/desktop',
     });
@@ -202,10 +248,11 @@ if (command === 'check') {
     privateKey,
     serverRef,
     controllerRef,
+    linuxDirectory,
   ] = args;
-  if (!controllerRef)
+  if (!linuxDirectory)
     throw Error(
-      'assemble: output installer signature updater.pub signing.pem server@digest controller@digest',
+      'assemble: output installer signature updater.pub signing.pem server@digest controller@digest release-linux',
     );
   const output = resolve(directory);
   mkdirSync(output, { recursive: true });
@@ -304,6 +351,8 @@ if (command === 'check') {
   copyFileSync('releases/release.pub', resolve(output, 'release.pub'));
   writeFileSync(resolve(output, 'compose.yaml'), releaseCompose());
   copyFileSync('.env.example', resolve(output, 'env.example'));
+  for (const name of [packageFile, repositoryFile])
+    copyFileSync(resolve(linuxDirectory, name), resolve(output, name));
   verify(output, resolve(output, file));
   const assets = [
     file,
@@ -313,6 +362,8 @@ if (command === 'check') {
     'release.pub',
     'compose.yaml',
     'env.example',
+    packageFile,
+    repositoryFile,
   ];
   writeFileSync(
     resolve(output, 'SHA256SUMS'),
@@ -354,6 +405,8 @@ if (command === 'check') {
           'release.pub',
           'compose.yaml',
           'env.example',
+          packageFile,
+          repositoryFile,
           'SHA256SUMS',
         ].includes(name),
     )
@@ -525,6 +578,7 @@ if (command === 'check') {
       throw Error(`${reference} is not version ${manifest.version}`);
   }
   rmSync(anonymous, { recursive: true, force: true });
+  await checkDnfRepository();
   console.log(
     `Release feed ${manifest.version} verified; valid for ${Math.floor(days)} more days`,
   );

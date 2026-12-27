@@ -9,6 +9,7 @@ test-results/
 playwright-report/
 release-assets/
 release-desktop/
+release-linux/
 apps/desktop/gen/
 apps/desktop/icons/
 .serena
