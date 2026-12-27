@@ -20,7 +20,6 @@ interface SidebarOrigin extends PositionSnapshot {
 }
 
 interface SidebarSnapshot extends SidebarOrigin {
-  scrollTop: number;
   origin?: SidebarOrigin;
   mediaScale?: number;
   mediaGap?: number;
@@ -56,7 +55,7 @@ const positionX = new Set([
   'xy',
   'x-pos',
   'xy-pos',
-  'xy-width',
+  'rail',
   'viewport',
   'video',
   'media',
@@ -66,7 +65,7 @@ const positionY = new Set([
   'xy',
   'y-pos',
   'xy-pos',
-  'xy-width',
+  'rail',
   'viewport',
   'video',
   'media',
@@ -91,48 +90,91 @@ function visualRect(element: HTMLElement, mode: string): LayoutRect {
   };
 }
 
+// Inside a page, elements that show an edge or some text find their own mode.
+const pages = new Set<HTMLElement>();
+
+export function sidebarLayout(node: HTMLElement) {
+  pages.add(node);
+  return { destroy: () => pages.delete(node) };
+}
+
+const positioned =
+  'h1, h2, h3, h4, p, label, form, button, a, svg, strong, small, dt, dd, .inline-flex, .panel > :not(header, fieldset), .row > :not(header, fieldset), .statistics article > :not(header, fieldset), span.ml-auto, span.flex, span.block, .flex > span, .grid > span';
+// A stretched frame shows no distortion, and what it holds counters it.
+const framed =
+  '.panel, .row, .statistics article, [data-sidebar-panel], [role="dialog"], input:not([type=checkbox], [type=radio]), select, textarea, img, table, th, td, .border:not(button, a), .border-t:not(button, a), .border-b:not(button, a), .settings-section';
+const ownLayout =
+  '[data-card-grid], [data-sidebar-group], [data-youtube-watchlist-scale], .media-tile, .settings-navigation, [role="grid"]';
+
+function resizeModes(root: HTMLElement) {
+  const modes = new Map<HTMLElement, string>();
+  const containing = [...pages].filter(
+    (page) => page.contains(root) || root.contains(page),
+  );
+  for (const element of root.querySelectorAll<HTMLElement>(
+    `[data-sidebar-resize], ${positioned}, ${framed}`,
+  )) {
+    if (element.parentElement?.closest('[data-sidebar-group]')) continue;
+    const mode = element.dataset.sidebarResize;
+    if (mode) {
+      modes.set(element, mode);
+      continue;
+    }
+    if (
+      element.closest(ownLayout) ||
+      element.parentElement?.closest('svg') ||
+      !containing.some((page) => page.contains(element))
+    )
+      continue;
+    const isFramed = element.matches(framed);
+    const { display, scale, rotate } = getComputedStyle(element);
+    // The animation's origin would move what these do to the element.
+    if (scale !== 'none' || rotate !== 'none') continue;
+    // Neither has a box to transform.
+    if (
+      !element.matches('svg, img') &&
+      (display === 'inline' || display === 'contents')
+    )
+      continue;
+    modes.set(element, isFramed ? 'xy' : 'xy-pos');
+  }
+  return modes;
+}
+
 export function captureSidebarResize(
   root: HTMLElement | null,
   enabled = true,
 ): SidebarSnapshot[] {
   if (!root) return [];
-  const elements = [
-    ...root.querySelectorAll<HTMLElement>('[data-sidebar-resize]'),
-  ].filter(
-    (element) => !element.parentElement?.closest('[data-sidebar-group]'),
-  );
-  const animatedElements = new Set(elements);
+  const modes = resizeModes(root);
+  const elements = [...modes.keys()];
   const origins = new Map<HTMLElement, SidebarOrigin>();
   const snapshots = enabled
     ? elements.map((element) => {
-        const candidate = element.parentElement?.closest<HTMLElement>(
-          '[data-sidebar-resize]',
-        );
+        const mode = modes.get(element)!;
         // Local grid/watchlist zooms must not counter a surrounding viewport
         // that is outside this animation and is not moving with them.
-        const originElement =
-          candidate && animatedElements.has(candidate) ? candidate : undefined;
+        let originElement = element.parentElement;
+        while (originElement && !modes.has(originElement))
+          originElement = originElement.parentElement;
         if (originElement && !origins.has(originElement)) {
+          const mode = modes.get(originElement)!;
           origins.set(originElement, {
             element: originElement,
-            rect: visualRect(
-              originElement,
-              originElement.dataset.sidebarResize ?? 'xy',
-            ),
-            mode: originElement.dataset.sidebarResize ?? 'xy',
+            rect: visualRect(originElement, mode),
+            mode,
           });
         }
         const first =
-          element.dataset.sidebarResize === 'media'
+          mode === 'media'
             ? (element.firstElementChild as HTMLElement | null)
             : null;
         const second = first?.nextElementSibling;
         const firstRect = first?.getBoundingClientRect();
         return {
           element,
-          mode: element.dataset.sidebarResize ?? 'xy',
-          rect: visualRect(element, element.dataset.sidebarResize ?? 'xy'),
-          scrollTop: element.parentElement?.scrollTop ?? 0,
+          mode,
+          rect: visualRect(element, mode),
           origin: originElement ? origins.get(originElement) : undefined,
           mediaScale:
             first && firstRect
@@ -156,18 +198,12 @@ export function sidebarResizeTransform(
   final: LayoutRect,
   mode: string,
   zoom: number,
-  previousScrollTop: number,
-  finalScrollTop: number,
 ): LayoutTransform {
   const transform = rectTransform(previous, final, zoom);
   if (!positionX.has(mode)) transform.x = 0;
   if (!positionY.has(mode)) transform.y = 0;
   if (!['x', 'xy'].includes(mode)) transform.scaleX = 1;
-  if (!['y', 'xy', 'y-scale', 'y-scale-scroll'].includes(mode))
-    transform.scaleY = 1;
-  if (mode === 'y-scale-scroll') {
-    transform.y += finalScrollTop - transform.scaleY * previousScrollTop;
-  }
+  if (!['y', 'xy'].includes(mode)) transform.scaleY = 1;
   return transform;
 }
 
@@ -273,7 +309,6 @@ export function sidebarResizePlans(
     const {
       element,
       mode,
-      scrollTop,
       origin,
       mediaScale,
       mediaGap,
@@ -291,6 +326,8 @@ export function sidebarResizePlans(
           final.height,
         )
       : snapshot.rect;
+    if (!isVisible(rect, viewport, 240) && !isVisible(final, viewport, 240))
+      continue;
     let zoom = 1;
     if (mode === 'media') {
       zoom = cardGridScale(element);
@@ -300,14 +337,7 @@ export function sidebarResizePlans(
       if (!zooms.has(owner)) zooms.set(owner, mediaZoom(owner));
       zoom = zooms.get(owner)!;
     }
-    const transform = sidebarResizeTransform(
-      rect,
-      final,
-      mode,
-      1,
-      scrollTop,
-      element.parentElement?.scrollTop ?? 0,
-    );
+    const transform = sidebarResizeTransform(rect, final, mode, 1);
     if (mode === 'media' && mediaScale) {
       transform.scaleX = mediaScale / zoom;
       transform.scaleY =
@@ -339,7 +369,7 @@ export function sidebarResizePlans(
     const parentRect = origin ? finals.get(origin.element) : undefined;
     const worldFrames: LayoutTransform[] = [];
     let changed = false;
-    const keyframes = Array.from({ length: samples + 1 }, (_, index) => {
+    const relatives = Array.from({ length: samples + 1 }, (_, index) => {
       const offset = index / samples;
       const remaining = 1 - offset;
       const parent = parentFrames?.[index] ?? identity;
@@ -350,8 +380,7 @@ export function sidebarResizePlans(
         ? parent.y + (final.top - parentRect.top) * (parent.scaleY - 1)
         : 0;
       const controlsX = positionX.has(mode);
-      const controlsY =
-        positionY.has(mode) || ['y-scale', 'y-scale-scroll'].includes(mode);
+      const controlsY = positionY.has(mode);
       const world = {
         x: controlsX
           ? transform.x * remaining + (exit ? final.width * offset : 0)
@@ -375,25 +404,25 @@ export function sidebarResizePlans(
         hasTransform(relative) ||
         Math.abs(relative.scaleX - 1) * final.width >= 0.5 ||
         Math.abs(relative.scaleY - 1) * final.height >= 0.5;
-      const frame: Keyframe = { ...transformKeyframes(relative)[0], offset };
-      if (
-        (mode === 'width' || mode === 'xy-width') &&
-        Math.abs(rect.width - final.width) >= 0.5
-      ) {
-        frame.width = `${(final.width + (rect.width - final.width) * remaining) / zoom}px`;
-        changed = true;
-      }
-      if (mode === 'viewport') {
-        frame.clipPath = `inset(0px ${final.width - (final.width + (rect.width - final.width) * remaining)}px 0px 0px)`;
-        changed ||= Math.abs(rect.width - final.width) >= 0.5;
-      }
-      return frame;
+      return relative;
     });
     worlds.set(element, worldFrames);
-    if (
-      changed &&
-      (isVisible(rect, viewport, 240) || isVisible(final, viewport, 240))
-    ) {
+    // Cards past the new edge stay until they have slid out of the window.
+    const cut = rect.width - final.width;
+    if (mode === 'rail' && cut >= 0.5) {
+      const frame = { marginRight: `${-cut}px` };
+      plans.push({ element, keyframes: [frame, frame] });
+    }
+    if (mode === 'viewport')
+      changed ||= Math.abs(rect.width - final.width) >= 0.5;
+    if (changed) {
+      const keyframes = relatives.map((relative, index) => {
+        const offset = index / samples;
+        const frame: Keyframe = { ...transformKeyframes(relative)[0], offset };
+        if (mode === 'viewport')
+          frame.clipPath = `inset(0px ${(final.width - rect.width) * (1 - offset)}px 0px 0px)`;
+        return frame;
+      });
       plans.push({ element, keyframes });
       if (mode === 'media' && mediaGap !== undefined && mediaGap >= 0)
         plans.push(
@@ -429,59 +458,6 @@ export function sidebarResizePlans(
     }
   }
   return plans;
-}
-
-// Register shared layout boundaries once, including content arriving after navigation.
-// Media grids and horizontal rails own their children as a single animation group.
-export function sidebarLayout(node: HTMLElement) {
-  const owned = new Set<HTMLElement>();
-  const selector =
-    '.panel, .row, .statistics article, h1, h2, h3, h4, p, label, form, button, a, input, select, textarea, table, [data-sidebar-panel], span.ml-auto, span.flex, span.inline-flex, span.block, strong.block, small.block, .flex > span, .inline-flex > span, .grid > span, [role="dialog"]';
-  function register() {
-    for (const element of owned)
-      if (!node.contains(element)) {
-        element.removeAttribute('data-sidebar-resize');
-        owned.delete(element);
-      }
-    const candidates = new Set(node.querySelectorAll<HTMLElement>(selector));
-    for (const panel of node.querySelectorAll<HTMLElement>(
-      '.panel, .row, .statistics article',
-    )) {
-      for (const child of panel.children)
-        if (child instanceof HTMLElement && !child.matches('header, fieldset'))
-          candidates.add(child);
-    }
-    for (const element of candidates) {
-      if (
-        element.hasAttribute('data-sidebar-resize') ||
-        element.closest(
-          '[data-card-grid], [data-sidebar-group], [data-youtube-watchlist-scale], .media-tile, .settings-navigation, [role="grid"]',
-        )
-      )
-        continue;
-      const mode = element.matches(
-        '.panel, .row, .statistics article, [data-sidebar-panel], [role="dialog"]',
-      )
-        ? 'xy'
-        : element.matches(
-              'input:not([type=checkbox]):not([type=radio]), select, textarea, table',
-            )
-          ? 'xy-width'
-          : 'xy-pos';
-      element.dataset.sidebarResize = mode;
-      owned.add(element);
-    }
-  }
-  register();
-  const observer = new MutationObserver(register);
-  observer.observe(node, { childList: true, subtree: true });
-  return {
-    destroy() {
-      observer.disconnect();
-      for (const element of owned)
-        element.removeAttribute('data-sidebar-resize');
-    },
-  };
 }
 
 export function createSidebarMotion() {

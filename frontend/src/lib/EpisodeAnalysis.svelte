@@ -232,7 +232,7 @@
         <caption class="sr-only">Coverage by show</caption>
         <thead>
           <tr>
-            <th scope="col">Show</th>
+            <th scope="col"><span class="block">Show</span></th>
             <th scope="col" class="w-0 text-right">Episodes</th>
             <th scope="col" class="w-0 text-right">Intro</th>
             <th scope="col" class="w-0 text-right">Credits</th>
@@ -336,7 +336,9 @@
               data-motion-row="head"
             >
               <tr>
-                <th scope="col" class="px-5.5 py-2 font-medium">Episode</th>
+                <th scope="col" class="px-5.5 py-2 font-medium"
+                  ><span class="block">Episode</span></th
+                >
                 <th scope="col" class="px-3 py-2 font-medium">Intro</th>
                 <th scope="col" class="px-3 py-2 font-medium">Credits</th>
                 <th scope="col" class="px-3 py-2 font-medium">Analyzed</th>
@@ -354,18 +356,18 @@
                     class="px-5.5 py-2 wrap-anywhere table-stack:order-1 table-stack:basis-[calc(100%-8rem)] table-stack:border-0 table-stack:p-0"
                   >
                     <a
-                      class="font-medium hover:text-accent"
+                      class="inline-block font-medium hover:text-accent"
                       href={routeHref({
                         ...sectionRoute('Shows'),
                         item: episode.media_id,
                       })}>{episode.title}</a
                     >
-                    {#if others}<div class="mt-0.5 text-muted">
+                    {#if others}<span class="mt-0.5 block text-muted">
                         {others}
-                      </div>{/if}
-                    {#if episode.error}<div class="mt-0.5 text-danger">
+                      </span>{/if}
+                    {#if episode.error}<span class="mt-0.5 block text-danger">
                         {episode.error}
-                      </div>{/if}
+                      </span>{/if}
                   </td>
                   {@render times(
                     'Intro',

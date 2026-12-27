@@ -24,7 +24,7 @@
   }
   @keyframes progress-travel {
     to {
-      left: 100%;
+      transform: translateX(350%);
     }
   }
   @keyframes status-pulse {

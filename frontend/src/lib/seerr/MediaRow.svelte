@@ -51,7 +51,7 @@
   </div>
   <div
     bind:this={rail}
-    data-sidebar-resize="width"
+    data-sidebar-resize="rail"
     data-sidebar-group
     class="media-row-rail grid auto-cols-[clamp(8.5rem,13vw,11.5rem)] grid-flow-col gap-4 overflow-x-auto overscroll-x-contain pt-1 pb-4 compact:auto-cols-[8.5rem] compact:gap-3"
   >
