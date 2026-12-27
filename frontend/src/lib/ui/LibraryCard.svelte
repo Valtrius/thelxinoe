@@ -166,7 +166,7 @@
 
 <article
   use:longPress={hold}
-  class={`media-tile library-tile group/library-card group/media-card relative h-full min-w-0 border bg-surface shadow-card touch:select-none touch:[-webkit-touch-callout:none] ${mediaCardMotionClass} ${playing ? 'border-accent' : 'border-line hover:border-line-strong'} ${faded ? 'opacity-55 focus-within:opacity-100 hover:opacity-100' : 'opacity-100'}`}
+  class={`media-tile library-tile group/library-card group/media-card relative h-full min-w-0 border bg-surface shadow-media touch:select-none touch:[-webkit-touch-callout:none] ${mediaCardMotionClass} ${playing ? 'border-accent' : 'border-line hover:border-line-strong'} ${faded ? 'opacity-55 focus-within:opacity-100 hover:opacity-100' : 'opacity-100'}`}
   data-layout-key={`${keyPrefix}:${item.id}`}
   data-sidebar-resize="xy"
 >

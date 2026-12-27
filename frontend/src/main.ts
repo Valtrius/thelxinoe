@@ -1,6 +1,8 @@
 import { mount } from 'svelte';
 import App from './App.svelte';
 import './app.css';
+import { markResizing } from './lib/live-resize';
+markResizing();
 mount(App, { target: document.getElementById('app')! });
 if (
   !('__TAURI_INTERNALS__' in window) &&

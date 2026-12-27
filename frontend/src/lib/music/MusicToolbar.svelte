@@ -100,14 +100,15 @@
     }}
   />
   <div
-    data-sidebar-resize="xy-width"
-    data-sidebar-group
+    data-sidebar-resize="xy"
     class="relative flex h-9 max-w-90 min-w-0 flex-1 items-center border border-line bg-surface focus-within:border-line-strong compact:min-w-45"
   >
     <Search
+      data-sidebar-resize="xy-pos"
       class="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted"
     />
     <input
+      data-sidebar-resize="xy-pos"
       bind:value={search}
       oninput={searchChanged}
       maxlength="200"
