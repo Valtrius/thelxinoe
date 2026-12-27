@@ -4,7 +4,7 @@
   import { twMerge } from 'tailwind-merge';
   import DesktopVersion from '../DesktopVersion.svelte';
   import { prefetchSettings, settingsPages } from '../pages';
-  import { desktop, serverUrl, type User } from '../api';
+  import { desktop, linuxDesktop, serverUrl, type User } from '../api';
   import { captureSession } from '../session';
   import type { AppRoute, SettingsSection } from '../navigation';
   import SettingsLayout from '../ui/SettingsLayout.svelte';
@@ -174,28 +174,30 @@
     >
       <SettingRow
         label="Desktop version"
-        description="Use the status button to check for updates or install one."
+        description={linuxDesktop
+          ? undefined
+          : 'Use the status button to check for updates or install one.'}
       >
         <DesktopVersion inline />
       </SettingRow>
-      {#await settingsPages.DesktopUpdatePreferences()}<div
-          class={cardBlockClass}
-        >
-          <ContentSkeleton
-            label="Loading settings"
-            variant="settings"
-            count={1}
-          />
-        </div>{:then { default: DesktopUpdatePreferences }}
-        <SettingRow
-          label="Desktop updates"
-          description="Notify shows an update when one is ready. Automatic installs it and restarts once playback stops."
-        >
-          <DesktopUpdatePreferences />
-        </SettingRow>
-      {:catch caught}<div class={cardBlockClass}>
-          {@render failed(caught)}
-        </div>{/await}
+      {#if !linuxDesktop}{#await settingsPages.DesktopUpdatePreferences()}<div
+            class={cardBlockClass}
+          >
+            <ContentSkeleton
+              label="Loading settings"
+              variant="settings"
+              count={1}
+            />
+          </div>{:then { default: DesktopUpdatePreferences }}
+          <SettingRow
+            label="Desktop updates"
+            description="Notify shows an update when one is ready. Automatic installs it and restarts once playback stops."
+          >
+            <DesktopUpdatePreferences />
+          </SettingRow>
+        {:catch caught}<div class={cardBlockClass}>
+            {@render failed(caught)}
+          </div>{/await}{/if}
       <SettingRow
         label="Server address"
         description="Switching servers signs you out of this one."

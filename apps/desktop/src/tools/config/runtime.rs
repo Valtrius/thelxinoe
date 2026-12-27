@@ -249,7 +249,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "Requires THELXINOE_MPV_TEST_EXE pointing to a Windows MPV executable"]
+    #[ignore = "Requires THELXINOE_MPV_TEST_EXE pointing to an MPV executable"]
     async fn real_mpv_loads_one_plugin_copy_with_the_saved_settings() {
         let executable = std::env::var("THELXINOE_MPV_TEST_EXE").unwrap();
         let directory = tempfile::tempdir().unwrap();

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { ArrowUp, ArrowDownToLine, RefreshCw, Pause } from '@lucide/svelte';
+  import { linuxDesktop } from './api';
   import { desktopUpdates, desktopUpdate } from './desktop-updates';
   import OrbitAction from './ui/OrbitAction.svelte';
   import VersionCard from './ui/VersionCard.svelte';
@@ -89,26 +90,30 @@
   {inline}
   tools={hold && !busy && !failure ? requirement : undefined}
 >
-  <OrbitAction
-    label={busy
-      ? view.title
-      : status?.release
-        ? `Update desktop to ${status.release.version}`
-        : 'Check for desktop updates'}
-    title={view.title}
-    description={view.description}
-    tone={(failure || hold) && !busy
-      ? 'warning'
-      : busy || status?.release
-        ? 'accent'
-        : 'muted'}
-    motion={busy ? 'working' : status?.release && !hold ? 'available' : 'none'}
-    progress={status?.phase === 'downloading' && status.total
-      ? (status.received / status.total) * 100
-      : null}
-    {busy}
-    onclick={() => void apply()}
-  >
-    <view.icon size={17} strokeWidth={1.6} />
-  </OrbitAction>
+  {#if !linuxDesktop}<OrbitAction
+      label={busy
+        ? view.title
+        : status?.release
+          ? `Update desktop to ${status.release.version}`
+          : 'Check for desktop updates'}
+      title={view.title}
+      description={view.description}
+      tone={(failure || hold) && !busy
+        ? 'warning'
+        : busy || status?.release
+          ? 'accent'
+          : 'muted'}
+      motion={busy
+        ? 'working'
+        : status?.release && !hold
+          ? 'available'
+          : 'none'}
+      progress={status?.phase === 'downloading' && status.total
+        ? (status.received / status.total) * 100
+        : null}
+      {busy}
+      onclick={() => void apply()}
+    >
+      <view.icon size={17} strokeWidth={1.6} />
+    </OrbitAction>{/if}
 </VersionCard>

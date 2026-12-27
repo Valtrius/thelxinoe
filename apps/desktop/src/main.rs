@@ -302,6 +302,11 @@ async fn change_server(app: tauri::AppHandle, value: String) -> Result<String, S
     std::fs::write(config_path(&app)?, &origin).map_err(|e| e.to_string())?;
     Ok(origin)
 }
+const DEVICE_NAME: &str = if cfg!(windows) {
+    "Windows desktop"
+} else {
+    "Linux desktop"
+};
 #[tauri::command]
 async fn backend_request(
     app: tauri::AppHandle,
@@ -321,12 +326,17 @@ async fn backend_request(
         path.as_str(),
         "/auth/login" | "/setup" | "/auth/totp" | "/auth/desktop/exchange"
     ) && method == "POST";
+    if path == "/auth/desktop/start"
+        && let Some(value) = body.as_mut()
+    {
+        value["device_name"] = Value::String(DEVICE_NAME.into());
+    }
     if matches!(path.as_str(), "/auth/login" | "/setup")
         && method == "POST"
         && let Some(value) = body.as_mut()
     {
         value["transport"] = Value::String("device".into());
-        value["device_name"] = Value::String("Windows desktop".into());
+        value["device_name"] = Value::String(DEVICE_NAME.into());
         if path == "/auth/login" {
             for (field, entry) in [
                 ("remember_token", remembered_credential(&app)?),

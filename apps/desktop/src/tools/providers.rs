@@ -43,6 +43,11 @@ pub fn provider(tool: ToolId) -> Provider {
     }
 }
 
+/// MPV comes from the system's packages outside Windows.
+pub fn available(tool: ToolId) -> bool {
+    cfg!(windows) || tool.plugin()
+}
+
 impl Provider {
     pub fn uses_commits(&self) -> bool {
         self.asset_pattern.is_empty()

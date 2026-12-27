@@ -32,7 +32,10 @@ impl ToolManager {
             retry_at: None,
         };
         let mut errors = Vec::new();
-        for tool in ToolId::ALL {
+        for tool in ToolId::ALL
+            .into_iter()
+            .filter(|id| providers::available(*id))
+        {
             if self.closing.load(Ordering::SeqCst) {
                 break;
             }

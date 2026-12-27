@@ -50,6 +50,8 @@ const CHANNEL: &str = match option_env!("THELXINOE_RELEASE_URL") {
     None => thelxinoe_releases::DEFAULT_CHANNEL,
 };
 const CA: Option<&str> = option_env!("THELXINOE_RELEASE_CA_PEM");
+/// Releases only carry a Windows installer.
+const SUPPORTED: bool = cfg!(windows);
 
 fn policy_path(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
     let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
@@ -76,6 +78,9 @@ fn change(app: &tauri::AppHandle, patch: Value) -> Value {
     status
 }
 async fn candidate(app: &tauri::AppHandle) -> Result<Option<Manifest>, String> {
+    if !SUPPORTED {
+        return Err("Desktop updates are only available on Windows".into());
+    }
     let (_, manifest) = thelxinoe_releases::fetch(CHANNEL, PUBLIC_KEY, CA)
         .await
         .map_err(|_| "Could not check the signed desktop release channel")?;
@@ -481,6 +486,9 @@ async fn recheck_hold(app: &tauri::AppHandle) {
 }
 pub fn start(app: tauri::AppHandle) {
     change(&app, json!({}));
+    if !SUPPORTED {
+        return;
+    }
     tauri::async_runtime::spawn(async move {
         loop {
             let status = desktop_update_status(app.clone());

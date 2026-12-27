@@ -2,11 +2,12 @@
 -- new player's configuration snapshot, alongside the unmodified catalog plugin.
 local mp = require 'mp'
 local managed_directory = __MANAGED_CONFIG_JSON__
+local opener = package.config:sub(1, 1) == '\\' and 'explorer.exe' or 'xdg-open'
 
 mp.register_script_message('open-managed-config', function()
     mp.command_native({
         name = 'subprocess',
-        args = {'explorer.exe', managed_directory},
+        args = {opener, managed_directory},
         playback_only = false,
     })
 end)

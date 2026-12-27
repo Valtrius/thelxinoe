@@ -1,4 +1,4 @@
-import { defineConfig } from '@playwright/test';
+import { defineConfig, devices } from '@playwright/test';
 import { browserConnection } from './scripts/ci-browser.mjs';
 import { freePort } from './scripts/ci-resources.mjs';
 const port = (process.env.THELXINOE_UI_PORT ??= String(await freePort()));
@@ -55,6 +55,8 @@ export default defineConfig({
     connectOptions: browserConnection(),
     baseURL: `http://127.0.0.1:${port}`,
     headless: true,
+    // The desktop app reads its platform from the user agent; keep it off the test machine's.
+    userAgent: devices['Desktop Chrome'].userAgent,
     // The service worker answers asset requests that tests route themselves.
     serviceWorkers: 'block',
     viewport: { width: 1440, height: 1000 },

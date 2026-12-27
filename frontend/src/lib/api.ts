@@ -4,6 +4,7 @@ import { captureSession, invalidateSession } from './session';
 import { trackPageWork, untilAborted } from './page-readiness';
 import { invalidatePageWrite } from './navigation-cache';
 export const desktop = typeof window !== 'undefined' && isTauri();
+export const linuxDesktop = desktop && navigator.userAgent.includes('Linux');
 // The API this build speaks; servers report the range of client APIs they accept.
 export const clientApi = __THELXINOE_API_VERSION__;
 let desktopServer = '';

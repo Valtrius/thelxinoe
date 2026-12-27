@@ -29,16 +29,15 @@ async fn encode(
                 "yuv420p"
             ])
             .arg(path)
-            .creation_flags(0x08000000)
             .status()
             .await?
             .success()
     );
     Ok(())
 }
-async fn launch(name: &str) -> Result<(Child, Ipc, mpsc::Receiver<Value>)> {
+async fn launch() -> Result<(Child, Ipc, mpsc::Receiver<Value>)> {
     let executable = std::env::var("THELXINOE_TEST_MPV")?;
-    let pipe = format!(r"\\.\pipe\thelxinoe-{name}-test-{}", uuid::Uuid::new_v4());
+    let address = pipe::address();
     let child = Command::new(executable)
         .args([
             "--no-config",
@@ -48,16 +47,15 @@ async fn launch(name: &str) -> Result<(Child, Ipc, mpsc::Receiver<Value>)> {
             "--pause=yes",
             "--ytdl=no",
         ])
-        .arg(format!("--input-ipc-server={pipe}"))
+        .arg(format!("--input-ipc-server={address}"))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .creation_flags(0x08000000)
         .kill_on_drop(true)
         .spawn()?;
     let client = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            if let Ok(client) = ClientOptions::new().open(&pipe) {
+            if let Ok(client) = pipe::connect(&address).await {
                 break client;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -93,7 +91,7 @@ async fn mpv_quality_reload_keeps_process_position_and_pause() -> Result<()> {
         )
         .await?;
     }
-    let (mut child, mut ipc, mut events) = launch("quality").await?;
+    let (mut child, mut ipc, mut events) = launch().await?;
     let pid = child.id();
     let mut previous = None;
     for (name, height) in [("high", 720), ("low", 360), ("high", 720)] {
@@ -166,7 +164,7 @@ async fn mpv_takes_server_chapters_only_for_media_without_its_own() -> Result<()
         ],
     )
     .await?;
-    let (mut child, mut ipc, mut events) = launch("chapters").await?;
+    let (mut child, mut ipc, mut events) = launch().await?;
     let server = json!([{"start":0.0,"title":"Opening"},{"start":12.5,"title":null},{"start":40.0,"title":"Beyond"}]);
     for (name, timeline_start, expected) in [
         // Chapters past the media's end are left out.

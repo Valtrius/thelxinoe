@@ -1,3 +1,4 @@
+import { linuxDesktop } from '../api';
 import {
   isPlugin,
   type MpvPreferences,
@@ -31,7 +32,7 @@ export function availableToolUpdate(tool: ToolView) {
 }
 
 export const displayToolPath = (path: string | null | undefined) =>
-  path?.replaceAll('/', '\\') ?? '';
+  (linuxDesktop ? path : path?.replaceAll('/', '\\')) ?? '';
 export function executableSelectionKey(tool: ToolView): string | null {
   const path = tool.selectedPath ?? tool.diagnostic?.path;
   const version =

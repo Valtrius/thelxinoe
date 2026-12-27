@@ -349,16 +349,16 @@ async function nativeTools() {
 }
 
 async function desktop() {
-  if (!isWindows) throw new Error('The desktop CI phase requires Windows.');
-  await group('online-storage', () =>
-    run('powershell.exe', [
-      '-NoProfile',
-      '-ExecutionPolicy',
-      'Bypass',
-      '-File',
-      'scripts/test-online-storage.ps1',
-    ]),
-  );
+  if (isWindows)
+    await group('online-storage', () =>
+      run('powershell.exe', [
+        '-NoProfile',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-File',
+        'scripts/test-online-storage.ps1',
+      ]),
+    );
   pnpm('run', 'build:desktop');
   run('cargo', [
     'clippy',
@@ -375,7 +375,8 @@ async function desktop() {
   );
   await group('native-playback', async () => {
     // The MPV tests drive a real player over its IPC pipe, with generated media.
-    const { mpv, ffmpeg } = await nativeTools();
+    // Linux uses the system's MPV and FFmpeg, as the desktop app does there.
+    const { mpv, ffmpeg } = isWindows ? await nativeTools() : { mpv: 'mpv' };
     const path =
       Object.keys(process.env).find((key) => key.toUpperCase() === 'PATH') ??
       'PATH';
@@ -396,22 +397,25 @@ async function desktop() {
       {
         env: {
           ...process.env,
-          [path]: `${ffmpeg}${delimiter}${process.env[path]}`,
+          ...(ffmpeg && {
+            [path]: `${ffmpeg}${delimiter}${process.env[path]}`,
+          }),
           THELXINOE_TEST_MPV: mpv,
           THELXINOE_MPV_TEST_EXE: mpv,
         },
       },
     );
   });
-  await group('windows-process-isolation', () =>
-    run('cargo', [
-      'test',
-      '--locked',
-      '-p',
-      'thelxinoe-server',
-      'windows_environment_isolated_and_tree_killed',
-    ]),
-  );
+  if (isWindows)
+    await group('windows-process-isolation', () =>
+      run('cargo', [
+        'test',
+        '--locked',
+        '-p',
+        'thelxinoe-server',
+        'windows_environment_isolated_and_tree_killed',
+      ]),
+    );
 }
 
 // The lab serves on host loopback, which a browser on the runner reaches directly.
@@ -456,7 +460,7 @@ const phases = {
   'updates-published': updatesPublished,
   'updates-desktop': updatesDesktop,
 };
-const windowsOnly = ['desktop', 'updates-desktop'];
+const windowsOnly = ['updates-desktop'];
 const all = Object.keys(phases).filter(
   (phase) => phase !== 'images' && (isWindows || !windowsOnly.includes(phase)),
 );

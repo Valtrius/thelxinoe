@@ -10,6 +10,8 @@ pub mod config;
 mod diagnostics;
 mod installation;
 pub mod models;
+pub mod pipe;
+#[cfg_attr(unix, path = "process_unix.rs")]
 pub mod process;
 mod providers;
 mod retention;
