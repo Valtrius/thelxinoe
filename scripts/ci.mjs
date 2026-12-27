@@ -392,6 +392,7 @@ async function desktop() {
         '--exact',
         'mpv::runtime::smoke::mpv_quality_reload_keeps_process_position_and_pause',
         'mpv::runtime::smoke::mpv_takes_server_chapters_only_for_media_without_its_own',
+        'mpv::runtime::smoke::mpv_reports_a_video_it_has_no_decoder_for',
         'tools::config::runtime::tests::real_mpv_loads_one_plugin_copy_with_the_saved_settings',
       ],
       {

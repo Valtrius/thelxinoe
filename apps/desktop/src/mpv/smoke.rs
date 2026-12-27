@@ -204,3 +204,58 @@ async fn mpv_takes_server_chapters_only_for_media_without_its_own() -> Result<()
     tokio::time::timeout(Duration::from_secs(5), child.wait()).await??;
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "requires MPV and FFmpeg"]
+async fn mpv_reports_a_video_it_has_no_decoder_for() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let playable = directory.path().join("playable.mkv");
+    encode(
+        &playable,
+        "640x360",
+        &[
+            "-f".as_ref(),
+            "lavfi".as_ref(),
+            "-i".as_ref(),
+            "sine".as_ref(),
+        ],
+    )
+    .await?;
+    // The same file under a codec name that no decoder has.
+    let mut bytes = tokio::fs::read(&playable).await?;
+    let codec = b"V_MPEG4/ISO/AVC";
+    let at = bytes
+        .windows(codec.len())
+        .position(|window| window == codec)
+        .context("The sample names no codec")?;
+    bytes[at..at + codec.len()].copy_from_slice(b"V_MPEG4/ISO/XXX");
+    let unknown = directory.path().join("unknown.mkv");
+    tokio::fs::write(&unknown, bytes).await?;
+    let (mut child, mut ipc, mut events) = launch().await?;
+    for (path, vid, expected) in [
+        (&playable, "auto", true),
+        (&unknown, "auto", false),
+        (&unknown, "no", true),
+    ] {
+        ipc.call(json!(["set_property", "options/vid", vid]))
+            .await?;
+        let mut entry = entry(
+            path.clone(),
+            json!({"mode":"direct","timeline_start":0,"replay_gain":"off"}),
+        );
+        load(&mut ipc, &mut entry, "Decoder test", "replace").await?;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while let Some(event) = events.recv().await {
+                if event["event"] == "file-loaded" {
+                    break;
+                }
+            }
+        })
+        .await?;
+        let result = require_decoder(&mut ipc).await;
+        assert_eq!(result.is_ok(), expected, "{path:?} {vid} {result:?}");
+    }
+    ipc.call(json!(["quit"])).await?;
+    tokio::time::timeout(Duration::from_secs(5), child.wait()).await??;
+    Ok(())
+}
