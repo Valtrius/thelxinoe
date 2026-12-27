@@ -215,6 +215,17 @@ test.describe('on Linux', () => {
     await nav.getByRole('link', { name: 'Desktop', exact: true }).click();
     await expect(page.getByLabel('Desktop version')).toBeVisible();
     await expect(page.getByText('Server address')).toBeVisible();
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          [...document.fonts].some(
+            (font) =>
+              font.family.includes('Inter Variable') &&
+              font.status === 'loaded',
+          ),
+        ),
+      )
+      .toBe(true);
     await expect(
       page.getByRole('button', { name: /desktop updates/ }),
     ).toHaveCount(0);

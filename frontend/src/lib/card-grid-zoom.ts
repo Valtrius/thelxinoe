@@ -235,6 +235,7 @@ export function scaleCardScope(node: HTMLElement, initial: CardScaleOptions) {
   let options = initial;
   let frame: number | null = null;
   let lastWidth: number | null = null;
+  let observedWidth = 0;
   let grids: HTMLElement[] = [];
 
   function apply(width = contentWidth(node)) {
@@ -262,15 +263,19 @@ export function scaleCardScope(node: HTMLElement, initial: CardScaleOptions) {
     if (frame !== null) return;
     frame = requestAnimationFrame(() => {
       frame = null;
-      const width = contentWidth(node);
-      if (lastWidth !== null && Math.abs(width - lastWidth) < 0.5) return;
-      apply(width);
+      if (lastWidth !== null && Math.abs(observedWidth - lastWidth) < 0.5)
+        return;
+      apply(observedWidth);
     });
   }
 
   const synchronize = () => apply(contentWidth(node));
 
-  const resizeObserver = new ResizeObserver(schedule);
+  // Reading the width here would lay the page out again for every scope on it.
+  const resizeObserver = new ResizeObserver(([entry]) => {
+    observedWidth = entry.contentRect.width;
+    schedule();
+  });
   const mutationObserver = new MutationObserver((records) => {
     if (
       records.some(

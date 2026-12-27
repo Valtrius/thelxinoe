@@ -204,6 +204,7 @@ img[data-arrived] {
     --success: #16755c;
     --shadow: rgba(32, 43, 48, 0.16);
     font-family:
+      'Inter Variable',
       Inter,
       ui-sans-serif,
       system-ui,
