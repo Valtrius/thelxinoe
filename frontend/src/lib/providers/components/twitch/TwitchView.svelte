@@ -13,6 +13,9 @@
   import { createCardGridWheelHandler } from '../../../card-grid-wheel';
   import { scaleCardScope } from '../../../card-grid-zoom';
   import { createLayoutMotion } from '../../../layout-motion';
+  import { CardMounting } from '../../../card-mounting.svelte';
+  import CardPlaceholder from '../../../ui/CardPlaceholder.svelte';
+  import { skipOffscreenCards } from '../../../offscreen-cards';
   import { dismissToastByKey, showToast } from '../../toasts';
   import type {
     AppError,
@@ -70,6 +73,7 @@
   let observedDataRevision = $state<number | null>(null);
   let feedScroll = $state<HTMLElement | null>(null);
   const layoutMotion = createLayoutMotion();
+  const mounting = new CardMounting(() => streams.length);
   function connectLayoutMotion(node: HTMLElement) {
     feedScroll = node.closest<HTMLElement>('[data-feed-scroll]');
     return layoutMotion.connect(node);
@@ -475,30 +479,36 @@
     {:else}
       <div class="pb-4" data-sidebar-resize="y-pos">
         <section
+          use:skipOffscreenCards={{ kind: 'video', reach: mounting.reach }}
           data-card-grid
           data-sidebar-resize="media"
           data-sidebar-group
           class="grid items-stretch [contain:layout_style]"
         >
-          {#each streams as stream (stream.streamId)}
-            <div
-              data-layout-key={`twitch-stream:${stream.streamId}`}
-              class="h-full min-w-0"
-            >
-              <StreamCard
-                {stream}
-                thumbnailSizes={`${Math.ceil(100 / cardColumns)}vw`}
-                playbackReady={playerReady}
-                isPlaying={activeChannelLogins.has(stream.login.toLowerCase())}
-                isLaunching={launchingChannelLogins.has(
-                  stream.login.toLowerCase(),
-                )}
-                onWatch={watch}
-                onCopy={copy}
-                onOpen={(item) => open(twitchUrl(item.login))}
-                onChat={(item) => open(twitchChatUrl(item.login))}
-              />
-            </div>
+          {#each streams as stream, index (stream.streamId)}
+            {#if index < mounting.count}<div
+                data-layout-key={`twitch-stream:${stream.streamId}`}
+                class="h-full min-w-0"
+              >
+                <StreamCard
+                  {stream}
+                  thumbnailSizes={`${Math.ceil(100 / cardColumns)}vw`}
+                  playbackReady={playerReady}
+                  isPlaying={activeChannelLogins.has(
+                    stream.login.toLowerCase(),
+                  )}
+                  isLaunching={launchingChannelLogins.has(
+                    stream.login.toLowerCase(),
+                  )}
+                  onWatch={watch}
+                  onCopy={copy}
+                  onOpen={(item) => open(twitchUrl(item.login))}
+                  onChat={(item) => open(twitchChatUrl(item.login))}
+                />
+              </div>{:else}<CardPlaceholder
+                key={`twitch-stream:${stream.streamId}`}
+                {index}
+              />{/if}
           {/each}
         </section>
       </div>

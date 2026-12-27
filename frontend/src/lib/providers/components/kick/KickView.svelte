@@ -6,6 +6,9 @@
   import { createCardGridWheelHandler } from '../../../card-grid-wheel';
   import { scaleCardScope } from '../../../card-grid-zoom';
   import { createLayoutMotion } from '../../../layout-motion';
+  import { CardMounting } from '../../../card-mounting.svelte';
+  import CardPlaceholder from '../../../ui/CardPlaceholder.svelte';
+  import { skipOffscreenCards } from '../../../offscreen-cards';
   import { dismissToastByKey, showToast } from '../../toasts';
   import type { AppError, KickChannel, SyncStatus } from '../../types';
   import { kickUrl, relativeTime } from '../../utils';
@@ -63,6 +66,7 @@
     }
   }
   const layoutMotion = createLayoutMotion();
+  const mounting = new CardMounting(() => displayedChannels.length);
   const connectLayoutMotion = layoutMotion.connect;
   const pendingSlugs = new SvelteSet<string>();
   const activeSlugs = $derived(
@@ -360,31 +364,35 @@
       {/if}
       <div class="pb-4" data-sidebar-resize="y-pos">
         <section
+          use:skipOffscreenCards={{ kind: 'video', reach: mounting.reach }}
           data-card-grid
           data-sidebar-resize="media"
           data-sidebar-group
           class="grid items-stretch [contain:layout_style]"
           aria-label="Tracked Kick channels"
         >
-          {#each displayedChannels as channel (channel.slug)}
-            <div
-              data-layout-key={`kick-channel:${channel.slug}`}
-              class="h-full min-w-0"
-            >
-              <KickCard
-                {channel}
-                playbackReady={playerReady}
-                offlineConfirmed={liveMetadataIsFresh && !channel.liveStream}
-                isPlaying={activeSlugs.has(channel.slug.toLowerCase())}
-                isLaunching={launchingSlugs.has(channel.slug.toLowerCase())}
-                removeDisabled={removing ||
-                  activeSlugs.has(channel.slug.toLowerCase())}
-                onWatch={watch}
-                onCopy={copy}
-                onOpen={open}
-                onRemove={() => (removalTarget = channel)}
-              />
-            </div>
+          {#each displayedChannels as channel, index (channel.slug)}
+            {#if index < mounting.count}<div
+                data-layout-key={`kick-channel:${channel.slug}`}
+                class="h-full min-w-0"
+              >
+                <KickCard
+                  {channel}
+                  playbackReady={playerReady}
+                  offlineConfirmed={liveMetadataIsFresh && !channel.liveStream}
+                  isPlaying={activeSlugs.has(channel.slug.toLowerCase())}
+                  isLaunching={launchingSlugs.has(channel.slug.toLowerCase())}
+                  removeDisabled={removing ||
+                    activeSlugs.has(channel.slug.toLowerCase())}
+                  onWatch={watch}
+                  onCopy={copy}
+                  onOpen={open}
+                  onRemove={() => (removalTarget = channel)}
+                />
+              </div>{:else}<CardPlaceholder
+                key={`kick-channel:${channel.slug}`}
+                {index}
+              />{/if}
           {/each}
         </section>
       </div>
