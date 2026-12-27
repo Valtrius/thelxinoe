@@ -60,7 +60,8 @@
     emptyText: string;
     itemKey: (item: Item) => string;
     canReorder: boolean;
-    /** Rows of this height render only near the viewport, for lists of any length. */
+    /** Rows of this height, or two lines of the smallest card text when that is
+     * more, render only near the viewport, for lists of any length. */
     rowHeight?: number;
     canDelete: (list: List) => boolean;
     listCaption?: Snippet<[List]>;
@@ -108,6 +109,10 @@
   let listElement = $state<HTMLElement | null>(null);
   let scrollTop = $state(0);
   let viewportHeight = $state(0);
+  let twoLinesHeight = $state(0);
+  const shownRowHeight = $derived(
+    rowHeight === undefined ? undefined : Math.max(rowHeight, twoLinesHeight),
+  );
   let previousBodyUserSelect: string | null = null;
   const motion = createLayoutMotion();
   const connectMotion = motion.connect;
@@ -123,11 +128,11 @@
       .filter((item) => item !== undefined);
   });
   const range = $derived(
-    rowHeight === undefined
+    shownRowHeight === undefined
       ? { start: 0, end: shown.length }
       : visibleRange({
           count: shown.length,
-          rowHeight,
+          rowHeight: shownRowHeight,
           scrollTop,
           viewportHeight,
         }),
@@ -307,6 +312,7 @@
       boxShadow: '0 14px 34px var(--shadow)',
       border: '1px solid var(--line-strong)',
     });
+    preview.style.setProperty('--media-card-inverse-scale', String(1 / scale));
     preview.classList.add('provider-overlay', 'text-[1rem]');
     document.body.appendChild(preview);
     dragPreview = preview;
@@ -481,10 +487,10 @@
           type="button"
           class="flex h-9 w-full items-center gap-2 border border-line px-2.5 text-left hover:border-line-strong"
         >
-          <span class="min-w-0 flex-1 truncate text-sm"
+          <span class="min-w-0 flex-1 truncate card-text-[14px]"
             >{selected?.name ?? fallbackName}</span
           >
-          <span class="font-mono text-[0.6rem] text-muted"
+          <span class="font-mono card-text-[0.6rem] text-muted"
             >{selected?.count ?? 0}</span
           >
           <ChevronDown class="size-3.5 text-muted" />
@@ -507,7 +513,7 @@
             >
               <button
                 type="button"
-                class="flex h-9 min-w-0 flex-1 items-center px-2.5 text-left text-sm"
+                class="flex h-9 min-w-0 flex-1 items-center px-2.5 text-left card-text-[14px]"
                 onclick={() => {
                   onSelect(list.id);
                   confirmingDeleteId = null;
@@ -516,7 +522,7 @@
               >
                 <span class="min-w-0 flex-1 truncate">{list.name}</span>
                 {#if listCaption}{@render listCaption(list)}{/if}
-                <span class="ml-2 font-mono text-[0.6rem] text-muted"
+                <span class="ml-2 font-mono card-text-[0.6rem] text-muted"
                   >{list.count}</span
                 >
               </button>
@@ -568,7 +574,7 @@
             class={`flex gap-1 ${lists.length ? 'mt-1 border-t border-line pt-1.5' : ''}`}
           >
             <input
-              class="min-w-0 flex-1 border border-line bg-background px-2 text-xs outline-none focus:border-line-strong"
+              class="min-w-0 flex-1 border border-line bg-background px-2 card-text-[0.75rem] outline-none focus:border-line-strong"
               placeholder={`New ${noun}`}
               bind:value={newListName}
               oninput={() => (createError = '')}
@@ -583,7 +589,7 @@
             >
           </div>
           {#if createError}<p
-              class="mt-1 mb-0 px-1 text-xs text-danger"
+              class="mt-1 mb-0 px-1 card-text-[0.75rem] leading-[1.333] text-danger"
               role="alert"
             >
               {createError}
@@ -665,7 +671,7 @@
               role="dialog"
               aria-label={`${Noun} settings`}
               onInteractOutside={ignoreBackdrop}
-              class={`absolute top-10 right-0 z-50 w-72 border border-line-strong bg-surface-strong p-3 text-xs shadow-xl compact:top-12 ${toolbarMenuClass}`}
+              class={`absolute top-10 right-0 z-50 w-72 border border-line-strong bg-surface-strong p-3 card-text-[0.75rem] leading-[1.333] shadow-xl compact:top-12 ${toolbarMenuClass}`}
             >
               {@render settingsMenu(selected, () => (settingsOpen = false))}
             </Popover.ContentStatic>
@@ -686,9 +692,14 @@
       class="relative min-h-0 flex-1 [scrollbar-color:var(--line-strong)_transparent] overflow-y-auto"
       onscroll={(event) => (scrollTop = event.currentTarget.scrollTop)}
     >
+      <div
+        aria-hidden="true"
+        class="invisible absolute h-[calc(28px*var(--media-card-inverse-scale,1))] w-0"
+        bind:offsetHeight={twoLinesHeight}
+      ></div>
       {#if shown.length === 0}
         <div
-          class="grid min-h-36 place-items-center px-6 text-center text-xs leading-5 text-muted"
+          class="grid min-h-36 place-items-center px-6 text-center card-text-[12px] leading-[1.667] text-muted"
         >
           {emptyText}
         </div>
@@ -697,17 +708,20 @@
           data-sidebar-resize="y-scale-scroll"
           data-sidebar-resize-zoom
           role="presentation"
-          style:height={rowHeight === undefined
+          style:height={shownRowHeight === undefined
             ? undefined
-            : `${shown.length * rowHeight}px`}
-          style:padding-top={rowHeight === undefined
+            : `${shown.length * shownRowHeight}px`}
+          style:padding-top={shownRowHeight === undefined
             ? undefined
-            : `${range.start * rowHeight}px`}
+            : `${range.start * shownRowHeight}px`}
         >
           {#each rendered as item (itemKey(item))}
             {@const key = itemKey(item)}
             <div
               role="listitem"
+              style:height={shownRowHeight === undefined
+                ? undefined
+                : `${shownRowHeight}px`}
               data-layout-key={key}
               data-list-item-key={key}
               onpointerdown={(event) => beginPointerDrag(event, key)}

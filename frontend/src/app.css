@@ -341,11 +341,22 @@ select:not([multiple]) {
 }
 
 @utility media-card-popover {
+  --card-text-minimum: 0px;
   @apply [zoom:var(--media-card-inverse-scale,1)];
 }
 
 @utility card-pixels {
+  --card-text-minimum: 0px;
   @apply [zoom:var(--media-card-inverse-scale,1)];
+}
+
+/* Card text follows its card's zoom but never shows below 9px, the size WebKit
+   stops at. Line heights beside it are ratios, so they grow with the text. */
+@utility card-text-* {
+  font-size: max(
+    --value([length]),
+    var(--card-text-minimum, calc(9px * var(--media-card-inverse-scale, 1)))
+  );
 }
 
 /* Activity loops keep their own cadence; progress transitions also remain

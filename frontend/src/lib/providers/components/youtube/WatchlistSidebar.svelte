@@ -125,17 +125,19 @@
   {#snippet sortMenu(watchlist)}
     <p class={`${eyebrowClass} mb-2`}>SORT BY</p>
     <div class="flex items-center gap-1 py-1.5">
-      <span class="flex-1 text-sm">Manual order</span>
+      <span class="flex-1 card-text-[0.875rem] leading-[1.429]"
+        >Manual order</span
+      >
       <button
         type="button"
-        class={`h-8 border px-2.5 text-xs ${watchlist.sortMode === 'manual' ? 'border-line-strong bg-accent-soft text-accent' : 'border-line text-muted hover:text-foreground'}`}
+        class={`h-8 border px-2.5 card-text-[0.75rem] ${watchlist.sortMode === 'manual' ? 'border-line-strong bg-accent-soft text-accent' : 'border-line text-muted hover:text-foreground'}`}
         aria-pressed={watchlist.sortMode === 'manual'}
         onclick={() => void updateSelected({ sortMode: 'manual' })}
         >Manual</button
       >
     </div>
     <div class="flex items-center gap-1 border-t border-line py-1.5">
-      <span class="flex-1 text-sm">Date</span>
+      <span class="flex-1 card-text-[0.875rem] leading-[1.429]">Date</span>
       <button
         type="button"
         class={`grid size-8 place-items-center border ${watchlist.sortMode === 'date' && watchlist.sortDirection === 'asc' ? 'border-line-strong bg-accent-soft text-accent' : 'border-line text-muted hover:text-foreground'}`}
@@ -225,8 +227,10 @@
           <LoaderCircle class="size-5 animate-spin text-accent" />
         </div>
         <div class="min-w-0 flex-1 px-2.5 py-1">
-          <p class="text-sm leading-5 font-medium">Loading video…</p>
-          <p class="mt-0.5 truncate text-[0.62rem] text-muted">
+          <p class="card-text-[0.875rem] leading-[1.429] font-medium">
+            Loading video…
+          </p>
+          <p class="mt-0.5 truncate card-text-[0.62rem] text-muted">
             {item.video.videoId}
           </p>
         </div>

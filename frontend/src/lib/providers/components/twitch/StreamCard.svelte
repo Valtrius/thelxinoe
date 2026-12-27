@@ -95,7 +95,7 @@
   {/snippet}
   {#snippet metadata()}
     <div
-      class="mt-3 text-[0.62rem] tracking-[0.06em] text-muted uppercase phone-card:card-pixels phone-card:mt-1.5 phone-card:text-[9px]"
+      class="mt-3 card-text-[0.62rem] tracking-[0.06em] text-muted uppercase phone-card:card-pixels phone-card:mt-1.5 phone-card:text-[9px]"
     >
       <span>{stream.gameName ?? 'Uncategorised'}</span>
     </div>

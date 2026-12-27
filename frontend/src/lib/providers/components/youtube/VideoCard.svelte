@@ -111,7 +111,7 @@
   let thumbnailAspectRatio = $state(16 / 9);
 
   const downloadBadgeClass =
-    'border border-[color-mix(in_srgb,var(--success)_55%,var(--line-strong))] bg-[color-mix(in_srgb,var(--success)_12%,rgba(5,7,10,0.9))] px-[0.45rem] py-[0.28rem] text-[0.58rem] font-bold tracking-[0.1em] text-success uppercase shadow-[0_0_14px_color-mix(in_srgb,var(--success)_18%,transparent)] phone-card:card-pixels phone-card:px-1.5 phone-card:py-0.75 phone-card:text-[8.5px]';
+    'border border-[color-mix(in_srgb,var(--success)_55%,var(--line-strong))] bg-[color-mix(in_srgb,var(--success)_12%,rgba(5,7,10,0.9))] px-[0.45rem] py-[0.28rem] card-text-[0.58rem] font-bold tracking-[0.1em] text-success uppercase shadow-[0_0_14px_color-mix(in_srgb,var(--success)_18%,transparent)] phone-card:card-pixels phone-card:px-1.5 phone-card:py-0.75 phone-card:text-[8.5px]';
 
   function updateThumbnailRatio(event: Event) {
     const image = event.currentTarget as HTMLImageElement;
@@ -200,11 +200,11 @@
         class={`${signalBadgeClass} absolute top-2 left-2`}>Live replay</span
       >{/if}
     {#if downloadReady && activeDownload}<span
-        class={`${downloadBadgeClass} absolute left-2 flex items-center gap-1 ${signalShown ? 'top-10' : 'top-2'}`}
+        class={`${downloadBadgeClass} absolute left-2 flex max-w-[calc(100%-1rem)] items-center whitespace-nowrap gap-1 ${signalShown ? 'top-10' : 'top-2'}`}
         title={readyDownloadTitle ?? undefined}
         ><Download class="size-3" />{downloadFormatLabel ?? 'Downloaded'}</span
       >{:else if downloadLabel}<span
-        class={`${downloadBadgeClass} absolute left-2 ${signalShown ? 'top-10' : 'top-2'}`}
+        class={`${downloadBadgeClass} absolute left-2 max-w-[calc(100%-1rem)] truncate ${signalShown ? 'top-10' : 'top-2'}`}
         title={activeDownload?.errorMessage ?? downloadLabel}
         >{downloadLabel}</span
       >{/if}
@@ -237,7 +237,7 @@
         />
       {:else}
         <span
-          class="grid size-9 place-items-center rounded-full border border-line bg-surface-soft text-xs text-accent"
+          class="grid size-9 place-items-center rounded-full border border-line bg-surface-soft card-text-[12px] text-accent"
         >
           {video.channelName.slice(0, 1).toUpperCase()}
         </span>
@@ -249,7 +249,7 @@
     </div>
     <div class="min-w-0 flex-1 phone-card:card-pixels">
       <div
-        class="mb-2 flex items-center justify-between gap-3 text-[0.62rem] tracking-[0.08em] text-muted uppercase phone-card:mb-1 phone-card:text-[9px]"
+        class="mb-2 flex items-center justify-between gap-3 card-text-[0.62rem] tracking-[0.08em] text-muted uppercase phone-card:mb-1 phone-card:text-[9px]"
       >
         <span class="min-w-0 flex-1 truncate">{video.channelName}</span><time
           class="shrink-0 whitespace-nowrap"
@@ -264,7 +264,7 @@
         >
       </div>
       <h3
-        class="text-[0.94rem] leading-5 font-medium tracking-[-0.02em] phone-card:text-xs phone-card:leading-tight"
+        class="card-text-[0.94rem] leading-[1.33] font-medium tracking-[-0.02em] phone-card:text-xs phone-card:leading-tight"
       >
         {video.title}
       </h3>

@@ -7,7 +7,7 @@ export const mediaCardThumbnailClass =
 
 // Launching, Playing and other states over a card's artwork.
 export const mediaCardSignalClass =
-  'border border-line-strong bg-[rgba(5,7,10,0.78)] px-[0.45rem] py-[0.28rem] text-[0.58rem] font-bold tracking-[0.1em] text-accent uppercase phone-card:card-pixels phone-card:px-1.5 phone-card:py-0.75 phone-card:text-[8.5px]';
+  'border border-line-strong bg-[rgba(5,7,10,0.78)] px-[0.45rem] py-[0.28rem] card-text-[0.58rem] font-bold tracking-[0.1em] text-accent uppercase phone-card:card-pixels phone-card:px-1.5 phone-card:py-0.75 phone-card:text-[8.5px]';
 
 // Inside the settings grid a Panel sits flush with the SettingsCard rhythm.
 export const panelClass =
@@ -31,8 +31,8 @@ export const formControlClass =
 
 const eyebrowTypographyClass =
   'font-[650] tracking-[0.17em] text-muted uppercase';
-export const eyebrowTextClass = `text-[0.625rem] ${eyebrowTypographyClass}`;
-export const eyebrowClass = `mb-2 text-[0.75rem] ${eyebrowTypographyClass}`;
+export const eyebrowTextClass = `card-text-[0.625rem] ${eyebrowTypographyClass}`;
+export const eyebrowClass = `mb-2 card-text-[0.75rem] ${eyebrowTypographyClass}`;
 
 export const emptyClass =
   'flex min-h-65 flex-col items-center justify-center border border-line bg-surface p-8 text-center text-muted [&_svg]:mb-5 [&_svg]:text-accent [&_h2]:text-foreground [&_p]:max-w-100 [&_p]:text-[0.75rem]';

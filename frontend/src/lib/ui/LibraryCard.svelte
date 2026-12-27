@@ -239,7 +239,7 @@
         />{:else}<Film size={48} />{/if}
       {#if launching}<LaunchingOverlay label={`Starting ${item.title}`} />{/if}
       {#if chip}<span
-          class={`absolute bottom-2 left-2 z-2 max-w-[calc(100%-1rem)] truncate border border-[#ffffff30] bg-[#080b10e6] px-2 py-1 text-[11px] leading-none font-semibold phone-card:card-pixels phone-card:text-[9px] ${chipClass[chip.tone]}`}
+          class={`absolute bottom-2 left-2 z-2 max-w-[calc(100%-1rem)] truncate border border-[#ffffff30] bg-[#080b10e6] px-2 py-1 card-text-[11px] leading-none font-semibold phone-card:card-pixels phone-card:text-[9px] ${chipClass[chip.tone]}`}
           data-title-chip={item.status?.state}>{chip.label}</span
         >{/if}
       {#if asVideo}<span
@@ -284,17 +284,17 @@
         >{/if}
       <div class="min-w-0 flex-1">
         {#if item.show_title}<div
-            class="mb-2 flex justify-between gap-2.5 text-[10px] tracking-[0.08em] text-muted uppercase phone-card:mb-0.75 phone-card:text-[9px]"
+            class="mb-2 flex justify-between gap-2.5 card-text-[10px] tracking-[0.08em] text-muted uppercase phone-card:mb-0.75 phone-card:text-[9px]"
           >
             {item.show_title}
           </div>{/if}
         <h3
-          class="text-[15px] leading-5 tracking-[-0.02em] phone-card:text-xs phone-card:leading-tight"
+          class="card-text-[15px] leading-[1.333] tracking-[-0.02em] phone-card:text-xs phone-card:leading-tight"
         >
           {item.title}
         </h3>
         {#if captionLine || item.ended || chip || item.virtual}<p
-            class="mt-2 mb-0 text-[11px] leading-normal text-muted phone-card:mt-0.75 phone-card:text-[10px]"
+            class="mt-2 mb-0 card-text-[11px] leading-normal text-muted phone-card:mt-0.75 phone-card:text-[10px]"
           >
             {captionLine}{#if item.ended}<StatusChip
                 dot={false}
@@ -307,7 +307,7 @@
               >{/if}
           </p>{/if}
         {#if detail}<p
-            class="mt-0.5 mb-0 text-[11px] leading-normal text-muted phone-card:text-[10px]"
+            class="mt-0.5 mb-0 card-text-[11px] leading-normal text-muted phone-card:text-[10px]"
           >
             {detail}
           </p>{/if}

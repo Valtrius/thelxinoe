@@ -71,14 +71,14 @@
   {dragging}
   {suppressClick}
   closeActionsLabel="Close track actions"
-  class={`h-[53px] ${track.available || dragging ? '' : 'opacity-50'}`}
+  class={`h-full ${track.available || dragging ? '' : 'opacity-50'}`}
   textClass="justify-center"
   titleClass="mb-0 truncate"
   onPlay={play}
   {onReorderStart}
 >
   {#snippet thumbnail()}
-    <div class="relative size-[52px] shrink-0 overflow-hidden">
+    <div class="relative size-[52px] shrink-0 self-center overflow-hidden">
       <MusicArt url={track.artwork_url} class="size-full" sizes="52px" lazy />
       {#if isPlaying && length > 0}
         <ProgressBar
@@ -90,7 +90,7 @@
     </div>
   {/snippet}
   {#snippet titleEnd()}
-    <span class="shrink-0 font-mono text-[0.6rem] text-muted"
+    <span class="shrink-0 font-mono card-text-[0.6rem] text-muted"
       >{isPlaying && length > 0
         ? `-${time(length - position)}`
         : track.duration
@@ -100,7 +100,7 @@
   {/snippet}
   {#snippet details()}
     <p
-      class="mt-0.5 mb-0 truncate pr-15 text-[0.62rem] leading-3.5 tracking-[0.08em] text-muted uppercase touch:pr-0"
+      class="mt-0.5 mb-0 truncate pr-15 card-text-[0.62rem] leading-[1.411] tracking-[0.08em] text-muted uppercase touch:pr-0"
     >
       {track.artist ?? ''}
     </p>
