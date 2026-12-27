@@ -211,6 +211,29 @@ jobs:
         with:
           name: desktop-test-evidence
           path: test-results/
+  desktop-linux:
+    runs-on: ubuntu-24.04
+    # Ubuntu 24.04's MPV is too old for the desktop app.
+    container: registry.fedoraproject.org/fedora:45
+    timeout-minutes: 60
+    steps:
+      # RPM Fusion's FFmpeg has the H.264 support Fedora leaves out.
+      - name: Install build and playback packages
+        timeout-minutes: 15
+        run: |
+          install="dnf -y --setopt=retries=10 --setopt=install_weak_deps=False install"
+          $install https://download1.rpmfusion.org/free/fedora/rpmfusion-free-release-45.noarch.rpm
+          $install --allowerasing git gcc gcc-c++ make perl-core pkgconf \
+            openssl-devel webkit2gtk4.1-devel gtk3-devel librsvg2-devel ffmpeg mpv
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26
+          cache: pnpm
+      - uses: ./.github/actions/setup-rust
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run ci:desktop
   updates-server:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
