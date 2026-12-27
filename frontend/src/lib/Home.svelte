@@ -685,7 +685,7 @@
             />{/snippet}
           {#snippet shortcuts()}{/snippet}
           {#snippet metadata()}<div
-              class="mt-3 flex items-center gap-2 text-xs text-muted"
+              class="mt-3 flex items-center gap-2 card-text-[12px] leading-[1.333] text-muted"
             >
               <PlatformIcon
                 provider={stream.provider}

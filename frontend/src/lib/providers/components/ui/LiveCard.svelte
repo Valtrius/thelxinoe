@@ -122,12 +122,12 @@
     </div>
     {#if statistics}
       <span
-        class="absolute right-2 bottom-2 border border-white/20 bg-black/75 px-2 py-1 font-mono text-[0.62rem] text-white phone-card:card-pixels phone-card:px-1.5 phone-card:py-0.75 phone-card:text-[9px]"
+        class="absolute right-2 bottom-2 border border-white/20 bg-black/75 px-2 py-1 font-mono card-text-[0.62rem] text-white phone-card:card-pixels phone-card:px-1.5 phone-card:py-0.75 phone-card:text-[9px]"
       >
         {formatViewers(statistics.viewerCount)}
       </span>
       <span
-        class={`absolute bottom-2 left-2 border bg-black/75 px-2 py-1 font-mono text-[0.62rem] phone-card:card-pixels phone-card:px-1.5 phone-card:py-0.75 phone-card:text-[9px] ${tone.label}`}
+        class={`absolute bottom-2 left-2 border bg-black/75 px-2 py-1 font-mono card-text-[0.62rem] phone-card:card-pixels phone-card:px-1.5 phone-card:py-0.75 phone-card:text-[9px] ${tone.label}`}
       >
         {elapsedTime(statistics.startedAt, liveNow())}
       </span>
@@ -145,17 +145,19 @@
         />
       {:else}
         <span
-          class={`grid size-9 shrink-0 place-items-center rounded-full border border-line bg-surface-soft text-xs ${tone.text}`}
+          class={`grid size-9 shrink-0 place-items-center rounded-full border border-line bg-surface-soft card-text-[12px] ${tone.text}`}
         >
           {displayName.slice(0, 1).toUpperCase()}
         </span>
       {/if}
       <div class="min-w-0 phone-card:card-pixels">
-        <h3 class="truncate text-sm font-semibold phone-card:text-xs">
+        <h3
+          class="truncate card-text-[14px] leading-[1.429] font-semibold phone-card:text-xs phone-card:leading-[1.333]"
+        >
           {displayName}
         </h3>
         <p
-          class="mt-1 text-xs leading-5 text-muted phone-card:mt-0.5 phone-card:text-[10px] phone-card:leading-snug"
+          class="mt-1 card-text-[12px] leading-[1.667] text-muted phone-card:mt-0.5 phone-card:text-[10px] phone-card:leading-snug"
         >
           {title}
         </p>

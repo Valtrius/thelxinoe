@@ -130,13 +130,13 @@
         <div class="group/title relative min-w-0 flex-1">
           <p
             use:trackTitleOverflow
-            class={`text-sm leading-5 font-medium ${titleClass}`}
+            class={`card-text-[14px] leading-[1.429] font-medium ${titleClass}`}
           >
             {title}
           </p>
           {#if titleTruncated && !dragging}
             <div
-              class="pointer-events-none absolute -top-1.5 -right-1.5 -left-1.5 z-30 translate-y-0.5 border border-line-strong bg-surface-strong px-2 py-1.5 text-sm leading-5 font-medium opacity-0 shadow-[0_12px_30px_var(--shadow)] transition-[opacity,translate] delay-0 duration-(--animation-duration) ease-out group-hover/title:translate-y-0 group-hover/title:opacity-100 group-hover/title:delay-750 motion-reduce:transition-none"
+              class="pointer-events-none absolute -top-1.5 -right-1.5 -left-1.5 z-30 translate-y-0.5 border border-line-strong bg-surface-strong px-2 py-1.5 card-text-[14px] leading-[1.429] font-medium opacity-0 shadow-[0_12px_30px_var(--shadow)] transition-[opacity,translate] delay-0 duration-(--animation-duration) ease-out group-hover/title:translate-y-0 group-hover/title:opacity-100 group-hover/title:delay-750 motion-reduce:transition-none"
               aria-hidden="true"
             >
               {title}

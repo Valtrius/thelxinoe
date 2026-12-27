@@ -216,8 +216,9 @@ function sidebarScalePlan(
 }
 
 // Gives the grids their final geometry. A new zoom restyles and lays out every
-// card, so `quick` scales them to it instead: nothing in a card depends on the
-// zoom it is laid out at. Returns whether a grid still has to take its zoom.
+// card, so `quick` scales them to it instead: only text at its minimum size
+// depends on the zoom, and laying it out now would cost as much as the zoom.
+// Returns whether a grid still has to take its zoom.
 function applyGridMetrics(
   grids: HTMLElement[],
   columns: number,

@@ -525,3 +525,84 @@ test('devices can be renamed from their session or remembered entry', async ({
     page.getByRole('button', { name: 'Rename Phone', exact: true }),
   ).toBeFocused();
 });
+
+test('text on small cards never shows below 9 pixels', async ({ page }) => {
+  const expectReadable = async (view: string) => {
+    const shown = await page.evaluate(() => {
+      const small: string[] = [];
+      let smallestCard = 1;
+      for (const element of document.querySelectorAll(
+        '[data-card-grid] article *, [data-youtube-watchlist-scale] *',
+      )) {
+        const text =
+          element instanceof HTMLInputElement
+            ? element.value || element.placeholder
+            : [...element.childNodes]
+                .filter((node) => node.nodeType === Node.TEXT_NODE)
+                .map((node) => node.textContent!.trim())
+                .join('');
+        if (!text || !element.checkVisibility() || element.closest('.sr-only'))
+          continue;
+        let zoom = 1;
+        for (
+          let parent: Element | null = element;
+          parent;
+          parent = parent.parentElement
+        )
+          zoom *= Number(getComputedStyle(parent).zoom);
+        smallestCard = Math.min(smallestCard, zoom);
+        const size = parseFloat(getComputedStyle(element).fontSize) * zoom;
+        if (size < 8.99) small.push(`${text}: ${size.toFixed(2)}px`);
+      }
+      return { small, smallestCard };
+    });
+    expect(shown.smallestCard, `${view} cards are reduced`).toBeLessThan(0.7);
+    expect(shown.small, view).toEqual([]);
+  };
+
+  await page.setViewportSize({ width: 1100, height: 800 });
+  await page.goto('/#home');
+  for (const name of [
+    'Home',
+    'Movies',
+    'Shows',
+    'Music',
+    'YouTube',
+    'Twitch',
+    'Kick',
+  ]) {
+    await page.getByRole('link', { name, exact: true }).click();
+    await expect(page.locator('[data-page-content]')).toHaveAttribute(
+      'data-page-phase',
+      'idle',
+    );
+    await expect(
+      page.locator('[data-card-grid] article').first(),
+    ).toBeVisible();
+    await expectReadable(name);
+    if (name !== 'Music' && name !== 'YouTube') continue;
+    const noun = name === 'Music' ? 'playlist' : 'watchlist';
+    const Noun = name === 'Music' ? 'Playlist' : 'Watchlist';
+    const open = page.getByRole('button', { name: `Open ${noun}s` });
+    if (await open.isVisible()) await open.click();
+    const sidebar = page.locator('[data-youtube-watchlist-scale]').first();
+    for (const [menu, trigger] of [
+      [`${Noun}s`, sidebar.locator('button[aria-haspopup]').first()],
+      [
+        `Sort ${noun}`,
+        sidebar.getByRole('button', { name: `Sort ${noun}`, exact: true }),
+      ],
+      [
+        `${Noun} settings`,
+        sidebar.getByRole('button', { name: `${Noun} settings`, exact: true }),
+      ],
+    ] as const) {
+      await trigger.click();
+      const dialog = sidebar.getByRole('dialog', { name: menu, exact: true });
+      await expect(dialog).toBeVisible();
+      await expectReadable(menu);
+      await page.keyboard.press('Escape');
+      await expect(dialog).toBeHidden();
+    }
+  }
+});

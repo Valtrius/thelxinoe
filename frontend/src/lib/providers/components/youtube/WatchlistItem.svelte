@@ -106,11 +106,11 @@
   );
   let thumbnailAspectRatio = $state(16 / 9);
   let moveOpen = $state(false);
-  // The status line stops before the hover buttons.
+  // The status line stops before the hover buttons while they show.
   const actionRoom = $derived(
     touchDevice.current
-      ? ''
-      : ['pr-24', 'pr-32', 'pr-40'][
+      ? undefined
+      : ['6rem', '8rem', '10rem'][
           Number((tracksVideoProgress || !!deviceCopy) && deviceCopies.active) +
             Number(destinations.length > 0)
         ],
@@ -152,14 +152,14 @@
         />{/if}
       {#if showPosition}
         <span
-          class="absolute bottom-2 left-1 border border-accent/45 bg-black/75 px-1.5 py-0.5 font-mono text-[0.6rem] text-accent"
+          class="absolute bottom-2 left-1 border border-accent/45 bg-black/75 px-1.5 py-0.5 font-mono card-text-[0.6rem] text-accent"
         >
           {formatClock(current.positionSeconds)}
         </span>
       {/if}
       {#if tracksVideoProgress && video.durationSeconds}
         <span
-          class="absolute right-1 bottom-2 border border-white/20 bg-black/75 px-1.5 py-0.5 font-mono text-[0.6rem] text-white"
+          class="absolute right-1 bottom-2 border border-white/20 bg-black/75 px-1.5 py-0.5 font-mono card-text-[0.6rem] text-white"
         >
           {isPlaying && remainingSeconds !== null
             ? `-${formatClock(remainingSeconds)}`
@@ -184,12 +184,13 @@
   {/snippet}
   {#snippet details()}
     <p
-      class="mt-0.5 truncate text-[0.62rem] tracking-[0.08em] text-muted uppercase"
+      class="mt-0.5 truncate card-text-[0.62rem] tracking-[0.08em] text-muted uppercase"
     >
       {video.channelName}
     </p>
     <span
-      class={`mt-auto min-w-0 truncate ${actionRoom} text-[0.58rem] font-bold tracking-[0.1em] uppercase ${downloadLabel && !['failed', 'interrupted'].includes(activeDownload?.status ?? '') ? 'text-success' : activeDownload?.status === 'failed' ? 'text-danger' : 'text-muted'}`}
+      style:--action-room={actionRoom}
+      class={`mt-auto min-w-0 truncate group-hover/list-item:pr-(--action-room) group-has-focus-visible/list-item:pr-(--action-room) group-has-data-[state=open]/list-item:pr-(--action-room) card-text-[0.58rem] font-bold tracking-[0.1em] uppercase ${downloadLabel && !['failed', 'interrupted'].includes(activeDownload?.status ?? '') ? 'text-success' : activeDownload?.status === 'failed' ? 'text-danger' : 'text-muted'}`}
     >
       {#if downloadReady && downloadLabel}
         <span class="inline-flex items-center gap-1">

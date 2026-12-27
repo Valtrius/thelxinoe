@@ -50,17 +50,18 @@
 {#snippet sort(list: Playlist)}
   <p class={`${eyebrowTextClass} mb-2`}>SORT BY</p>
   <div class="flex items-center gap-1 py-1.5">
-    <span class="flex-1 text-sm">Manual order</span>
+    <span class="flex-1 card-text-[0.875rem] leading-[1.429]">Manual order</span
+    >
     <button
       type="button"
-      class={`h-8 border px-2.5 text-xs ${list.sort_mode === 'manual' ? 'border-line-strong bg-accent-soft text-accent' : 'border-line text-muted hover:text-foreground'}`}
+      class={`h-8 border px-2.5 card-text-[0.75rem] ${list.sort_mode === 'manual' ? 'border-line-strong bg-accent-soft text-accent' : 'border-line text-muted hover:text-foreground'}`}
       aria-pressed={list.sort_mode === 'manual'}
       onclick={() => update(list, { sort_mode: 'manual' })}>Manual</button
     >
   </div>
   {#each sorts as [mode, label] (mode)}
     <div class="flex items-center gap-1 border-t border-line py-1.5">
-      <span class="flex-1 text-sm">{label}</span>
+      <span class="flex-1 card-text-[0.875rem] leading-[1.429]">{label}</span>
       {#each ['asc', 'desc'] as const as direction (direction)}
         {@const active =
           list.sort_mode === mode && list.sort_direction === direction}
@@ -151,7 +152,7 @@
 >
   {#snippet listCaption(list)}
     {#if !list.is_owner}<span
-        class="ml-2 max-w-24 shrink-0 truncate text-[0.62rem] text-muted"
+        class="ml-2 max-w-24 shrink-0 truncate card-text-[0.62rem] text-muted"
         >{list.owner}</span
       >{/if}
   {/snippet}

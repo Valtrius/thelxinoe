@@ -329,7 +329,7 @@ for (const { title, route, name } of [
     expectBoxes(collapsing[0], beside, ['first', 'second', 'sidebar']);
     expectBoxes(collapsing[2], collapsed, ['first', 'second', 'sidebar']);
     expect(
-      between(collapsing[1].first[3], beside.first[3], collapsed.first[3]),
+      between(collapsing[1].first[2], beside.first[2], collapsed.first[2]),
     ).toBe(true);
   });
 
@@ -561,16 +561,14 @@ test('rows show one title line and options sit on their own lines', async ({
   const row = rowsOf(sidebar).first();
   await expect(row).toBeVisible();
   await expect(row.locator('p').first()).toHaveCSS('white-space', 'nowrap');
-  const height = await row.evaluate(
+  // The title and the artist fit, a second title line would not.
+  const lines = await row.evaluate(
     (element) =>
       element.getBoundingClientRect().height /
-      Number.parseFloat(
-        getComputedStyle(
-          element.closest<HTMLElement>('[data-youtube-watchlist-scale]')!,
-        ).zoom,
-      ),
+      element.querySelector('p')!.getBoundingClientRect().height,
   );
-  expect(height).toBeLessThan(60);
+  expect(lines).toBeGreaterThan(2);
+  expect(lines).toBeLessThan(3);
 
   // The hover buttons stay clear of the track's length, on the title's line.
   await row.hover();
@@ -583,13 +581,13 @@ test('rows show one title line and options sit on their own lines', async ({
   }
 
   await button(sidebar, 'Playlist settings').click();
-  const lines = await Promise.all(
+  const options = await Promise.all(
     ['Public', 'Others can add', 'Others can remove and reorder'].map((label) =>
       sidebar.getByText(label, { exact: true }).boundingBox(),
     ),
   );
-  expect(lines[0]!.y).toBeLessThan(lines[1]!.y - lines[0]!.height);
-  expect(lines[1]!.y).toBeLessThan(lines[2]!.y - lines[1]!.height);
+  expect(options[0]!.y).toBeLessThan(options[1]!.y - options[0]!.height);
+  expect(options[1]!.y).toBeLessThan(options[2]!.y - options[1]!.height);
 });
 
 test('without playlists there is only the field to create one', async ({
@@ -907,12 +905,23 @@ test('a list of thousands renders and loads only what is near the viewport', asy
   await expect.poll(() => art.size).toBeGreaterThan(0);
   expect(art.size).toBeLessThan(60);
 
+  await settled(page);
+  const rowHeight = await list.evaluate(
+    (element, total) => element.scrollHeight / total,
+    count,
+  );
+  expect(rowHeight).toBeGreaterThan(52);
+
   // Rows fill the viewport wherever it is, zoomed or not.
   for (const fraction of [0.25, 0.5, 0.75, 1]) {
-    const expected = await list.evaluate((element, part) => {
-      element.scrollTop = (element.scrollHeight - element.clientHeight) * part;
-      return Math.floor(element.scrollTop / 53);
-    }, fraction);
+    const expected = await list.evaluate(
+      (element, [part, height]) => {
+        element.scrollTop =
+          (element.scrollHeight - element.clientHeight) * part;
+        return Math.floor(element.scrollTop / height);
+      },
+      [fraction, rowHeight] as const,
+    );
     await expect(
       list.locator(`[data-list-item-key="big-${expected}"]`),
     ).toBeVisible();
@@ -939,7 +948,7 @@ test('a list of thousands renders and loads only what is near the viewport', asy
     element.scrollTop = 0;
     return element.scrollHeight;
   });
-  expect(total).toBeGreaterThan(count * 53 * 0.99);
+  expect(total).toBeGreaterThan(count * rowHeight * 0.99);
   await expect(list.locator('[data-list-item-key="big-0"]')).toBeVisible();
   const box = (await list.boundingBox())!;
   const source = (await rows.first().boundingBox())!;

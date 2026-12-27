@@ -123,7 +123,9 @@ test('a new density takes its final geometry before its cards are laid out again
       .not.toBe(start);
     const early = await place(page);
     await settled(page);
-    expect(Math.abs((await place(page)).height - early.height)).toBeLessThan(8);
+    // Text at its minimum size only settles with the zoom.
+    const { height } = await place(page);
+    expect(Math.abs(height / early.height - 1)).toBeLessThan(0.01);
   }
 });
 
