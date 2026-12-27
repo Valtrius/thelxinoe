@@ -11,7 +11,10 @@
   import type { YoutubeVideoGroup } from '../../youtube-feed';
   import { eyebrowTextClass as eyebrowClass } from '../../../ui/styles';
   import VideoCard from './VideoCard.svelte';
+  import CardPlaceholder from '../../../ui/CardPlaceholder.svelte';
+  import { CardMounting } from '../../../card-mounting.svelte';
   import { cardAvatarSizes } from '../../../card-grid-zoom';
+  import { skipOffscreenCards } from '../../../offscreen-cards';
 
   let {
     actions,
@@ -71,6 +74,19 @@
     closeCardActions();
   });
 
+  // Where each group's videos start in the whole feed.
+  const starts = $derived.by(() => {
+    let start = 0;
+    return groups.map((group) => {
+      const first = start;
+      start += group.videos.length;
+      return first;
+    });
+  });
+  const mounting = new CardMounting(() =>
+    groups.reduce((total, group) => total + group.videos.length, 0),
+  );
+
   const trackStickyGroupHeader = createStickyGroupHeaders();
   const avatarSizes = $derived(cardAvatarSizes(cardColumns));
 
@@ -100,7 +116,7 @@
   ></button>
 {/if}
 
-{#each groups as group (group.key)}
+{#each groups as group, position (group.key)}
   <section class="pb-2">
     {#if showGroupHeaders}
       <h2
@@ -115,43 +131,48 @@
         >
       </h2>
     {/if}
-    <div class="pt-3" data-sidebar-resize="y-pos">
+    <div class="flow-root pt-3" data-sidebar-resize="y-pos">
       <div
+        use:skipOffscreenCards={{ kind: 'video', reach: mounting.reach }}
         data-card-grid
         data-sidebar-resize="media"
         data-sidebar-group
         class="grid items-stretch [contain:layout_style]"
       >
-        {#each group.videos as video (video.videoId)}
-          <div
-            data-layout-key={`youtube-video:${video.videoId}`}
-            class="h-full min-w-0"
-          >
-            <VideoCard
-              {actions}
-              {video}
-              {avatarSizes}
-              {playerReady}
-              {downloadsEnabled}
-              {fadeWatchedCards}
-              {youtubeCardShortcuts}
-              isPlaying={activeVideoIds.has(video.videoId)}
-              isLaunching={launchingVideoIds.has(video.videoId)}
-              downloadBusy={downloadBusyIds.has(video.videoId)}
-              downloadEvent={downloadProgress.get(video.videoId)}
-              {watchlists}
-              menuOpen={openMenuVideoId === video.videoId}
-              shortcutDeleteConfirming={confirmingShortcutDeleteVideoId ===
-                video.videoId}
-              onMenuToggle={() => toggleMenu(video.videoId)}
-              onShortcutDeleteRequest={() => {
-                openMenuVideoId = null;
-                confirmingShortcutDeleteVideoId = video.videoId;
-              }}
-              onShortcutDeleteCancel={() =>
-                (confirmingShortcutDeleteVideoId = null)}
-            />
-          </div>
+        {#each group.videos as video, offset (video.videoId)}
+          {@const index = starts[position] + offset}
+          {#if index < mounting.count}<div
+              data-layout-key={`youtube-video:${video.videoId}`}
+              class="h-full min-w-0"
+            >
+              <VideoCard
+                {actions}
+                {video}
+                {avatarSizes}
+                {playerReady}
+                {downloadsEnabled}
+                {fadeWatchedCards}
+                {youtubeCardShortcuts}
+                isPlaying={activeVideoIds.has(video.videoId)}
+                isLaunching={launchingVideoIds.has(video.videoId)}
+                downloadBusy={downloadBusyIds.has(video.videoId)}
+                downloadEvent={downloadProgress.get(video.videoId)}
+                {watchlists}
+                menuOpen={openMenuVideoId === video.videoId}
+                shortcutDeleteConfirming={confirmingShortcutDeleteVideoId ===
+                  video.videoId}
+                onMenuToggle={() => toggleMenu(video.videoId)}
+                onShortcutDeleteRequest={() => {
+                  openMenuVideoId = null;
+                  confirmingShortcutDeleteVideoId = video.videoId;
+                }}
+                onShortcutDeleteCancel={() =>
+                  (confirmingShortcutDeleteVideoId = null)}
+              />
+            </div>{:else}<CardPlaceholder
+              key={`youtube-video:${video.videoId}`}
+              {index}
+            />{/if}
         {/each}
       </div>
     </div>

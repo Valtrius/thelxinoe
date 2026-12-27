@@ -70,7 +70,7 @@
   data-channel-slug={channelSlug}
   data-stream-id={streamId}
   data-playing={isPlaying}
-  class={`group group/media-card relative flex h-full flex-col overflow-hidden border bg-surface shadow-card ${mediaCardMotionClass} ${isBusy ? tone.border : 'border-line hover:border-line-strong'}`}
+  class={`group group/media-card relative flex h-full flex-col overflow-hidden border bg-surface shadow-media ${mediaCardMotionClass} ${isBusy ? tone.border : 'border-line hover:border-line-strong'}`}
 >
   {#if isPlaying}
     <span

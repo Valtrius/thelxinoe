@@ -66,7 +66,10 @@
         >
       </div>{/if}
   </div>
-  <div class="min-w-0" use:scaleCardScope={{ kind: 'video', columns }}>
+  <div
+    class="flow-root min-w-0"
+    use:scaleCardScope={{ kind: 'video', columns }}
+  >
     <div
       bind:this={rail}
       data-card-grid

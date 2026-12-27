@@ -62,6 +62,7 @@ img[data-arrived] {
   --color-success: var(--success);
   --shadow-panel: 0 24px 64px var(--shadow);
   --shadow-card: 0 16px 40px var(--shadow);
+  --shadow-media: var(--media-shadow);
   --shadow-accent-glow: 0 0 12px var(--accent);
 }
 
@@ -185,6 +186,14 @@ img[data-arrived] {
   initial-value: 1;
 }
 
+/* Inheriting a value that follows the window would restyle the whole page on
+   every frame of a resize. */
+@property --workspace-height {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
 @layer base {
   :root {
     --animation-duration: 0ms;
@@ -203,6 +212,7 @@ img[data-arrived] {
     --warning: #a26706;
     --success: #16755c;
     --shadow: rgba(32, 43, 48, 0.16);
+    --media-shadow: 0 16px 40px var(--shadow);
     font-family:
       'Inter Variable',
       Inter,
@@ -234,6 +244,9 @@ img[data-arrived] {
     --warning: #f0bd68;
     --success: #75d8bc;
     --shadow: rgba(0, 0, 0, 0.52);
+    /* Unseen on a dark page, where blurring it on every paint still costs
+       WebKitGTK half of a scrolled frame. */
+    --media-shadow: 0 0 transparent;
   }
 
   @media (prefers-color-scheme: dark) {
@@ -253,6 +266,7 @@ img[data-arrived] {
       --warning: #f0bd68;
       --success: #75d8bc;
       --shadow: rgba(0, 0, 0, 0.52);
+      --media-shadow: 0 0 transparent;
     }
   }
 
@@ -299,6 +313,11 @@ img[data-arrived] {
     mask-image: linear-gradient(to bottom, black, transparent 86%);
   }
 
+  /* WebKit paints the whole window again for each new size. */
+  [data-resizing] body::before {
+    display: none;
+  }
+
   button:focus-visible,
   a:focus-visible,
   input:focus-visible,
@@ -338,6 +357,10 @@ select:not([multiple]) {
 /* These values are animated by the media layout code. */
 @utility feed-group-label {
   @apply inline-block origin-left [transform:scaleX(calc(1/var(--feed-label-scale-x)))];
+}
+
+[data-offscreen] > * {
+  display: none;
 }
 
 @utility media-card-popover {
