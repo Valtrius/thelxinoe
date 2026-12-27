@@ -69,6 +69,28 @@ test('only the cards near the screen have their content rendered', async ({
   await expect(cards.first().locator('.card-primary')).toBeHidden();
 });
 
+for (const [service, card] of [
+  ['Twitch', '[data-stream-id]'],
+  ['Kick', '[data-channel-slug]'],
+])
+  test(`${service} renders only the channels near the screen`, async ({
+    page,
+  }) => {
+    await installUiFixture(page, { section: service });
+    await installDensityData(page, { channels: 120 });
+    await page.goto('/');
+    const cards = page.locator(card);
+    await expect(cards).toHaveCount(120);
+    await expect(cards.first()).toBeVisible();
+    await expect(cards.last()).toBeHidden();
+    await page
+      .locator('[data-card-grid] > [data-layout-key]')
+      .last()
+      .scrollIntoViewIfNeeded();
+    await expect(cards.last()).toBeInViewport();
+    await expect(cards.first()).toBeHidden();
+  });
+
 test('a resize lays the cards out once it settles and keeps the reader in place', async ({
   page,
 }) => {

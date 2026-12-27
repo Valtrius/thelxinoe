@@ -38,7 +38,7 @@ export function artwork(kind, index) {
 const thumbnail = (index) =>
   `data:image/svg+xml,${encodeURIComponent(artwork('video', index))}`;
 
-export async function installDensityData(page) {
+export async function installDensityData(page, { channels = 24 } = {}) {
   await page.route('**/mock-art/**', (route) => {
     const [, kind, index] = new URL(route.request().url()).pathname
       .split('/')
@@ -146,7 +146,7 @@ export async function installDensityData(page) {
   await page.route('**/api/v1/online/twitch/feed', (route) =>
     route.fulfill({
       json: {
-        items: Array.from({ length: 24 }, (_, index) => ({
+        items: Array.from({ length: channels }, (_, index) => ({
           id: `twitch-${index}`,
           login: `channel${index}`,
           display_name: `Channel ${index + 1}`,
@@ -165,7 +165,7 @@ export async function installDensityData(page) {
       json: {
         connected: true,
         configured: true,
-        items: Array.from({ length: 24 }, (_, index) => ({
+        items: Array.from({ length: channels }, (_, index) => ({
           slug: `creator${index}`,
           display_name: `Creator ${index + 1}`,
           title: titles[index % titles.length],
