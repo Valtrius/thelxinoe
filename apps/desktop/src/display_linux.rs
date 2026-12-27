@@ -1,10 +1,15 @@
 //! Lets the window paint at its screen's refresh rate. WebKitGTK and GTK 3 both fall
 //! back to 60 Hz on their own, and GTK spends most of a 4K frame on hidden pixels.
+//! Also works around a WebKitGTK deadlock.
 use gtk::{cairo, gdk, glib, prelude::*};
 use std::{
     ffi::{c_int, c_void},
     sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant},
+};
+use webkit2gtk::{
+    UserContentInjectedFrames, UserContentManagerExt, UserStyleLevel, UserStyleSheet, WebView,
+    WebViewExt,
 };
 
 const DEFAULT_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 60);
@@ -41,6 +46,24 @@ pub fn initialize(window: &gtk::ApplicationWindow) {
         }
         glib::Propagation::Proceed
     });
+}
+
+/// WebKitGTK (2.54) freezes for good when an element gains a backdrop filter while the
+/// page scrolls: the main and scrolling threads take the same two locks in opposite order.
+/// Applies to every frame, since embedded pages share the web process.
+pub fn disable_backdrop_filters(webview: &WebView) {
+    if let Some(manager) = webview.user_content_manager() {
+        manager.add_style_sheet(&UserStyleSheet::new(
+            "*, ::before, ::after, ::backdrop {
+                -webkit-backdrop-filter: none !important;
+                backdrop-filter: none !important;
+            }",
+            UserContentInjectedFrames::AllFrames,
+            UserStyleLevel::User,
+            &[],
+            &[],
+        ));
+    }
 }
 
 /// The fields of `struct _GdkFrameTimings` up to the one set below.

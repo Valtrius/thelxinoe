@@ -442,6 +442,9 @@ fn main() {
             #[cfg(target_os = "linux")]
             if let Some(window) = app.get_webview_window("main") {
                 display_linux::initialize(&window.gtk_window()?);
+                window.with_webview(|webview| {
+                    display_linux::disable_backdrop_filters(&webview.inner());
+                })?;
             }
             Ok(())
         })
