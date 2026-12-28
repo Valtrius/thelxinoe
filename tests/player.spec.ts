@@ -471,6 +471,7 @@ async function fixture(
               viewers: 80 - i,
               updated_at: 0,
               error: null,
+              tags: ['Fun', 'Fun', 'Hiking'],
             })),
           },
         });
@@ -3261,6 +3262,7 @@ test('YouTube scrolls beneath its toolbar and Kick uses page scrolling', async (
   await expect(
     page.locator('[data-feed-content] [data-card-grid] > *'),
   ).toHaveCount(80);
+  await expect(page.getByText('#Fun', { exact: false })).toHaveCount(80);
   const feed = page.locator('[data-feed-content]');
   const initial = (await feed.boundingBox())!.y;
   await workspace.evaluate((element) => {
