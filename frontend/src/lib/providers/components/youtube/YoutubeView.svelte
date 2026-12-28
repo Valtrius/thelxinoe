@@ -30,7 +30,6 @@
     YoutubeCardShortcut,
     YoutubeDownload,
     YoutubeDownloadEvent,
-    YoutubeFeedQuery,
     YoutubeGrouping,
     YoutubeProgressUpdate,
     YoutubeVideo,
@@ -42,6 +41,9 @@
   import {
     validWatchStates as allWatchStates,
     parseYoutubeFeedPreferences,
+    youtubeFeedPreferencesKey,
+    youtubeFeedQuery,
+    youtubeFeedSearch,
   } from '../../youtube-feed-preferences';
   import { youtubeVideoIdFromInput } from '../../youtube-video-input';
   import Button from '../../../ui/Button.svelte';
@@ -123,18 +125,13 @@
     onYoutubeCardShortcutsChanged: onYoutubeCardShortcutsChanged,
   });
 
-  const feedPreferencesKey = 'youtube-feed-layout';
   const watchlistSidebarKey = 'youtube-watchlist-sidebar-open';
   const initialPreferences = parseYoutubeFeedPreferences(
-    preferences.getItem(feedPreferencesKey),
+    preferences.getItem(youtubeFeedPreferencesKey),
   );
 
   let filters = $state(initialPreferences);
-  let search = $state(
-    youtubeVideoIdFromInput(initialPreferences.searchText)
-      ? ''
-      : initialPreferences.searchText.trim(),
-  );
+  let search = $state(youtubeFeedSearch(initialPreferences.searchText));
 
   let error = $state<AppError | null>(null);
   let connecting = $state(false);
@@ -267,21 +264,7 @@
         return 'Google sign-in failed';
     }
   });
-  const feedQuery = $derived<YoutubeFeedQuery>({
-    search,
-    watchStates: filters.watchStates,
-    includeShorts: filters.showShorts,
-    includeLive: filters.showLive,
-    includeLiveReplays: filters.showLiveReplays,
-    includeUpcoming: filters.showUpcoming,
-    channelId: filters.channelId || null,
-    durationFilter: filters.durationFilter,
-    publishedFilter: filters.publishedFilter,
-    sortField: filters.sortField,
-    sortDirection: filters.sortDirection,
-    grouping: filters.grouping,
-    downloadFilter: filters.downloadFilter,
-  });
+  const feedQuery = $derived(youtubeFeedQuery(filters, search));
   const feedKey = $derived(
     `${account?.externalUserId ?? 'disconnected'}:${JSON.stringify(feedQuery)}`,
   );
@@ -303,7 +286,7 @@
   const quotaReset = $derived(localDateTime(syncStatus.quotaPausedUntil));
 
   $effect(() => {
-    const serialized = $preferences[feedPreferencesKey];
+    const serialized = $preferences[youtubeFeedPreferencesKey];
     if (serialized)
       untrack(() => {
         const remote = parseYoutubeFeedPreferences(serialized);
@@ -323,7 +306,7 @@
   $effect(() => {
     const value = filters.searchText;
     const timeout = window.setTimeout(
-      () => (search = youtubeVideoIdFromInput(value) ? '' : value.trim()),
+      () => (search = youtubeFeedSearch(value)),
       250,
     );
     return () => window.clearTimeout(timeout);
@@ -331,7 +314,7 @@
 
   $effect(() => {
     preferences.setItem(
-      feedPreferencesKey,
+      youtubeFeedPreferencesKey,
       JSON.stringify({
         searchText: directVideoId ? '' : filters.searchText,
         watchStates: filters.watchStates,

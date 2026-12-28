@@ -29,6 +29,7 @@
     YoutubeProgressUpdate,
     YoutubeDownloadEvent,
   } from './types';
+  import { startFeed } from './feed-reads';
   import { createYoutubeWatchlists } from './youtube-watchlist-controller.svelte';
   import { showToast, clearToasts } from './toasts';
   import Notice from '../ui/Notice.svelte';
@@ -80,6 +81,7 @@
   const accountRequests = new LatestRequest();
   let lastSnapshot = '';
   let forceData = false;
+  let watchlistsStarted = false;
   let reads: RefreshTask | undefined;
   const load = () => reads?.refresh() ?? Promise.resolve();
   let refreshAfter = 0;
@@ -103,7 +105,8 @@
       return;
     }
     dataRevision++;
-    void watchlistController.loadWatchlists();
+    if (watchlistsStarted) watchlistsStarted = false;
+    else void watchlistController.loadWatchlists();
   }
   const rawAccount = $derived(
     provider === 'kick' ? null : accounts[provider as 'youtube' | 'twitch'],
@@ -259,6 +262,9 @@
     reads = task;
     untrack(() => {
       forceData = true;
+      if (provider !== 'kick' && !document.hidden) startFeed(provider);
+      watchlistsStarted = provider === 'youtube' && !document.hidden;
+      if (watchlistsStarted) void watchlistController.loadWatchlists();
       task.start();
     });
     return () => {
