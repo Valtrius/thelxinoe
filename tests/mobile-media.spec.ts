@@ -127,6 +127,10 @@ test('mobile watchlists stay below pinned playback and preserve the desktop side
             )),
       )
       .toBeCloseTo(0, 0);
+    // Cards are only stretched until the resize settles.
+    await expect
+      .poll(() => grid.evaluate((element) => element.style.scale))
+      .toBe('');
     const feedBounds = await grid.boundingBox();
     await open.click();
     await expect(drawer).toBeVisible();
