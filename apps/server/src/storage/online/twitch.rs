@@ -89,8 +89,14 @@ pub(super) async fn clear(
 pub(super) async fn feed(
     db: &Database,
     p: thelxinoe_core::Principal,
-) -> anyhow::Result<Vec<Value>> {
-    db.read("online.twitch.feed", move|db|Ok(db.prepare("SELECT channel_id,login,display_name,title,category,viewers,started_at,thumbnail_url,profile_image_url FROM twitch_streams WHERE user_id=?1 AND active=1 ORDER BY viewers DESC,login LIMIT 1000")?.query_map([p.user.id],stream)?.collect::<rusqlite::Result<Vec<_>>>()?)).await
+    offset: u32,
+    limit: u32,
+) -> anyhow::Result<(i64, Vec<Value>)> {
+    db.read("online.twitch.feed", move|db|{
+        let total=db.query_row("SELECT COUNT(*) FROM twitch_streams WHERE user_id=?1 AND active=1",[&p.user.id],|r|r.get(0))?;
+        let items=db.prepare("SELECT channel_id,login,display_name,title,category,viewers,started_at,thumbnail_url,profile_image_url FROM twitch_streams WHERE user_id=?1 AND active=1 ORDER BY viewers DESC,login LIMIT ?2 OFFSET ?3")?.query_map(params![p.user.id,limit,offset],stream)?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok((total,items))
+    }).await
 }
 
 pub(super) async fn credential(

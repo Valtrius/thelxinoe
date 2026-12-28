@@ -141,6 +141,7 @@
   itemKey={(track) => track.id}
   canReorder={playlists.canReorder}
   rowHeight={53}
+  more={() => void playlists.more().catch(() => {})}
   canDelete={(list) => list.is_owner}
   sortMenu={selected?.can_edit ? sort : undefined}
   settingsMenu={selected?.is_owner ? settings : undefined}

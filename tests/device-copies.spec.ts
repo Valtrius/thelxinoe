@@ -339,7 +339,7 @@ test('a watchlist saves its videos in order, after the ones already saved', asyn
 test('individual and bulk watchlist saves use the files the server can supply', async ({
   page,
 }) => {
-  await page.route('**/api/v1/online/youtube/watchlists', async (route) => {
+  await page.route('**/api/v1/online/youtube/watchlists?*', async (route) => {
     const lists = await (await route.fetch()).json();
     const [missing, ready, live, upcoming] = lists[0].items;
     for (const item of [missing, ready])

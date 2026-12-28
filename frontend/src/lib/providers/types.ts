@@ -122,6 +122,8 @@ export interface YoutubeWatchlist {
   sortDirection: YoutubeSortDirection;
   createdAt: string;
   updatedAt: string;
+  /** Its items only name their videos. */
+  partial?: boolean;
   items: YoutubeWatchlistItem[];
 }
 

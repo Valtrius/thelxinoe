@@ -1,5 +1,6 @@
 import type { Page, WebSocketRoute } from '@playwright/test';
 import { current } from './versions';
+import { apiVersion } from '../../frontend/api-version.mjs';
 import { serviceView } from '../../scripts/mock/service-view.mjs';
 import {
   acceptsProviderPreferences,
@@ -202,7 +203,7 @@ export async function installUiFixture(
       writes.push({ path, method, body });
     const json = (value: unknown) => route.fulfill({ json: value });
     if (path === '/admin/tools') return json({ items: [], supported: false });
-    if (path === '/health') return json({ api_version: 1 });
+    if (path === '/health') return json({ api_version: apiVersion() });
     if (path === '/online/providers')
       return json({ youtube: true, twitch: true, kick: true });
     if (path === '/seerr/status') return json({ configured: false });

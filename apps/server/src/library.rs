@@ -150,6 +150,9 @@ pub struct Browse {
     #[serde(default)]
     offset: u32,
     limit: Option<u32>,
+    /// Leaves out what only an item's own page shows.
+    #[serde(default)]
+    brief: bool,
 }
 #[derive(Clone, Copy, Default, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -198,6 +201,7 @@ pub async fn browse(
         return Ok(Json(titles(&state, &p, &kind, input).await?));
     }
     let limit = input.limit.unwrap_or(PAGE);
+    let brief = input.brief;
     let (mut items, total) = storage::browse(&state.db, input, limit).await?;
     let grant = crate::grants::artwork(&state, &p).await?;
     decorate_cards_with(
@@ -215,6 +219,12 @@ pub async fn browse(
     )
     .await?;
     items.retain(visible_in_library);
+    if brief {
+        for item in &mut items {
+            item["metadata"] = json!({});
+            item["overview"] = Value::Null;
+        }
+    }
     Ok(Json(json!({"items":items,"total":total})))
 }
 
@@ -516,13 +526,15 @@ async fn present_cards(
     Ok(metadata)
 }
 
-/// A playlist's tracks in their manual order, as the catalog lists them.
+/// A playlist's tracks from `offset` on in their manual order, as the catalog lists them.
 pub(crate) async fn playlist_tracks(
     state: &AppState,
     p: &thelxinoe_core::Principal,
     playlist: String,
+    offset: u32,
+    limit: Option<u32>,
 ) -> Result<Vec<Value>> {
-    let mut items = storage::playlist_tracks(&state.db, playlist).await?;
+    let mut items = storage::playlist_tracks(&state.db, playlist, offset, limit).await?;
     let grant = crate::grants::artwork(state, p).await?;
     decorate_cards_with(state, p, &mut items.iter_mut().collect::<Vec<_>>(), &grant).await?;
     Ok(items)
@@ -815,6 +827,7 @@ mod presentation_tests {
             ] {
                 db.execute("INSERT INTO media(id,root_id,kind,parent_id,evidence_key,title,sort_number,created_at) VALUES (?1,'root',?2,?3,?1,?1,?4,?5)",rusqlite::params![id,kind,parent,sort,created])?;
             }
+            db.execute(r#"UPDATE media SET metadata='{"overview":"Biography"}' WHERE id='artist'"#, [])?;
             // A second edition of t1 counts once in the totals, as its row does.
             for (file, media, duration) in [("f1", "t1", "200.5"), ("f1b", "t1", "300"), ("f2", "t2", "100"), ("f3", "t3", "60")] {
                 let probe = serde_json::json!({"format":{"duration":duration},"streams":[{"codec_type":"audio","codec_name":"flac","sample_rate":"44100","bits_per_raw_sample":"16"}]}).to_string();
@@ -828,6 +841,11 @@ mod presentation_tests {
         assert_eq!(artist["album_count"], 2);
         assert_eq!(artist["track_count"], 3);
         assert_eq!(artist["duration"], 360.5);
+        assert_eq!(artist["overview"], "Biography");
+        let brief = list("/api/v1/catalog?kind=artist&brief=true").await.2["items"][0].clone();
+        assert_eq!(brief["track_count"], 3);
+        assert_eq!(brief["overview"], Value::Null);
+        assert_eq!(brief["metadata"], serde_json::json!({}));
         let albums = list("/api/v1/catalog?parent=artist&sort=added&order=desc")
             .await
             .2;

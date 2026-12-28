@@ -236,7 +236,12 @@ fn order_by(input: &Browse) -> String {
 
 /// A playlist's tracks in their manual order, without what only their own page shows, so a
 /// long playlist stays a small response.
-pub(super) async fn playlist_tracks(db: &Database, playlist: String) -> anyhow::Result<Vec<Value>> {
+pub(super) async fn playlist_tracks(
+    db: &Database,
+    playlist: String,
+    offset: u32,
+    limit: Option<u32>,
+) -> anyhow::Result<Vec<Value>> {
     db.read("library.playlist_tracks", move |db| {
         const TITLE: &str =
             "COALESCE(json_extract(?.metadata,'$.title'),json_extract(?.metadata,'$.name'),?.title)";
@@ -249,13 +254,13 @@ pub(super) async fn playlist_tracks(db: &Database, playlist: String) -> anyhow::
             FROM playlist_items i JOIN media m ON m.id=i.media_id
             LEFT JOIN media album ON album.id=m.parent_id
             LEFT JOIN media artist ON artist.id=album.parent_id
-            WHERE i.playlist_id=?1 ORDER BY i.position",
+            WHERE i.playlist_id=?1 ORDER BY i.position LIMIT ?2 OFFSET ?3",
             title("m"),
             title("album"),
             title("artist"),
         ))?;
         Ok(query
-            .query_map([playlist], |r| {
+            .query_map((playlist, limit.map_or(-1, i64::from), offset), |r| {
                 let mut item = music_row(r)?;
                 item["added_at"] = json!(r.get::<_, i64>(15)?);
                 Ok(item)

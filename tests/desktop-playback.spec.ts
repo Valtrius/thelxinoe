@@ -85,7 +85,7 @@ async function desktopFixture(page: Page) {
     };
   }, current);
   // Next up cards play on a click.
-  await page.route('**/api/v1/me/home', (route) =>
+  await page.route('**/api/v1/me/home?*', (route) =>
     route.fulfill({
       json: {
         continue_watching: [],

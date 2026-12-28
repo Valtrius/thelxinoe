@@ -27,16 +27,15 @@
     setWatched,
     type Episode,
     type Season,
+    type SeasonSummary,
   } from './catalog';
   import {
     phase,
     seasonFiles,
-    seasonToOpen,
     shown,
     summarize,
     type EpisodeFilter,
     type SeasonFiles,
-    type SeasonSummary,
   } from './episodes';
   import { searchEpisodes } from './sonarr';
 
@@ -49,6 +48,7 @@
     timezone,
     focusSeason,
     focusEpisode,
+    open,
     play,
     changed,
   }: {
@@ -62,6 +62,8 @@
     timezone: string;
     focusSeason?: number | null;
     focusEpisode?: string | null;
+    /** Reads the episodes of a season into `seasons`. */
+    open: (season: number) => Promise<void>;
     play: (episode: Episode, fileId?: string) => void;
     changed: () => void;
   } = $props();
@@ -69,6 +71,8 @@
   const panelMotion = new RowMotion();
   const listMotion = new RowMotion();
   let selected = $state<number | null>(null),
+    // The tab chosen while its episodes are read; the other season stays until then.
+    choosing = $state<number | null>(null),
     busy = $state<string | null>(null),
     // Watched toggles show immediately; the reloaded seasons replace them.
     toggled = $state<Record<string, boolean>>({}),
@@ -82,23 +86,34 @@
   const watched = (episode: Episode) =>
     (episode.id ? toggled[episode.id] : undefined) ?? episode.watched;
   const label = (episode: Episode) => episodeLabel(episode.title, show);
-  const view = $derived(
-    seasons.map((entry: Season) => ({
-      ...entry,
-      episodes: entry.episodes.map((episode) => ({
-        ...episode,
-        watched: watched(episode),
-      })),
-    })),
-  );
-  const summaries = $derived(
-    new Map<number, SeasonSummary>(
-      view.map((entry: Season) => [entry.number, summarize(entry)]),
+  type OpenSeason = Season & { episodes: Episode[] };
+  const view = $derived<OpenSeason[]>(
+    seasons.flatMap((entry: Season) =>
+      entry.episodes
+        ? [
+            {
+              ...entry,
+              episodes: entry.episodes.map((episode) => ({
+                ...episode,
+                watched: watched(episode),
+              })),
+            },
+          ]
+        : [],
     ),
   );
-  const season = $derived<Season | undefined>(
-    view.find((entry: Season) => entry.number === selected) ?? view[0],
+  const summaries = $derived(
+    new Map<number, SeasonSummary>([
+      ...seasons.map((entry: Season) => [entry.number, entry.summary] as const),
+      ...view.map(
+        (entry) => [entry.number, summarize(entry.episodes)] as const,
+      ),
+    ]),
   );
+  const season = $derived(
+    view.find((entry) => entry.number === selected) ?? view[0],
+  );
+  const chosen = $derived(choosing ?? season?.number);
   const summary = $derived(season && summaries.get(season.number));
   const library = $derived(
     season?.episodes.filter((episode: Episode) => episode.id) ?? [],
@@ -121,7 +136,7 @@
     dateFormat('en', { timeZone: timezone, year: 'numeric' }).format(
       new Date(seconds * 1000),
     );
-  const first = (entry: Season) =>
+  const first = (entry: OpenSeason) =>
     entry.episodes
       .map((episode) => episode.air_date)
       .filter((date): date is number => date !== null)
@@ -153,12 +168,13 @@
       if (
         focus != null &&
         focus !== applied &&
-        seasons.some((s: Season) => s.number === focus)
+        view.some((s) => s.number === focus)
       ) {
         selected = focus;
         applied = focus;
-      } else if (!seasons.some((s: Season) => s.number === selected))
-        selected = seasonToOpen(seasons);
+      } else if (!view.some((s) => s.number === selected))
+        selected = view[0]?.number ?? null;
+      if (view.some((s) => s.number === choosing)) reveal(choosing!);
     });
   });
   // The opened season stays inside the strip, which scrolls without moving the page.
@@ -173,7 +189,7 @@
       Math.ceil(Math.max(0, right - strip.right));
   }
   $effect(() => {
-    void selected;
+    void chosen;
     void tick().then(revealTab);
   });
   $effect(() => {
@@ -194,7 +210,7 @@
 
   // "Up to here" also covers earlier seasons, which can wait for the reload.
   function showWatched(media: string, value: boolean, through = false) {
-    const marked = view.flatMap((entry: Season) => {
+    const marked = view.flatMap((entry) => {
       if (entry.id === media) return entry.episodes;
       const episode = entry.episodes.find((item) => item.id === media);
       if (!episode) return [];
@@ -275,7 +291,23 @@
   }
 
   function choose(number: number) {
-    if (number === season?.number) return;
+    if (number === chosen) return;
+    choosing = number;
+    if (view.some((s) => s.number === number)) reveal(number);
+    void open(number).catch((caught) => {
+      if (choosing !== number) return;
+      choosing = null;
+      showToast({
+        key: `season:${series}`,
+        tone: 'error',
+        title: seasons.find((s: Season) => s.number === number)?.title ?? show,
+        message: String(caught),
+      });
+    });
+  }
+  function reveal(number: number) {
+    choosing = null;
+    if (number === selected) return;
     void panelMotion.commit(
       () => {
         listMotion.settle();
@@ -288,7 +320,7 @@
   // Arrow keys move between season tabs, as in any tab list.
   function navigate(event: KeyboardEvent) {
     const order = seasons.map((s: Season) => s.number);
-    const index = season ? order.indexOf(season.number) : -1;
+    const index = chosen === undefined ? -1 : order.indexOf(chosen);
     const target =
       event.key === 'ArrowRight'
         ? order[(index + 1) % order.length]
@@ -308,7 +340,7 @@
   }
 </script>
 
-{#if view.length}
+{#if seasons.length}
   <section class="mt-9" aria-label="Seasons">
     <div
       bind:this={tabs}
@@ -318,19 +350,19 @@
       tabindex="-1"
       onkeydown={navigate}
     >
-      {#each view as entry (entry.number)}
+      {#each seasons as entry (entry.number)}
         {@const counts = summaries.get(entry.number)!}
         {@const files = seasonFiles(counts)}
         {@const Icon = fileBadges[files].icon}
         <button
           id={`${ids}-tab-${entry.number}`}
           role="tab"
-          aria-selected={entry.number === season?.number}
+          aria-selected={entry.number === chosen}
           aria-controls={`${ids}-panel`}
-          tabindex={entry.number === season?.number ? 0 : -1}
+          tabindex={entry.number === chosen ? 0 : -1}
           class={[
             'grid shrink-0 gap-2 border-b-2 px-4 pt-2 pb-2.5 text-xs font-semibold transition-colors hover:text-foreground',
-            entry.number === season?.number
+            entry.number === chosen
               ? 'border-accent text-accent'
               : 'border-transparent text-muted',
           ]}
@@ -340,9 +372,7 @@
           ><span
             class={[
               'flex items-center gap-2',
-              files === 'empty' &&
-                entry.number !== season?.number &&
-                'opacity-60',
+              files === 'empty' && entry.number !== chosen && 'opacity-60',
             ]}
             >{entry.title}<span
               aria-hidden="true"

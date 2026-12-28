@@ -10,7 +10,7 @@ use crate::{
 };
 use axum::{
     Json, Router,
-    extract::State,
+    extract::{Query, State},
     http::HeaderMap,
     routing::{get, post},
 };
@@ -227,10 +227,21 @@ async fn disconnect(State(state): State<AppState>, headers: HeaderMap) -> Result
 async fn delete_data(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Value>> {
     clear(&state, &headers, true).await
 }
-async fn feed(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Value>> {
+#[derive(Deserialize)]
+struct FeedQuery {
+    #[serde(default)]
+    offset: u32,
+    limit: Option<u32>,
+}
+async fn feed(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<FeedQuery>,
+) -> Result<Json<Value>> {
     let p = security::principal(&state, &headers).await?;
-    let rows = storage::feed(&state.db, p).await?;
-    Ok(Json(json!({"items":rows})))
+    let limit = query.limit.unwrap_or(1000).min(1000);
+    let (total, rows) = storage::feed(&state.db, p, query.offset, limit).await?;
+    Ok(Json(json!({"items":rows,"total":total})))
 }
 /// A Twitch login from a channel name or its twitch.tv URL.
 pub(super) fn login(input: &str) -> Result<String> {

@@ -565,7 +565,7 @@ fn seasons_merge_library_and_sonarr_episodes_with_specials_last() {
         NOW,
         "grant",
     );
-    let seasons = value["seasons"].as_array().unwrap();
+    let seasons = &value;
     assert_eq!(
         seasons
             .iter()
@@ -639,25 +639,21 @@ fn seasons_merge_library_and_sonarr_episodes_with_specials_last() {
         "grant",
     );
     assert_eq!(
-        user["seasons"][2]["episodes"][0]["status"],
+        user[2]["episodes"][0]["status"],
         json!({"state":"unavailable"})
     );
-    assert!(user["seasons"][0]["status"].get("monitored").is_none());
+    assert!(user[0]["status"].get("monitored").is_none());
     // Sonarr's identities and files are for administrators.
-    assert!(
-        user["seasons"][0]["episodes"][0]
-            .get("manager_id")
-            .is_none()
-    );
-    assert!(user["seasons"][0]["episodes"][0].get("file").is_none());
+    assert!(user[0]["episodes"][0].get("manager_id").is_none());
+    assert!(user[0]["episodes"][0].get("file").is_none());
     assert_eq!(
-        user["seasons"][0]["episodes"][0]["stills"][0],
+        user[0]["episodes"][0]["stills"][0],
         episodes[0]["stills"][0]
     );
     let local = seasons_value(None, &library, false, NOW, "grant");
-    assert_eq!(local["seasons"].as_array().unwrap().len(), 2);
-    assert_eq!(local["seasons"][0]["status"], Value::Null);
-    assert_eq!(local["seasons"][1]["title"], "Specials");
+    assert_eq!(local.len(), 2);
+    assert_eq!(local[0]["status"], Value::Null);
+    assert_eq!(local[1]["title"], "Specials");
 }
 
 #[test]
@@ -1776,6 +1772,21 @@ async fn browse_detail_seasons_and_lookup_expose_cached_status() {
     assert_eq!(first[1]["status"], json!({"state":"unavailable"}));
     assert_eq!(first[2]["id"], Value::Null);
     assert_eq!(list[2]["id"], "specials");
+    let opened = get("/api/v1/catalog/show/seasons?open=2".into(), alice.clone()).await;
+    assert_eq!(opened.2["seasons"][0]["episodes"], Value::Null);
+    assert_eq!(
+        opened.2["seasons"][0]["summary"]["total"],
+        first.as_array().unwrap().len()
+    );
+    assert_eq!(opened.2["seasons"][1]["episodes"], list[1]["episodes"]);
+    // Only the watched episode has a file, so Play restarts it.
+    let resumed = get(
+        "/api/v1/catalog/show/seasons?open=next".into(),
+        alice.clone(),
+    )
+    .await;
+    assert_eq!(resumed.2["next"], first[0]);
+    assert_eq!(resumed.2["seasons"][0]["episodes"], *first);
     let bob_seasons = get("/api/v1/catalog/show/seasons".into(), bob.clone()).await;
     assert_eq!(bob_seasons.2["seasons"][0]["episodes"][0]["watched"], false);
     assert_eq!(bob_seasons.2["seasons"][0]["status"]["monitored"], true);

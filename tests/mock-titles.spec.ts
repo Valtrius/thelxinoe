@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { hold } from './helpers/touch';
+import { openedSeasons } from '../scripts/mock/seasons.mjs';
 
 test.beforeEach(async ({ request }) => {
   await request.post('/__mock/reset');
@@ -995,7 +996,7 @@ test('a season opened past the end of a long strip scrolls into it, not the page
 }) => {
   const errors = track(page);
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.route('**/api/v1/catalog/show-0/seasons', async (route) => {
+  await page.route('**/api/v1/catalog/show-0/seasons?*', async (route) => {
     const response = await route.fetch();
     const [first] = (await response.json()).seasons;
     const seasons = Array.from({ length: 14 }, (_, index) => ({
@@ -1009,7 +1010,8 @@ test('a season opened past the end of a long strip scrolls into it, not the page
         position: null,
       })),
     }));
-    await route.fulfill({ response, json: { seasons } });
+    const open = new URL(route.request().url()).searchParams.get('open');
+    await route.fulfill({ response, json: openedSeasons(seasons, open) });
   });
   await page.goto('/#library/shows/show-0');
   const tab = page.getByRole('tab', { name: 'Season 12', exact: true });
@@ -1358,5 +1360,38 @@ test('the last episode keeps its credits skip, and automatic credits skips go to
       'episode-5',
       'episode-6',
     ]);
+  expect(errors).toEqual([]);
+});
+
+test('a season reads its episodes when its tab is chosen', async ({ page }) => {
+  const errors = track(page);
+  const reads: (string | null)[] = [];
+  page.on('request', (request) => {
+    const url = new URL(request.url());
+    if (url.pathname.endsWith('/seasons'))
+      reads.push(url.searchParams.get('open'));
+  });
+  await page.goto('/#library/shows/show-0');
+  const tab = (name: string) => page.getByRole('tab', { name, exact: false });
+  const episodes = (season: number) =>
+    page.getByRole('list', { name: `Season ${season} episodes` });
+  await expect(episodes(1)).toBeVisible();
+  expect(reads).toEqual(['next']);
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route('**/seasons?open=2', async (route) => {
+    await held;
+    await route.continue();
+  });
+  // The tab answers at once, and the season shown stays until the other arrives.
+  await tab('Season 2').click();
+  await expect(tab('Season 2')).toHaveAttribute('aria-selected', 'true');
+  await expect(episodes(1)).toBeVisible();
+  release();
+  await expect(episodes(2)).toBeVisible();
+  // Read once, a season opens again by itself.
+  await tab('Season 1').click();
+  await expect(episodes(1)).toBeVisible();
+  expect(reads).toEqual(['next', '2']);
   expect(errors).toEqual([]);
 });

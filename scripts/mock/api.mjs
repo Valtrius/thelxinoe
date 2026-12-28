@@ -17,6 +17,7 @@ import { playbackApi } from './playback.mjs';
 import { deviceCopiesApi } from './device-copies.mjs';
 import { scenarioSeed, serviceAttention } from './scenarios.mjs';
 import { waitForServerAction } from './timing.mjs';
+import { apiVersion } from '../../frontend/api-version.mjs';
 
 export function createMockState() {
   const library = librarySeed();
@@ -333,7 +334,7 @@ export async function installMockApi(page, currentState, events) {
       },
     };
     await waitForServerAction(s, c);
-    if (path === '/health') return c.json({ api_version: 1 });
+    if (path === '/health') return c.json({ api_version: apiVersion() });
     if (path === '/setup') return c.json({ setup_required: false });
     if (path === '/timezones')
       return c.json({

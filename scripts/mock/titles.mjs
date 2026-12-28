@@ -1,4 +1,5 @@
 import { art, now, viewer } from './data.mjs';
+import { openedSeasons } from './seasons.mjs';
 
 const day = 86400;
 
@@ -577,21 +578,20 @@ export async function titlesApi(s, c) {
         : null;
     if (!show) return fail(404, 'Show not found');
     const admin = viewer(s).role === 'admin';
-    return json({
-      seasons: seasonsOf(s, show).map(({ episodes, ...season }) => ({
-        ...season,
-        status: collapse(aggregate(episodes), admin),
-        episodes: episodes.map((episode) => {
-          const shown = { ...episode };
-          delete shown.raw;
-          if (!admin) {
-            delete shown.manager_id;
-            delete shown.file;
-          }
-          return { ...shown, status: collapse(episodeStatus(episode), admin) };
-        }),
-      })),
-    });
+    const listed = seasonsOf(s, show).map(({ episodes, ...season }) => ({
+      ...season,
+      status: collapse(aggregate(episodes), admin),
+      episodes: episodes.map((episode) => {
+        const shown = { ...episode };
+        delete shown.raw;
+        if (!admin) {
+          delete shown.manager_id;
+          delete shown.file;
+        }
+        return { ...shown, status: collapse(episodeStatus(episode), admin) };
+      }),
+    }));
+    return json(openedSeasons(listed, query.get('open')));
   }
   return false;
 }

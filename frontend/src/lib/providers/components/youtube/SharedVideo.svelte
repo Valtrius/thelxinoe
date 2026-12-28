@@ -60,7 +60,7 @@
   // Several lists ask where the video goes; Watch Later alone takes it.
   async function offer() {
     try {
-      const watchlists = await api.youtubeWatchlists();
+      const watchlists = await api.youtubeWatchlists('none');
       if (watchlists.length > 1) choices = watchlists;
       else await add(watchlists[0]);
     } catch (caught) {

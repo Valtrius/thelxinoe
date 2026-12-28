@@ -153,7 +153,16 @@ pub async fn next_episode(
         .map(|e| json!({"id":e.id,"title":e.title,"show":e.show,"season":e.season,"number":e.number}));
     Ok(Json(json!({ "next": next })))
 }
-pub async fn home(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Value>> {
+#[derive(Deserialize)]
+pub struct Shelves {
+    /// How many cards each shelf holds at most.
+    pub limit: Option<usize>,
+}
+pub async fn home(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<Shelves>,
+) -> Result<Json<Value>> {
     let p = security::principal(&state, &headers).await?;
     let mut home = home_for(&state, &p).await?;
     let mut items = home
@@ -161,7 +170,10 @@ pub async fn home(State(state): State<AppState>, headers: HeaderMap) -> Result<J
         .into_iter()
         .flat_map(|shelves| shelves.values_mut())
         .filter_map(Value::as_array_mut)
-        .flat_map(|items| items.iter_mut())
+        .flat_map(|shelf| {
+            shelf.truncate(query.limit.unwrap_or(usize::MAX));
+            shelf.iter_mut()
+        })
         .collect::<Vec<_>>();
     let grant = crate::grants::artwork(&state, &p).await?;
     crate::library::decorate_cards_with(&state, &p, &mut items, &grant).await?;
@@ -230,5 +242,8 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(home["next_up"][0]["id"], "second");
         assert_eq!(home["next_up"][0]["duration"], 1500.5);
+        let path = "/api/v1/me/home?limit=0";
+        let home = call(&state, path, "GET", json!(null), &cookie).await.2;
+        assert_eq!(home["next_up"], json!([]));
     }
 }

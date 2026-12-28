@@ -260,7 +260,7 @@ for (const { owner, item, left } of [
     await open(page);
     await filter(page, /^Unwatched 4/).click();
     await more(page, owner).click();
-    const reload = page.waitForResponse('**/seasons');
+    const reload = page.waitForResponse('**/seasons?*');
     await pauseAnimations(page);
     await page.getByRole('menuitem', { name: item, exact: true }).click();
     const { copies, layer } = list(page);
@@ -287,7 +287,7 @@ test('a refresh that changes the height of the list stops holding it', async ({
   await watched(page, 'First Contact').click();
   await expect(filter(page, /^Unwatched 3/)).toBeVisible();
   const gate = responseGate();
-  await page.route('**/seasons', async (route) => {
+  await page.route('**/seasons?*', async (route) => {
     const response = await route.fetch();
     const json = await response.json();
     const [season] = json.seasons;

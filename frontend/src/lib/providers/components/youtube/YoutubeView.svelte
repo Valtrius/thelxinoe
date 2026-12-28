@@ -42,6 +42,7 @@
     validWatchStates as allWatchStates,
     parseYoutubeFeedPreferences,
     youtubeFeedPreferencesKey,
+    youtubeWatchlistSidebarKey,
     youtubeFeedQuery,
     youtubeFeedSearch,
   } from '../../youtube-feed-preferences';
@@ -125,7 +126,6 @@
     onYoutubeCardShortcutsChanged: onYoutubeCardShortcutsChanged,
   });
 
-  const watchlistSidebarKey = 'youtube-watchlist-sidebar-open';
   const initialPreferences = parseYoutubeFeedPreferences(
     preferences.getItem(youtubeFeedPreferencesKey),
   );
@@ -137,7 +137,7 @@
   let connecting = $state(false);
   let syncing = $state(false);
   let desktopWatchlistSidebarOpen = $state(
-    preferences.getItem(watchlistSidebarKey) === 'true',
+    preferences.getItem(youtubeWatchlistSidebarKey) === 'true',
   );
   let mobileWatchlistOpen = $state(false);
   const watchlistSidebarOpen = $derived(
@@ -152,6 +152,17 @@
   });
   $effect(() => {
     if (!compactViewport.current) mobileWatchlistOpen = false;
+  });
+  const watchlistUnread = $derived(
+    watchlistSidebarOpen &&
+      !!watchlistController.watchlists.find(
+        ({ id }) => id === watchlistController.selectedWatchlistId,
+      )?.partial,
+  );
+  $effect(() => {
+    watchlistController.shown = watchlistSidebarOpen;
+    if (watchlistUnread)
+      untrack(() => void watchlistController.loadWatchlists());
   });
 
   let actionBusy = $state(false);
@@ -299,7 +310,7 @@
       });
   });
   $effect(() => {
-    const saved = $preferences[watchlistSidebarKey];
+    const saved = $preferences[youtubeWatchlistSidebarKey];
     if (saved !== undefined) desktopWatchlistSidebarOpen = saved === 'true';
   });
 
@@ -335,7 +346,7 @@
 
   $effect(() => {
     preferences.setItem(
-      watchlistSidebarKey,
+      youtubeWatchlistSidebarKey,
       String(desktopWatchlistSidebarOpen),
     );
   });
@@ -854,10 +865,10 @@
     {playerReady}
     {downloadsEnabled}
     {onClose}
-    onSelect={(watchlistId) => {
+    onSelect={async (watchlistId) => {
       const previous = watchlistController.selectedWatchlistId;
-      watchlistController.selectedWatchlistId = watchlistId;
-      onWatchlistSelected?.(watchlistId, previous);
+      if (await watchlistController.selectWatchlist(watchlistId))
+        onWatchlistSelected?.(watchlistId, previous);
     }}
     onCreate={watchlistController.createWatchlist}
     onUpdate={watchlistController.updateWatchlist}

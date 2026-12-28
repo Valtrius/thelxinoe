@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { installUiFixture } from './helpers/ui-fixture';
 import { responseGate } from './helpers/response-gate';
+import { openedSeasons } from '../scripts/mock/seasons.mjs';
 
 test.afterEach(async ({ page }) => {
   await page.unrouteAll({ behavior: 'ignoreErrors' });
@@ -76,10 +77,10 @@ async function installSeries(
       json: { favorite: false, watch_later: false, watched: false },
     }),
   );
-  await page.route('**/api/v1/catalog/series/seasons', (route) =>
+  await page.route('**/api/v1/catalog/series/seasons?*', (route) =>
     route.fulfill({
-      json: {
-        seasons: items
+      json: openedSeasons(
+        items
           .filter((item) => item.kind === 'season')
           .map((season) => ({
             number: season.sort_number,
@@ -105,7 +106,8 @@ async function installSeries(
                 stills: [],
               })),
           })),
-      },
+        new URL(route.request().url()).searchParams.get('open'),
+      ),
     }),
   );
   const operations = new Map<string, string>();

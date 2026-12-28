@@ -157,7 +157,7 @@ test('live channels reappear while their account is revalidated', async ({
       },
     });
   });
-  await page.route('**/api/v1/online/twitch/feed', (route) => {
+  await page.route('**/api/v1/online/twitch/feed?*', (route) => {
     reads++;
     return route.fulfill({
       json: {
@@ -326,7 +326,7 @@ test('YouTube restores its first page while account revalidation is pending', as
       },
     });
   });
-  await page.route('**/api/v1/online/youtube/watchlists', (route) =>
+  await page.route('**/api/v1/online/youtube/watchlists?*', (route) =>
     route.fulfill({ json: [] }),
   );
   await page.route('**/api/v1/online/youtube/browse', (route) => {
@@ -383,6 +383,65 @@ test('YouTube restores its first page while account revalidation is pending', as
     ).toBeVisible();
     expect(reads).toBe(1);
     gate.release();
+    expect(fixture.errors).toEqual([]);
+    expect(fixture.unexpected).toEqual([]);
+  } finally {
+    gate.release();
+  }
+});
+
+test('Twitch reads the next streams while scrolling and keeps them for a return', async ({
+  page,
+}) => {
+  const fixture = await installUiFixture(page, { section: 'Twitch' });
+  const gate = responseGate();
+  const reads: string[] = [];
+  await page.route('**/api/v1/online/twitch', (route) =>
+    route.fulfill({
+      json: {
+        configured: true,
+        account: { status: 'connected', display_name: 'Viewer' },
+        sync: { last_complete: 1 },
+      },
+    }),
+  );
+  let hold = false;
+  await page.route('**/api/v1/online/twitch/feed?*', async (route) => {
+    if (hold) await gate.promise;
+    const { searchParams } = new URL(route.request().url());
+    const offset = Number(searchParams.get('offset'));
+    const limit = Number(searchParams.get('limit'));
+    reads.push(`${offset}+${limit}`);
+    await route.fulfill({
+      json: {
+        total: 100,
+        items: Array.from({ length: 100 }, (_, index) => ({
+          id: `channel-${index}`,
+          login: `channel${index}`,
+          display_name: `Channel ${index}`,
+          title: 'Live show',
+          category: 'Music',
+          viewers: 1000 - index,
+          started_at: '2026-10-01T10:00:00Z',
+        })).slice(offset, offset + limit),
+      },
+    });
+  });
+  const channel = (index: number) =>
+    page.getByText(`Channel ${index}`, { exact: true });
+  try {
+    await page.goto('/');
+    await expect(channel(0)).toBeVisible();
+    await expect(channel(47)).toBeAttached();
+    await channel(47).scrollIntoViewIfNeeded();
+    await expect(channel(95)).toBeAttached();
+    await channel(95).scrollIntoViewIfNeeded();
+    await expect(channel(99)).toBeAttached();
+    expect(reads).toEqual(['0+48', '48+48', '96+48']);
+    await navigate(page, 'Movies');
+    hold = true;
+    await navigate(page, 'Twitch');
+    await expect(channel(99)).toBeAttached();
     expect(fixture.errors).toEqual([]);
     expect(fixture.unexpected).toEqual([]);
   } finally {

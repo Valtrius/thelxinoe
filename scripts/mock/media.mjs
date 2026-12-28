@@ -631,7 +631,10 @@ export async function mediaApi(s, c) {
   }
   if (path === '/me/home') {
     const cards = (items) =>
-      items.map((item) => ({ ...card(item), last_played: now() - 3600 }));
+      paged(items, query).map((item) => ({
+        ...card(item),
+        last_played: now() - 3600,
+      }));
     return json({
       continue_watching: cards(
         s.library.filter(
@@ -805,7 +808,7 @@ export async function mediaApi(s, c) {
     }
     return json({
       ...rights,
-      items: p.items.map((item, position) => {
+      items: paged(p.items, query).map((item) => {
         const album = s.library.find((entry) => entry.id === item.parent_id);
         const artist = s.library.find((entry) => entry.id === album?.parent_id);
         return {
@@ -813,7 +816,7 @@ export async function mediaApi(s, c) {
           album: album?.title ?? null,
           artist: artist?.title ?? null,
           artist_id: artist?.id ?? null,
-          added_at: p.added?.[item.id] ?? 1000 + position,
+          added_at: p.added?.[item.id] ?? 1000 + p.items.indexOf(item),
         };
       }),
     });
@@ -1216,8 +1219,16 @@ export async function mediaApi(s, c) {
   return false;
 }
 
+const paged = (items, query) => {
+  const offset = Number(query.get('offset') ?? 0);
+  return items.slice(
+    offset,
+    query.has('limit') ? offset + Number(query.get('limit')) : undefined,
+  );
+};
+
 export async function onlineApi(s, c) {
-  const { path, method, body, json, fail } = c;
+  const { path, method, query, body, json, fail } = c;
   const platform = path.match(/^\/online\/(youtube|twitch|kick)(?:\/(.*))?$/);
   if (!platform) return false;
   const [, kind, action] = platform;
@@ -1227,7 +1238,11 @@ export async function onlineApi(s, c) {
       return json({
         connected: s.connected.kick,
         configured: true,
-        items: s.kick.map((item) => ({ ...item, updated_at: now() })),
+        total: s.kick.length,
+        at: now(),
+        items: s.kick
+          .filter((item) => !query.has('live') || item.live || item.error)
+          .map((item) => ({ ...item, updated_at: now() })),
       });
     return json({
       configured: s.providerConfig[kind]?.configured ?? true,
@@ -1262,7 +1277,11 @@ export async function onlineApi(s, c) {
   }
   if (kind === 'twitch' && action === 'feed')
     return json({
-      items: s.twitch.map((item) => ({ ...item, fetched_at: now() })),
+      total: s.twitch.length,
+      items: paged(
+        s.twitch.toSorted((a, b) => b.viewers - a.viewers),
+        query,
+      ).map((item) => ({ ...item, fetched_at: now() })),
     });
   if (kind === 'kick' && action === 'channels' && method === 'POST') {
     const slug = body.channel
@@ -1402,7 +1421,25 @@ export async function onlineApi(s, c) {
       });
       return json(id);
     }
-    return json(s.watchlists);
+    const videos = query.get('videos');
+    const read =
+      s.watchlists.find((list) => String(list.id) === videos) ??
+      s.watchlists[0];
+    return json(
+      s.watchlists.map((list) =>
+        videos === null || (videos !== 'none' && list === read)
+          ? list
+          : {
+              ...list,
+              partial: true,
+              items: list.items.map(({ video, manualPosition }) => ({
+                video: { videoId: video.videoId },
+                manualPosition,
+                metadataPending: true,
+              })),
+            },
+      ),
+    );
   }
   const listRoute = action.match(
     /^watchlists\/(\d+)(?:\/(items|order)(?:\/([^/]+)(\/move)?)?)?$/,

@@ -12,6 +12,7 @@ import { createServer, type ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import { freezeClock } from './helpers/clock';
 import { responseGate } from './helpers/response-gate';
+import { apiVersion } from '../frontend/api-version.mjs';
 
 // Exercise the real player with decoded media and a controlled server boundary.
 // This suite starts its own Vite server and never touches an account or deployment.
@@ -427,7 +428,7 @@ async function fixture(
           json: { youtube: true, twitch: true, kick: true },
         });
       if (path === '/api/v1/health')
-        return route.fulfill({ json: { api_version: 1 } });
+        return route.fulfill({ json: { api_version: apiVersion() } });
       if (path === '/api/v1/setup')
         return route.fulfill({ json: { setup_required: false } });
       if (path === '/api/v1/me/attention')

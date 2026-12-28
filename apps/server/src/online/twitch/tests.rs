@@ -640,3 +640,38 @@ async fn unfollowed_channels_play_until_the_followed_snapshot_outlives_them() {
     );
     server.abort();
 }
+
+#[tokio::test]
+async fn a_feed_page_holds_the_next_most_watched_streams() {
+    let (_temp, state, cookie) = fixture().await;
+    state
+        .db
+        .write("test.fixture", |db| {
+            for (login, viewers) in [("small", 1), ("large", 30), ("b", 20), ("a", 20)] {
+                db.execute(
+                    "INSERT INTO twitch_streams(user_id,channel_id,login,display_name,title,category,viewers,started_at,thumbnail_url,snapshot,active) VALUES ('alice',?1,?1,?1,'','',?2,'','','s',1)",
+                    params![login, viewers],
+                )?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let mut pages = Vec::new();
+    for query in ["", "?limit=2", "?limit=2&offset=2"] {
+        let path = format!("/api/v1/online/twitch/feed{query}");
+        let feed = call(&state, &path, "GET", Value::Null, &cookie).await.2;
+        assert_eq!(feed["total"], 4);
+        pages.push(
+            feed["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|item| item["login"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>(),
+        );
+    }
+    assert_eq!(pages[0], ["large", "a", "b", "small"]);
+    assert_eq!(pages[1], ["large", "a"]);
+    assert_eq!(pages[2], ["b", "small"]);
+}

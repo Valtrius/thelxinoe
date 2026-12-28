@@ -23,6 +23,7 @@ mod recreation;
 pub(crate) mod recyclarr;
 mod requests;
 mod retention;
+mod season_view;
 mod seerr;
 mod service_releases;
 pub(crate) mod status;

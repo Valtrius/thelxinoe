@@ -77,6 +77,7 @@
       q: query || undefined,
       sort: sort.sort,
       order: sort.order,
+      brief: 'true',
     }),
   );
   async function load() {

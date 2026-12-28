@@ -37,3 +37,24 @@ export class KeyedAsyncQueue {
     return result;
   }
 }
+
+/** A list read without its videos, with those `shown` already has. */
+export function withKnownVideos(
+  next: YoutubeWatchlist,
+  shown: YoutubeWatchlist[],
+): YoutubeWatchlist {
+  const list = shown.find(({ id }) => id === next.id);
+  if (!next.partial || !list) return next;
+  const known = new Map(
+    list.items
+      .filter((item) => !item.metadataPending)
+      .map((item) => [item.video.videoId, item]),
+  );
+  return {
+    ...next,
+    items: next.items.map((item) => ({
+      ...(known.get(item.video.videoId) ?? item),
+      manualPosition: item.manualPosition,
+    })),
+  };
+}

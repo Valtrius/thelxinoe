@@ -63,6 +63,7 @@
       parent: artist.id,
       sort: 'year',
       order: newest ? 'desc' : 'asc',
+      brief: 'true',
     }),
   );
   function load() {

@@ -509,7 +509,7 @@ test('switching providers can load the new account while the previous account re
       },
     });
   });
-  await page.route('**/api/v1/online/youtube/watchlists', (route) =>
+  await page.route('**/api/v1/online/youtube/watchlists?*', (route) =>
     route.fulfill({ json: [] }),
   );
   await page.route('**/api/v1/online/twitch', (route) =>
@@ -520,7 +520,7 @@ test('switching providers can load the new account while the previous account re
       },
     }),
   );
-  await page.route('**/api/v1/online/twitch/feed', (route) =>
+  await page.route('**/api/v1/online/twitch/feed?*', (route) =>
     route.fulfill({ json: { items: [] } }),
   );
   await page.goto('/');

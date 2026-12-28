@@ -1,13 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import type { Episode, Season } from './catalog';
+import type { Episode } from './catalog';
 import type { TitleState } from './status';
 import {
   episodeCode,
-  episodeToPlay,
   phase,
   resumeText,
   seasonFiles,
-  seasonToOpen,
   shown,
   summarize,
   wanted,
@@ -34,15 +32,6 @@ const episode = (
   stills: [],
   ...extra,
 });
-const season = (episodes: Episode[]): Season => ({
-  number: 2,
-  id: 'season',
-  title: 'Season 2',
-  status: null,
-  watched: false,
-  episodes,
-});
-
 describe('episode phases', () => {
   it('put files first, then downloads, air dates and Sonarr states', () => {
     expect(phase(episode(1, 'missing', { available: true }), NOW)).toBe(
@@ -67,14 +56,14 @@ describe('episode phases', () => {
 
   it('count what a season holds and when an unaired one premieres', () => {
     const summary = summarize(
-      season([
+      [
         episode(1, 'available', { watched: true, available: true }),
         episode(2, null, { watched: true, available: true }),
         episode(3, 'downloading'),
         episode(4, 'missing'),
         episode(5, 'unmonitored'),
         episode(6, 'upcoming', { air_date: NOW + 86400 }),
-      ]),
+      ],
       NOW,
     );
     expect(summary).toEqual({
@@ -89,11 +78,11 @@ describe('episode phases', () => {
     });
     expect(
       summarize(
-        season([
+        [
           episode(2, 'upcoming', { air_date: NOW + 200 }),
           episode(1, 'upcoming', { air_date: NOW + 100 }),
           episode(3, 'upcoming', { air_date: null }),
-        ]),
+        ],
         NOW,
       ).premiere,
     ).toBe(NOW + 100);
@@ -105,7 +94,7 @@ describe('episode phases', () => {
     const coming = (number: number) =>
       episode(number, 'upcoming', { air_date: NOW + 86400 });
     const files = (episodes: Episode[]) =>
-      seasonFiles(summarize(season(episodes), NOW));
+      seasonFiles(summarize(episodes, NOW));
 
     expect(files([here(1), here(2)])).toBe('complete');
     expect(files([here(1), coming(2)])).toBe('ongoing');
@@ -148,96 +137,5 @@ describe('episode phases', () => {
     ).toBe('');
     expect(resumeText(episode(1, null))).toBe('');
     expect(episodeCode(episode(6, null))).toBe('S02E06');
-  });
-});
-
-describe('going on with a show', () => {
-  const here = (id: string, extra: Partial<Episode> = {}) =>
-    episode(Number(id.slice(-1)), null, {
-      id,
-      season: Number(id.slice(1, 2)),
-      available: true,
-      ...extra,
-    });
-  const absent = (id: string, extra: Partial<Episode> = {}) =>
-    here(id, { id: null, available: false, ...extra });
-  const seasons = (...lists: Episode[][]): Season[] =>
-    lists.map((episodes, index) => ({
-      ...season(episodes),
-      number: index + 1,
-      title: `Season ${index + 1}`,
-    }));
-  const played = { watched: true };
-  const specials: Season = {
-    ...season([here('s01', { season: 0 })]),
-    number: 0,
-    title: 'Specials',
-  };
-
-  it('starts from the first available episode when nothing was watched', () => {
-    const list = seasons(
-      [absent('s11'), absent('s12')],
-      [here('s21'), here('s22')],
-    );
-    expect(episodeToPlay(list)?.id).toBe('s21');
-    expect(seasonToOpen(list)).toBe(2);
-  });
-
-  it('follows the last watched episode, past the ones it skipped', () => {
-    const list = seasons(
-      [here('s11'), here('s12', { position: 300 }), here('s13', played)],
-      [here('s21'), here('s22')],
-    );
-    expect(episodeToPlay(list)?.id).toBe('s21');
-    expect(seasonToOpen(list)).toBe(2);
-  });
-
-  it('resumes the episode in progress after the last watched', () => {
-    const list = seasons(
-      [here('s11', played), here('s12'), here('s13', { position: 300 })],
-      [here('s21')],
-    );
-    expect(episodeToPlay(list)?.id).toBe('s13');
-    expect(seasonToOpen(list)).toBe(1);
-  });
-
-  it('reaches over an absent episode to the next available one', () => {
-    const list = seasons([here('s11', played), absent('s12')], [here('s21')]);
-    expect(episodeToPlay(list)?.id).toBe('s21');
-    expect(seasonToOpen(list)).toBe(2);
-  });
-
-  it('opens the next season before its files are here, while Play looks back', () => {
-    const list = seasons(
-      [here('s11', { position: 300 }), here('s12', played)],
-      [absent('s21'), absent('s22')],
-    );
-    expect(episodeToPlay(list)?.id).toBe('s11');
-    expect(seasonToOpen(list)).toBe(2);
-
-    const caught = seasons([here('s11', played)], [absent('s21')]);
-    expect(episodeToPlay(caught)?.id).toBe('s11');
-    expect(seasonToOpen(caught)).toBe(2);
-  });
-
-  it('opens the last season once everything was watched, and Play restarts', () => {
-    const list = seasons(
-      [here('s11', played)],
-      [here('s21', played), here('s22', played)],
-    );
-    expect(episodeToPlay(list)?.id).toBe('s11');
-    expect(seasonToOpen(list)).toBe(2);
-  });
-
-  it('keeps specials out of the order and opens a show without files at its start', () => {
-    const list = [
-      ...seasons([absent('s11')], [absent('s21')]),
-      { ...specials, episodes: [here('s01', { season: 0, ...played })] },
-    ];
-    expect(episodeToPlay(list)).toBeUndefined();
-    expect(seasonToOpen(list)).toBe(1);
-    expect(episodeToPlay([specials])).toBeUndefined();
-    expect(seasonToOpen([specials])).toBe(0);
-    expect(seasonToOpen([])).toBeNull();
   });
 });

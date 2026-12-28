@@ -12,6 +12,7 @@
   import { compactViewport } from '../responsive';
   import type { MediaChoice, PlayingMedia } from '../playback';
   import {
+    api as kickApi,
     connectPresentation,
     activeMediaId,
     iso,
@@ -30,6 +31,7 @@
     YoutubeDownloadEvent,
   } from './types';
   import { startFeed } from './feed-reads';
+  import { youtubeWatchlistSidebarKey } from './youtube-feed-preferences';
   import { createYoutubeWatchlists } from './youtube-watchlist-controller.svelte';
   import { showToast, clearToasts } from './toasts';
   import Notice from '../ui/Notice.svelte';
@@ -59,8 +61,14 @@
   );
   const disconnect = untrack(() => connectPresentation(play));
   const ownsSession = captureSession();
-  const watchlistController = createYoutubeWatchlists(
-    Number(preferences.getItem('youtube-selected-watchlist-id')),
+  const watchlistController = untrack(() =>
+    createYoutubeWatchlists(
+      watchlistId ??
+        Number(preferences.getItem('youtube-selected-watchlist-id')),
+      watchlistId !== undefined ||
+        (!compactViewport.current &&
+          preferences.getItem(youtubeWatchlistSidebarKey) === 'true'),
+    ),
   );
   let accounts = $state<Partial<Record<'youtube' | 'twitch', OnlineAccount>>>(
     {},
@@ -213,10 +221,13 @@
     const current = accountRequests.begin();
     try {
       const path = `/online/${selected}`;
-      await navigationCache.read(
+      await navigationCache.read<OnlineAccount | KickFeed>(
         selected,
         path,
-        () => request<OnlineAccount | KickFeed>(path),
+        () =>
+          selected === 'kick'
+            ? kickApi.kickFeed(kick)
+            : request<OnlineAccount>(path),
         (value) => {
           if (disposed || !current() || selected !== provider) return;
           loadedAccounts[selected] = true;
@@ -229,7 +240,8 @@
               (value as OnlineAccount).account.status === 'connected')
           )
             pendingGoogleUntil = null;
-          const snapshot = JSON.stringify([selected, value]);
+          // When it was read is no change.
+          const snapshot = JSON.stringify([selected, { ...value, at: 0 }]);
           if (snapshot !== lastSnapshot || forceData) {
             if (lastSnapshot && snapshot !== lastSnapshot)
               navigationCache.invalidate(selected);
