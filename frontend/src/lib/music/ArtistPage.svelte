@@ -33,6 +33,7 @@
     trackQueue,
     type MusicItem,
   } from './library';
+  import { libraryArtworkSet } from '../artwork';
 
   let {
     artist,
@@ -156,6 +157,8 @@
   >
     {#if art}<img
         src={artwork(art)}
+        srcset={libraryArtworkSet(artwork(art))}
+        sizes="10rem"
         alt=""
         aria-hidden="true"
         class="absolute inset-0 -z-2 size-full scale-125 object-cover opacity-55 blur-3xl saturate-125"

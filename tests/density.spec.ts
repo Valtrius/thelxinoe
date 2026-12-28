@@ -299,7 +299,7 @@ test.describe('on a high-density display', () => {
           ),
         ),
       );
-    await expect.poll(selectedWidth).toBe(500);
+    await expect.poll(selectedWidth).toBe(350);
     return { image, selectedWidth };
   }
 

@@ -44,6 +44,7 @@ base64 = "0.23"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 jpeg-decoder = { version = "0.3.2", default-features = false }
 zune-jpeg = "0.5.15"
+webp = { version = "0.3.1", default-features = false }
 webauthn-rs = { version = "0.6.2", features = ["danger-allow-state-serialisation", "conditional-ui"] }
 openidconnect = { version = "4.1.0", default-features = false }
 totp-rs = { version = "6.0.0", features = ["otpauth", "gen_secret"] }

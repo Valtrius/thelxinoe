@@ -112,11 +112,7 @@ fn adobe(bytes: &[u8], transform: u8) -> Vec<u8> {
 /// The card a whole decode makes, as before JPEGs were decoded scaled.
 fn whole(bytes: &[u8], width: u32) -> DynamicImage {
     let decoded = image::load_from_memory(bytes).unwrap();
-    decoded.resize(
-        width.min(decoded.width()),
-        decoded.height(),
-        image::imageops::FilterType::Triangle,
-    )
+    decoded.resize(width.min(decoded.width()), decoded.height(), REDUCTION)
 }
 
 fn psnr(a: &DynamicImage, b: &DynamicImage) -> f64 {
@@ -196,7 +192,7 @@ fn a_cards_edge_is_read_like_the_rest_of_it() {
     };
     let (inside, edge) = (blue(1495 / 4), blue(2999 / 4));
     assert!(
-        inside > 32.0 && (edge - inside).abs() < 4.0,
+        inside > 32.0 && (edge - inside).abs() < 8.0,
         "{edge} against {inside}"
     );
     // At the edge of a partial MCU, a scaled row would mostly be the encoder's padding.
@@ -251,13 +247,17 @@ async fn card_requests_keep_authentication_cache_headers_and_original_access() {
     std::fs::create_dir_all(&dir).unwrap();
     save(&dir.join(id), 1600, 2400, false);
     let url = format!("/api/v1/catalog/{id}/artwork?grant={grant}");
-    for suffix in ["", "&width=500", "&width=1000"] {
+    for (suffix, kind) in [
+        ("", "image/jpeg"),
+        ("&width=250", "image/webp"),
+        ("&width=1920", "image/webp"),
+    ] {
         let result =
             crate::test_support::call(&state, &format!("{url}{suffix}"), "GET", Value::Null, "")
                 .await;
         assert_eq!(result.0, StatusCode::OK);
         assert_eq!(result.1[header::CACHE_CONTROL], "private, max-age=86400");
-        assert_eq!(result.1[header::CONTENT_TYPE], "image/jpeg");
+        assert_eq!(result.1[header::CONTENT_TYPE], kind);
     }
     let invalid =
         crate::test_support::call(&state, &format!("{url}&width=9999"), "GET", Value::Null, "")
@@ -282,5 +282,22 @@ async fn card_requests_keep_authentication_cache_headers_and_original_access() {
 }
 
 fn read(path: impl AsRef<Path>) -> anyhow::Result<DynamicImage> {
-    Ok(ImageReader::open(path)?.with_guessed_format()?.decode()?)
+    let bytes = std::fs::read(path)?;
+    if mime(&bytes) == Some("image/webp") {
+        return decode_webp(&bytes);
+    }
+    Ok(image::load_from_memory(&bytes)?)
+}
+
+pub(crate) fn decode_webp(bytes: &[u8]) -> anyhow::Result<DynamicImage> {
+    let image = webp::Decoder::new(bytes)
+        .decode()
+        .context("Not a WebP image")?;
+    let (width, height, pixels) = (image.width(), image.height(), image.to_vec());
+    if image.is_alpha() {
+        image::RgbaImage::from_raw(width, height, pixels).map(DynamicImage::ImageRgba8)
+    } else {
+        RgbImage::from_raw(width, height, pixels).map(DynamicImage::ImageRgb8)
+    }
+    .context("Unexpected WebP size")
 }

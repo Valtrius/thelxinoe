@@ -1,7 +1,6 @@
 use anyhow::{Context, ensure};
 use image::{
-    DynamicImage, GrayImage, ImageFormat, ImageReader, Limits, RgbImage, codecs::jpeg::JpegEncoder,
-    imageops::FilterType,
+    DynamicImage, GrayImage, ImageFormat, ImageReader, Limits, RgbImage, imageops::FilterType,
 };
 use std::{
     io::{Cursor, Read, Write},
@@ -10,13 +9,50 @@ use std::{
 };
 use tokio::sync::{Mutex, Semaphore};
 
+const WIDTHS: [u32; 5] = [250, 350, 500, 1000, 1920];
+
 pub(crate) fn validate_width(width: Option<u32>) -> crate::error::Result<()> {
-    if width.is_some_and(|width| ![500, 1000].contains(&width)) {
+    if width.is_some_and(|width| !WIDTHS.contains(&width)) {
         return Err(crate::error::ApiError::bad(
-            "Choose an artwork width of 500 or 1000 pixels",
+            "Choose an artwork width of 250, 350, 500, 1000 or 1920 pixels",
         ));
     }
     Ok(())
+}
+
+pub(crate) fn mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if bytes.starts_with(b"GIF8") {
+        Some("image/gif")
+    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
+/// Keeps the contrast of fine details, which `Triangle` visibly softens.
+pub(crate) const REDUCTION: FilterType = FilterType::Lanczos3;
+
+pub(crate) fn webp(image: &DynamicImage) -> anyhow::Result<Vec<u8>> {
+    let (width, height) = (image.width(), image.height());
+    let mut config =
+        webp::WebPConfig::new().map_err(|()| anyhow::anyhow!("WebP is unavailable"))?;
+    // Small ones are seen pixel for pixel; larger ones mostly on dense screens, which hide more.
+    config.quality = if width <= 350 { 90.0 } else { 85.0 };
+    // WebP halves the resolution of colours; without this, small saturated details fade.
+    config.use_sharp_yuv = 1;
+    let encoded = if image.color().has_alpha() {
+        webp::Encoder::from_rgba(&image.to_rgba8(), width, height).encode_advanced(&config)
+    } else {
+        webp::Encoder::from_rgb(&image.to_rgb8(), width, height).encode_advanced(&config)
+    };
+    encoded
+        .map(|bytes| bytes.to_vec())
+        .map_err(|error| anyhow::anyhow!("WebP encoding failed: {error:?}"))
 }
 
 pub(crate) async fn card(source: PathBuf, width: Option<u32>) -> PathBuf {
@@ -60,7 +96,7 @@ pub(crate) async fn card(source: PathBuf, width: Option<u32>) -> PathBuf {
 
 fn stamp(metadata: &std::fs::Metadata, width: u32) -> std::io::Result<String> {
     Ok(format!(
-        "v1:{width}:{}:{:?}",
+        "v2:{width}:{}:{:?}",
         metadata.len(),
         metadata.modified()?
     ))
@@ -118,19 +154,10 @@ fn generate(source: &Path, width: u32) -> anyhow::Result<PathBuf> {
         Some(resized) => resized,
         None => {
             let decoded = reader.decode()?;
-            decoded.resize(
-                width.min(decoded.width()),
-                decoded.height(),
-                FilterType::Triangle,
-            )
+            decoded.resize(width.min(decoded.width()), decoded.height(), REDUCTION)
         }
     };
-    let mut output = Vec::new();
-    if resized.color().has_alpha() {
-        resized.write_to(&mut Cursor::new(&mut output), image::ImageFormat::Png)?;
-    } else {
-        JpegEncoder::new_with_quality(&mut output, 85).encode_image(&resized.to_rgb8())?;
-    }
+    let output = webp(&resized)?;
     std::fs::create_dir_all(&dir)?;
     ensure!(
         fs2::available_space(&dir)? >= 512 * 1024 * 1024,
@@ -146,10 +173,9 @@ fn generate(source: &Path, width: u32) -> anyhow::Result<PathBuf> {
 const MAX_SIDE: u32 = 8192;
 const MAX_ALLOC: u64 = 128 * 1024 * 1024;
 
-/// A JPEG at least twice as wide as its card, decoded at the smallest IDCT scale that
-/// still covers the card, so most of its pixels are never made. The card has the size
-/// and colours a whole decode would give it. What this decoder can't read as `image`
-/// would is left to `image`.
+/// A JPEG at least twice as wide as its card, decoded at a smaller IDCT scale, so most of
+/// its pixels are never made. The card has the size and colours a whole decode would give
+/// it. What this decoder can't read as `image` would is left to `image`.
 fn scaled_jpeg(bytes: &[u8], width: u32) -> Option<DynamicImage> {
     use jpeg_decoder::{CodingProcess, ColorTransform, PixelFormat};
     use zune_jpeg::{
@@ -189,8 +215,9 @@ fn scaled_jpeg(bytes: &[u8], width: u32) -> Option<DynamicImage> {
     let ratio = f64::from(width) / f64::from(original_width);
     let side = |length: u32| ((f64::from(length) * ratio).round() as u32).max(1);
     let (width, height) = (side(original_width), side(original_height));
-    // The smallest IDCT scale, in eighths, that covers the card with whole MCUs. A partial
-    // MCU would give its blocks' edge padding the area of real pixels.
+    // The smallest IDCT scale, in eighths, that covers the card twice, or at least half the
+    // original: IDCT scaling is softer than `REDUCTION`, which then does the rest. Only
+    // whole MCUs, as a partial one would give its blocks' edge padding the area of real pixels.
     let (h_max, v_max) = match headers.info()?.sample_ratio {
         SampleRatios::None => (1, 1),
         SampleRatios::H => (2, 1),
@@ -198,10 +225,10 @@ fn scaled_jpeg(bytes: &[u8], width: u32) -> Option<DynamicImage> {
         SampleRatios::HV => (2, 2),
         SampleRatios::Generic(h_max, v_max) => (h_max as u32, v_max as u32),
     };
-    let eighths = [1, 2, 4].into_iter().find(|eighths| {
+    let eighths = [1, 2, 4].into_iter().find(|&eighths| {
         original_width * eighths % (8 * h_max) == 0
             && original_height * eighths % (8 * v_max) == 0
-            && original_width * eighths / 8 >= width
+            && (eighths == 4 || original_width * eighths / 8 >= width * 2)
             && original_height * eighths / 8 >= height
     })?;
     let (scaled_width, scaled_height) =
@@ -225,7 +252,7 @@ fn scaled_jpeg(bytes: &[u8], width: u32) -> Option<DynamicImage> {
     Some(if (scaled_width, scaled_height) == (width, height) {
         image
     } else {
-        image.resize_exact(width, height, FilterType::Triangle)
+        image.resize_exact(width, height, REDUCTION)
     })
 }
 
@@ -245,7 +272,7 @@ pub(crate) async fn prune(cache: &Path) -> anyhow::Result<()> {
             let base = name.strip_suffix(".source").unwrap_or(name);
             let source = base
                 .rsplit_once('.')
-                .filter(|(_, size)| matches!(*size, "500" | "1000"))
+                .filter(|(_, size)| size.parse().is_ok_and(|size| WIDTHS.contains(&size)))
                 .map(|(name, _)| originals.join(name));
             old || source.is_some_and(|source| !source.is_file())
         })?;
@@ -285,4 +312,4 @@ fn remove_files(dir: &Path, unwanted: impl Fn(&str, bool) -> bool) -> anyhow::Re
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

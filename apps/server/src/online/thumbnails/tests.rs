@@ -1,4 +1,5 @@
 use super::*;
+use crate::artwork::tests::decode_webp;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn jpeg(width: u32, height: u32) -> Vec<u8> {
@@ -19,27 +20,25 @@ async fn simultaneous_sizes_and_restart_reuse_one_download() {
         Ok(jpeg(1280, 720))
     };
     let (small, medium, large) = tokio::join!(
-        cache.get(dir.path(), "abcdefghijk", 320, fetch),
-        cache.get(dir.path(), "abcdefghijk", 640, fetch),
-        cache.get(dir.path(), "abcdefghijk", 1280, fetch),
+        cache.get(dir.path(), "abcdefghijk", Variant::Webp(320), fetch),
+        cache.get(dir.path(), "abcdefghijk", Variant::Webp(640), fetch),
+        cache.get(dir.path(), "abcdefghijk", Variant::Webp(1280), fetch),
     );
     for (bytes, size) in [
         (small.unwrap(), (320, 180)),
         (medium.unwrap(), (640, 360)),
         (large.unwrap(), (1280, 720)),
     ] {
-        let image = ImageReader::with_format(Cursor::new(bytes), ImageFormat::Jpeg)
-            .decode()
-            .unwrap();
+        let image = decode_webp(&bytes).unwrap();
         assert_eq!((image.width(), image.height()), size);
     }
     let restarted = Cache::default();
     restarted
-        .get(dir.path(), "abcdefghijk", 640, fetch)
+        .get(dir.path(), "abcdefghijk", Variant::Webp(640), fetch)
         .await
         .unwrap();
     assert_eq!(calls.load(Ordering::SeqCst), 1);
-    let path = dir.path().join("abcdefghijk-640.jpg");
+    let path = dir.path().join("abcdefghijk-640.webp");
     std::fs::File::options()
         .write(true)
         .open(path)
@@ -47,32 +46,53 @@ async fn simultaneous_sizes_and_restart_reuse_one_download() {
         .set_modified(SystemTime::now() - TTL - Duration::from_secs(1))
         .unwrap();
     restarted
-        .get(dir.path(), "abcdefghijk", 640, fetch)
+        .get(dir.path(), "abcdefghijk", Variant::Webp(640), fetch)
         .await
         .unwrap();
     assert_eq!(calls.load(Ordering::SeqCst), 2);
 }
 
+#[tokio::test]
+async fn jellyfin_gets_a_jpeg_beside_the_webp_sizes() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = Cache::default();
+    for (variant, mime) in [
+        (Variant::Webp(320), "image/webp"),
+        (Variant::Jpeg, "image/jpeg"),
+        (Variant::Webp(1280), "image/webp"),
+    ] {
+        let bytes = cache
+            .get(dir.path(), "abcdefghijk", variant, || async {
+                Ok(jpeg(1920, 1080))
+            })
+            .await
+            .unwrap();
+        assert_eq!(crate::artwork::mime(&bytes), Some(mime));
+        assert_eq!(variant.mime(), mime);
+    }
+}
+
 #[test]
 fn fallback_is_not_upscaled_and_malformed_images_are_rejected() {
-    for (_, bytes) in resize(jpeg(320, 180)).unwrap() {
-        let image = ImageReader::with_format(Cursor::new(bytes), ImageFormat::Jpeg)
-            .decode()
-            .unwrap();
+    for (_, bytes) in resize(jpeg(320, 180), Variant::Webp(320)).unwrap() {
+        let image = decode_webp(&bytes).unwrap();
         assert_eq!((image.width(), image.height()), (320, 180));
     }
-    assert!(resize(b"not an image".to_vec()).is_err());
-    assert!(resize(jpeg(4097, 1)).is_err());
+    assert!(resize(b"not an image".to_vec(), Variant::Webp(320)).is_err());
+    assert!(resize(jpeg(4097, 1), Variant::Webp(320)).is_err());
 }
 
 #[tokio::test]
 async fn invalid_requests_and_failed_fetches_do_not_pollute_cache() {
     let dir = tempfile::tempdir().unwrap();
     let cache = Cache::default();
-    for (video, width) in [("../abcdefgh", 320), ("abcdefghijk", 42)] {
+    for (video, variant) in [
+        ("../abcdefgh", Variant::Webp(320)),
+        ("abcdefghijk", Variant::Webp(42)),
+    ] {
         assert!(
             cache
-                .get(dir.path(), video, width, || async {
+                .get(dir.path(), video, variant, || async {
                     panic!("must not fetch")
                 })
                 .await
@@ -81,7 +101,7 @@ async fn invalid_requests_and_failed_fetches_do_not_pollute_cache() {
     }
     assert!(
         cache
-            .get(dir.path(), "abcdefghijk", 320, || async {
+            .get(dir.path(), "abcdefghijk", Variant::Webp(320), || async {
                 Err(ApiError::not_found())
             })
             .await
@@ -89,7 +109,7 @@ async fn invalid_requests_and_failed_fetches_do_not_pollute_cache() {
     );
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     cache
-        .get(dir.path(), "abcdefghijk", 320, || async {
+        .get(dir.path(), "abcdefghijk", Variant::Webp(320), || async {
             Ok(jpeg(320, 180))
         })
         .await
@@ -137,13 +157,18 @@ async fn cached_artwork_still_checks_the_session_owner_and_privacy() {
         Ok(())
     }).await.unwrap();
     let dir = state.config.cache.join("youtube-thumbnails");
-    store(&dir, "abcdefghijk", resize(jpeg(1280, 720)).unwrap()).unwrap();
+    store(
+        &dir,
+        "abcdefghijk",
+        resize(jpeg(1280, 720), Variant::Webp(320)).unwrap(),
+    )
+    .unwrap();
     let grant = grants::youtube_artwork(&state, &p).await.unwrap();
     let url = format!("/api/v1/online/youtube/videos/abcdefghijk/artwork?grant={grant}&width=320");
     let response = call(&state, &url, "GET", Value::Null, "").await;
     assert_eq!(response.0, StatusCode::OK);
     assert_eq!(response.1[header::CACHE_CONTROL], "private, max-age=86400");
-    assert_eq!(response.1[header::CONTENT_TYPE], "image/jpeg");
+    assert_eq!(response.1[header::CONTENT_TYPE], "image/webp");
     assert_eq!(
         call(
             &state,

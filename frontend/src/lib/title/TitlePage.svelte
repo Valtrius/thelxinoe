@@ -36,6 +36,7 @@
     type MediaKind,
     type Results,
   } from '../seerr/types';
+  import { libraryArtworkSet } from '../artwork';
   import Seasons from './Seasons.svelte';
   import StatusBadge from './StatusBadge.svelte';
   import StatusChip from '../ui/StatusChip.svelte';
@@ -402,7 +403,8 @@
     >
       {#if backdrop}<img
           src={backdrop}
-          srcset={backdropSet(seerr?.backdropPath)}
+          srcset={backdropSet(seerr?.backdropPath) ??
+            libraryArtworkSet(backdrop)}
           sizes="100vw"
           alt=""
           class="absolute inset-0 -z-2 size-full object-cover object-top opacity-45"
@@ -416,7 +418,7 @@
         <!-- Hidden images still download: compact layouts leave the poster out. -->
         {#if poster && !compactViewport.current}<img
             src={poster}
-            srcset={posterSet(seerr?.posterPath)}
+            srcset={posterSet(seerr?.posterPath) ?? libraryArtworkSet(poster)}
             sizes="10rem"
             alt=""
             class="w-40 shrink-0 border border-white/15 shadow-xl"

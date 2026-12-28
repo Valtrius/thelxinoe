@@ -131,7 +131,8 @@ pub(crate) async fn youtube_artwork_bytes(
     state: &AppState,
     video: &str,
 ) -> Result<(&'static str, Vec<u8>)> {
-    thumbnails::load(state, video, 1280).await
+    // Jellyfin clients don't all read WebP.
+    thumbnails::load(state, video, thumbnails::Variant::Jpeg).await
 }
 
 pub(super) fn channel_avatar(channel: &Value) -> Option<String> {

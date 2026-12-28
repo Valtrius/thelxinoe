@@ -6,6 +6,7 @@
   import PlayingBars from './PlayingBars.svelte';
   import { musicPlayer } from './player.svelte';
   import { artwork, discNumber, trackNumber, type MusicItem } from './library';
+  import { libraryArtworkSet } from '../artwork';
 
   let {
     tracks,
@@ -80,6 +81,8 @@
           </span>
           {#if !album}{#if track.artwork_url}<img
                 src={artwork(track.artwork_url)}
+                srcset={libraryArtworkSet(artwork(track.artwork_url))}
+                sizes="1.75rem"
                 alt=""
                 loading="lazy"
                 class="size-7 shrink-0 border border-white/10 object-cover"
