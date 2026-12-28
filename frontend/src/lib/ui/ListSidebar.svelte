@@ -109,9 +109,11 @@
   let listElement = $state<HTMLElement | null>(null);
   let scrollTop = $state(0);
   let viewportHeight = $state(0);
-  let twoLinesHeight = $state(0);
+  let twoLines = $state<DOMRectReadOnly>();
   const shownRowHeight = $derived(
-    rowHeight === undefined ? undefined : Math.max(rowHeight, twoLinesHeight),
+    rowHeight === undefined
+      ? undefined
+      : Math.max(rowHeight, twoLines?.height ?? 0),
   );
   let previousBodyUserSelect: string | null = null;
   const motion = createLayoutMotion();
@@ -695,7 +697,7 @@
       <div
         aria-hidden="true"
         class="invisible absolute h-[calc(28px*var(--media-card-inverse-scale,1))] w-0"
-        bind:offsetHeight={twoLinesHeight}
+        bind:contentRect={twoLines}
       ></div>
       {#if shown.length === 0}
         <div

@@ -124,6 +124,42 @@ test('a resize lays the cards out once it settles and keeps the reader in place'
   expect(after.hidden).toBeCloseTo(before.hidden, 1);
 });
 
+test('gaps and the smallest text keep their size while the window resizes', async ({
+  page,
+}) => {
+  await openLargeLibrary(page);
+  const steps = await page.locator(grid).evaluate(async (node) => {
+    const app = document.getElementById('app')!;
+    const text = node.querySelector<HTMLElement>('p')!;
+    const [first, second] = node.children;
+    const frame = () =>
+      new Promise((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(resolve)),
+      );
+    const steps: { stretched: boolean; text: number; gap: number }[] = [];
+    const widths = Array.from({ length: 20 }, (_, step) => step * 15);
+    for (const less of [...widths, ...widths.toReversed()]) {
+      app.style.width = `${innerWidth - less}px`;
+      await frame();
+      const shown = text.getBoundingClientRect().width / text.offsetWidth;
+      steps.push({
+        stretched: node.style.scale !== '',
+        text: Number.parseFloat(getComputedStyle(text).fontSize) * shown,
+        gap:
+          second.getBoundingClientRect().left -
+          first.getBoundingClientRect().right,
+      });
+    }
+    return steps;
+  });
+  expect(steps.some(({ stretched }) => stretched)).toBe(true);
+  for (const { text, gap } of steps) {
+    expect(text).toBeGreaterThan(8.7);
+    expect(text).toBeLessThan(9.4);
+    expect(Math.abs(gap - 12)).toBeLessThan(0.5);
+  }
+});
+
 test('the watchlist stays against its edge while the window resizes', async ({
   page,
 }) => {
