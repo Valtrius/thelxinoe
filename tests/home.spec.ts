@@ -84,7 +84,7 @@ for (const density of [1, 2]) {
           image.evaluate((img) => (img as HTMLImageElement).naturalWidth),
         )
         .toBeGreaterThan(0);
-      expect([...requested]).toEqual([density === 1 ? 500 : 1000]);
+      expect([...requested]).toEqual([density === 1 ? 350 : 1000]);
     });
   });
 }

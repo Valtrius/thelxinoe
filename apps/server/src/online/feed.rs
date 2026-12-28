@@ -192,8 +192,12 @@ pub async fn artwork(
     if !allowed {
         return Err(ApiError::not_found());
     }
-    let (mime, bytes) =
-        super::thumbnails::load(&state, &video, query.width.unwrap_or(1280)).await?;
+    let (mime, bytes) = super::thumbnails::load(
+        &state,
+        &video,
+        super::thumbnails::Variant::Webp(query.width.unwrap_or(1280)),
+    )
+    .await?;
     Ok((
         [
             (header::CONTENT_TYPE, mime),

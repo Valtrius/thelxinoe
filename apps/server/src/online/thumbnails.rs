@@ -13,8 +13,31 @@ use std::{
 use tokio::sync::{Mutex, Semaphore};
 
 const WIDTHS: [u32; 3] = [320, 640, 1280];
+const JPEG_WIDTH: u32 = 1280;
 const TTL: Duration = Duration::from_secs(86400);
 const CAPACITY: u64 = 256 * 1024 * 1024;
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Variant {
+    Webp(u32),
+    Jpeg,
+}
+
+impl Variant {
+    fn mime(self) -> &'static str {
+        match self {
+            Self::Webp(_) => "image/webp",
+            Self::Jpeg => "image/jpeg",
+        }
+    }
+
+    fn file(self, video: &str) -> String {
+        match self {
+            Self::Webp(width) => format!("{video}-{width}.webp"),
+            Self::Jpeg => format!("{video}-{JPEG_WIDTH}.jpg"),
+        }
+    }
+}
 
 pub(super) struct Cache {
     // Fixed stripes bound lock memory while coalescing requests for the same video.
@@ -36,7 +59,7 @@ impl Default for Cache {
 pub(super) async fn load(
     state: &AppState,
     video: &str,
-    width: u32,
+    variant: Variant,
 ) -> Result<(&'static str, Vec<u8>)> {
     state
         .online
@@ -44,19 +67,19 @@ pub(super) async fn load(
         .get(
             &state.config.cache.join("youtube-thumbnails"),
             video,
-            width,
+            variant,
             || async {
                 let mut failures = Vec::new();
                 // The medium fallback is wide; hqdefault and sddefault contain baked-in bars.
-                for variant in ["maxresdefault", "mqdefault"] {
+                for name in ["maxresdefault", "mqdefault"] {
                     match fetch_artwork(
                         state,
-                        &format!("https://i.ytimg.com/vi/{video}/{variant}.jpg"),
+                        &format!("https://i.ytimg.com/vi/{video}/{name}.jpg"),
                     )
                     .await
                     {
                         Ok((_, bytes)) => return Ok(bytes),
-                        Err(error) => failures.push(format!("{variant}: {error:#}")),
+                        Err(error) => failures.push(format!("{name}: {error:#}")),
                     }
                 }
                 tracing::warn!(
@@ -68,11 +91,17 @@ pub(super) async fn load(
             },
         )
         .await
-        .map(|bytes| ("image/jpeg", bytes))
+        .map(|bytes| (variant.mime(), bytes))
 }
 
 impl Cache {
-    async fn get<F, Fut>(&self, dir: &Path, video: &str, width: u32, fetch: F) -> Result<Vec<u8>>
+    async fn get<F, Fut>(
+        &self,
+        dir: &Path,
+        video: &str,
+        variant: Variant,
+        fetch: F,
+    ) -> Result<Vec<u8>>
     where
         F: FnOnce() -> Fut,
         Fut: std::future::Future<Output = Result<Vec<u8>>>,
@@ -80,7 +109,7 @@ impl Cache {
         if !sync::identifier(video, 11) {
             return Err(ApiError::not_found());
         }
-        if !WIDTHS.contains(&width) {
+        if matches!(variant, Variant::Webp(width) if !WIDTHS.contains(&width)) {
             return Err(ApiError::bad(
                 "Choose a thumbnail width of 320, 640 or 1280 pixels",
             ));
@@ -89,7 +118,7 @@ impl Cache {
             hash.wrapping_mul(31).wrapping_add(byte as usize)
         }) % self.videos.len();
         let _video = self.videos[stripe].lock().await;
-        let path = dir.join(format!("{video}-{width}.jpg"));
+        let path = dir.join(variant.file(video));
         if let Ok(meta) = tokio::fs::metadata(&path).await
             && meta
                 .modified()
@@ -109,7 +138,7 @@ impl Cache {
             .map_err(|_| ApiError::not_found())?;
         let images = tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            resize(bytes)
+            resize(bytes, variant)
         })
         .await
         .map_err(anyhow::Error::from)?
@@ -123,7 +152,7 @@ impl Cache {
         })?;
         let selected = images
             .iter()
-            .find(|(size, _)| *size == width)
+            .find(|(made, _)| *made == variant)
             .unwrap()
             .1
             .clone();
@@ -145,7 +174,8 @@ impl Cache {
     }
 }
 
-fn resize(bytes: Vec<u8>) -> anyhow::Result<Vec<(u32, Vec<u8>)>> {
+/// Makes the whole WebP set for a request of any of its widths.
+fn resize(bytes: Vec<u8>, requested: Variant) -> anyhow::Result<Vec<(Variant, Vec<u8>)>> {
     let mut limits = Limits::default();
     limits.max_image_width = Some(4096);
     limits.max_image_height = Some(4096);
@@ -153,19 +183,23 @@ fn resize(bytes: Vec<u8>) -> anyhow::Result<Vec<(u32, Vec<u8>)>> {
     let mut reader = ImageReader::with_format(Cursor::new(bytes), ImageFormat::Jpeg);
     reader.limits(limits);
     let source = reader.decode()?;
+    let resized = |width: u32| {
+        // Never upscale the 320 px fallback or alter the source aspect ratio.
+        source.resize(
+            width.min(source.width()),
+            source.height(),
+            crate::artwork::REDUCTION,
+        )
+    };
+    if requested == Variant::Jpeg {
+        let mut bytes = Vec::new();
+        JpegEncoder::new_with_quality(&mut bytes, 85)
+            .encode_image(&resized(JPEG_WIDTH).to_rgb8())?;
+        return Ok(vec![(requested, bytes)]);
+    }
     WIDTHS
         .into_iter()
-        .map(|width| {
-            // Never upscale the 320 px fallback or alter the source aspect ratio.
-            let image = source.resize(
-                width.min(source.width()),
-                source.height(),
-                image::imageops::FilterType::Triangle,
-            );
-            let mut bytes = Vec::new();
-            JpegEncoder::new_with_quality(&mut bytes, 85).encode_image(&image.to_rgb8())?;
-            Ok((width, bytes))
-        })
+        .map(|width| Ok((Variant::Webp(width), crate::artwork::webp(&resized(width))?)))
         .collect()
 }
 
@@ -197,7 +231,7 @@ fn prune(dir: &Path, incoming: u64, capacity: u64, now: SystemTime) -> anyhow::R
     Ok(())
 }
 
-fn store(dir: &Path, video: &str, images: Vec<(u32, Vec<u8>)>) -> anyhow::Result<()> {
+fn store(dir: &Path, video: &str, images: Vec<(Variant, Vec<u8>)>) -> anyhow::Result<()> {
     std::fs::create_dir_all(dir)?;
     anyhow::ensure!(
         fs2::available_space(dir)? >= 512 * 1024 * 1024,
@@ -209,10 +243,10 @@ fn store(dir: &Path, video: &str, images: Vec<(u32, Vec<u8>)>) -> anyhow::Result
         CAPACITY,
         SystemTime::now(),
     )?;
-    for (width, bytes) in images {
+    for (variant, bytes) in images {
         let mut temp = tempfile::NamedTempFile::new_in(dir)?;
         temp.write_all(&bytes)?;
-        temp.persist(dir.join(format!("{video}-{width}.jpg")))?;
+        temp.persist(dir.join(variant.file(video)))?;
     }
     Ok(())
 }

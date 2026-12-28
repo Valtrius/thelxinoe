@@ -1027,19 +1027,15 @@ pub(super) async fn serve_artwork(
     let path = crate::artwork::card(path, width).await;
     use tokio::io::AsyncReadExt;
     // The type only needs the signature; the file itself streams from disk.
-    let mut signature = Vec::with_capacity(4);
+    let mut signature = Vec::with_capacity(12);
     tokio::fs::File::open(&path)
         .await
         .map_err(|_| ApiError::not_found())?
-        .take(4)
+        .take(12)
         .read_to_end(&mut signature)
         .await
         .map_err(|_| ApiError::not_found())?;
-    let content_type = if signature.starts_with(b"\x89PNG") {
-        "image/png"
-    } else {
-        "image/jpeg"
-    };
+    let content_type = crate::artwork::mime(&signature).unwrap_or("image/jpeg");
     let mut response = ServeFile::new(path)
         .try_call(request)
         .await

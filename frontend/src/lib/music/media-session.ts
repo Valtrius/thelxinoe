@@ -44,7 +44,12 @@ export class MusicSession {
   track(track: MediaChoice) {
     if (!this.session) return;
     const source = artwork(track.artwork_url);
-    const sized = source && libraryArtworkSet(source)?.split(' ')[0];
+    const sized =
+      source &&
+      libraryArtworkSet(source)
+        ?.split(', ')
+        .find((entry) => entry.endsWith(' 500w'))
+        ?.split(' ')[0];
     this.session.metadata = new MediaMetadata({
       title: track.title,
       artist: track.artist ?? '',

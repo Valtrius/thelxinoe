@@ -1105,20 +1105,6 @@ fn poster(row: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn image_kind(bytes: &[u8]) -> Option<&'static str> {
-    if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
-        Some("image/jpeg")
-    } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        Some("image/png")
-    } else if bytes.starts_with(b"GIF8") {
-        Some("image/gif")
-    } else if bytes.len() > 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-        Some("image/webp")
-    } else {
-        None
-    }
-}
-
 fn artwork_unavailable() -> ApiError {
     dependency("Artwork")
 }
@@ -1134,7 +1120,7 @@ async fn download(music: &Runtime, url: &str) -> Result<Option<Vec<u8>>> {
             Ok(response) if response.status() == StatusCode::NOT_FOUND => return Ok(None),
             Ok(response) if response.status().is_success() => {
                 let bytes = bounded(response, 10 * 1024 * 1024).await?;
-                return Ok(image_kind(&bytes).is_some().then_some(bytes));
+                return Ok(crate::artwork::mime(&bytes).is_some().then_some(bytes));
             }
             Ok(response) => response.status().is_server_error(),
             Err(_) => true,
@@ -1147,7 +1133,7 @@ async fn download(music: &Runtime, url: &str) -> Result<Option<Vec<u8>>> {
 }
 
 fn served(bytes: Vec<u8>) -> Result<Response> {
-    let kind = image_kind(&bytes).ok_or_else(artwork_unavailable)?;
+    let kind = crate::artwork::mime(&bytes).ok_or_else(artwork_unavailable)?;
     Ok((
         [
             (header::CONTENT_TYPE, kind),

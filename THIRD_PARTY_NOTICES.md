@@ -18,6 +18,7 @@ which records each artifact's download address and SHA-256.
 | Intel VA-API drivers, libva and gmmlib  | MIT; i965 shaders EPL-1.0 and Apache-2.0      | [iHD](https://github.com/intel/media-driver), [i965](https://github.com/intel/intel-vaapi-driver)             |
 | Python 3.11 and Debian base system      | PSF-2.0 and Debian package licenses           | [python:3.11-slim-trixie](https://hub.docker.com/_/python), [Debian](https://sources.debian.org/)             |
 | Rust crates compiled into the binaries  | MIT, Apache-2.0 and others                    | [`Cargo.lock`](Cargo.lock)                                                                                    |
+| libwebp                                 | BSD-3-Clause                                  | [webmproject/libwebp](https://chromium.googlesource.com/webm/libwebp)                                         |
 | npm packages bundled in the web app     | MIT and others                                | [`pnpm-lock.yaml`](pnpm-lock.yaml)                                                                            |
 
 Each FFmpeg archive identifies the FFmpeg revision it was built from in its name
