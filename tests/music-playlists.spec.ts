@@ -284,7 +284,7 @@ for (const { title, route, name } of [
   }) => {
     const edge = page.viewportSize()!.width;
     await page.goto(route);
-    await expect(page.locator(motionTargets.second)).toBeVisible();
+    await expect(page.locator(motionTargets.second).first()).toBeVisible();
 
     const closed = await settled(page);
     const opening = await animationMoments(page, animatedGrid, () =>
