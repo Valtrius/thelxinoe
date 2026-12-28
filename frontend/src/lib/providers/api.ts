@@ -215,7 +215,7 @@ export function kickChannels(feed: KickFeed): KickChannel[] {
           fetchedAt: iso(s.updated_at) ?? '',
           languageCode: s.language,
           hasMatureContent: s.mature ?? false,
-          tags: s.tags ?? [],
+          tags: [...new Set(s.tags)],
         }
       : null,
   }));
