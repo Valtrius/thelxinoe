@@ -195,6 +195,63 @@ test('live channels reappear while their account is revalidated', async ({
   }
 });
 
+for (const [section, requests] of Object.entries({
+  YouTube: ['browse', 'watchlists'],
+  Twitch: ['feed'],
+}))
+  test(`${section} reads its feed beside its account, once`, async ({
+    page,
+  }) => {
+    const fixture = await installUiFixture(page, { section: 'Movies' });
+    const gate = responseGate();
+    const path = `**/api/v1/online/${section.toLowerCase()}`;
+    const reads: string[] = [];
+    await page.route(path, async (route) => {
+      await gate.promise;
+      await route.fulfill({
+        json: {
+          configured: true,
+          account: {
+            status: 'connected',
+            external_id: 'viewer',
+            display_name: 'Viewer',
+            updated_at: 0,
+          },
+          sync: { last_complete: 1 },
+        },
+      });
+    });
+    await page.route(`${path}/*`, (route) => {
+      const name = new URL(route.request().url()).pathname.split('/').at(-1)!;
+      reads.push(name);
+      return route.fulfill({
+        json:
+          name === 'watchlists'
+            ? []
+            : {
+                items: [],
+                page: 0,
+                pageSize: 60,
+                hasMore: false,
+                channels: [],
+                counts: {},
+              },
+      });
+    });
+    try {
+      await page.goto('/');
+      await navigate(page, section);
+      await expect.poll(() => reads.toSorted()).toEqual(requests);
+      gate.release();
+      await expect(page.locator('.provider-surface h2').first()).toBeVisible();
+      expect(reads.toSorted()).toEqual(requests);
+      expect(fixture.errors).toEqual([]);
+      expect(fixture.unexpected).toEqual([]);
+    } finally {
+      gate.release();
+    }
+  });
+
 test('signing out clears the prior account navigation data', async ({
   page,
 }) => {

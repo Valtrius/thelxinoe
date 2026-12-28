@@ -1,5 +1,5 @@
 import { api, normalizeError, rememberVideos } from './api';
-import { navigationCache } from '../navigation-cache';
+import { readYoutubeFeed } from './feed-reads';
 import { FeedRequests } from './feed-requests';
 import type {
   AppError,
@@ -63,9 +63,7 @@ export function createYoutubeFeed(options: {
         loadingMore = true;
       }
       try {
-        const nextPage = reset ? 0 : page + 1;
-        const queryKey = JSON.stringify(options.query);
-        const query = JSON.parse(queryKey) as YoutubeFeedQuery;
+        const query = $state.snapshot(options.query) as YoutubeFeedQuery;
         let applied = false;
         const accept = async (result: YoutubeVideoPage) => {
           if (!current()) return;
@@ -97,14 +95,8 @@ export function createYoutubeFeed(options: {
           loading = false;
           await animate();
         };
-        if (reset)
-          await navigationCache.read(
-            'youtube',
-            `feed:${queryKey}`,
-            () => api.youtubeVideos(query, nextPage),
-            accept,
-          );
-        else await accept(await api.youtubeVideos(query, nextPage));
+        if (reset) await readYoutubeFeed(query, accept);
+        else await accept(await api.youtubeVideos(query, page + 1));
       } catch (caught) {
         if (current()) options.onError(normalizeError(caught));
       } finally {

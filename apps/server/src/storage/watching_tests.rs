@@ -503,9 +503,9 @@ async fn next_up_skips_episodes_without_a_file() {
     assert_eq!(shelf().await, ["e4"]);
 }
 
-/// No query reads every episode of the library to rank them.
+/// No query reads every episode of the library to rank or count some shows'.
 #[tokio::test]
-async fn only_the_series_asked_for_are_ranked() {
+async fn only_the_episodes_of_the_shows_asked_for_are_read() {
     let (_temp, db) = catalog().await;
     let plans = read(&db, |db| {
         [
@@ -513,6 +513,11 @@ async fn only_the_series_asked_for_are_ranked() {
             next_up_sql(false, true),
             next_up_sql(true, true),
             up_next_sql(),
+            cards_sql(),
+            format!(
+                "SELECT {} FROM media m WHERE m.id=?2",
+                unwatched_count_sql("m", "?1")
+            ),
         ]
         .iter()
         .map(|sql| crate::test_support::query_plan(db, sql))

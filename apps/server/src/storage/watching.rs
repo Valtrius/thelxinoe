@@ -290,10 +290,10 @@ pub(crate) fn item(
 
 /// The episodes of the show or season under alias `m` that its Watched rolls up: all of
 /// them, Specials and episodes without a file too. Jellyfin's UnplayedItemCount counts
-/// fewer: see [`unwatched_count_sql`].
+/// fewer: see [`unwatched_count_sql`]. The unary plus has the reason [`show_order`] gives.
 fn all_episodes(m: &str) -> String {
     format!(
-        "SELECT id FROM media WHERE parent_id={m}.id AND kind IN ('movie','episode') UNION ALL SELECT e.id FROM media s JOIN media e ON e.parent_id=s.id WHERE s.parent_id={m}.id AND s.kind IN ('show','season') AND e.kind IN ('movie','episode')"
+        "SELECT id FROM media WHERE parent_id={m}.id AND kind IN ('movie','episode') UNION ALL SELECT e.id FROM media s JOIN media e ON e.parent_id=s.id WHERE s.parent_id={m}.id AND +s.kind IN ('show','season') AND +e.kind IN ('movie','episode')"
     )
 }
 
@@ -312,7 +312,7 @@ pub(crate) fn watched_sql(m: &str, u: &str, user: &str) -> String {
 pub(crate) fn unwatched_count_sql(m: &str, user: &str) -> String {
     let present = present("e");
     format!(
-        "(CASE {m}.kind WHEN 'show' THEN (SELECT COUNT(*) FROM media s JOIN media e ON e.parent_id=s.id LEFT JOIN media_state es ON es.media_id=e.id AND es.user_id={user} WHERE s.parent_id={m}.id AND s.kind='season' AND COALESCE(s.sort_number,1)>0 AND e.kind='episode' AND COALESCE(es.watched,0)=0 AND {present}) \
+        "(CASE {m}.kind WHEN 'show' THEN (SELECT COUNT(*) FROM media s JOIN media e ON e.parent_id=s.id LEFT JOIN media_state es ON es.media_id=e.id AND es.user_id={user} WHERE s.parent_id={m}.id AND +s.kind='season' AND COALESCE(s.sort_number,1)>0 AND +e.kind='episode' AND COALESCE(es.watched,0)=0 AND {present}) \
     WHEN 'season' THEN (SELECT COUNT(*) FROM media e LEFT JOIN media_state es ON es.media_id=e.id AND es.user_id={user} WHERE e.parent_id={m}.id AND e.kind='episode' AND COALESCE(es.watched,0)=0 AND {present}) END)"
     )
 }
@@ -344,19 +344,7 @@ pub(crate) fn cards(
     user: &str,
     ids: &str,
 ) -> rusqlite::Result<HashMap<String, CardFacts>> {
-    let watched = watched_sql("m", "u", "?2");
-    let episodes = all_episodes("m");
-    let resumed = |m: &str| {
-        format!(
-            "EXISTS(SELECT 1 FROM edition_progress r WHERE r.user_id=?2 AND r.media_id={m} AND r.position>0)"
-        )
-    };
-    let (episode_resumed, own_resumed) = (resumed("x.id"), resumed("m.id"));
-    let sql = format!("SELECT m.id,CASE WHEN m.kind IN ('movie','episode','show','season') THEN {watched} ELSE 0 END,
-        CASE WHEN m.kind IN ('show','season') THEN EXISTS(SELECT 1 FROM ({episodes}) x LEFT JOIN media_state xw ON xw.media_id=x.id AND xw.user_id=?2 WHERE COALESCE(xw.watched,0)=1 OR {episode_resumed})
-            WHEN m.kind IN ('movie','episode') THEN COALESCE(u.watched,0) OR {own_resumed} ELSE 0 END
-        FROM media m LEFT JOIN media_state u ON u.media_id=m.id AND u.user_id=?2 WHERE m.id IN (SELECT value FROM json_each(?1))");
-    db.prepare(&sql)?
+    db.prepare(&cards_sql())?
         .query_map(params![ids, user], |r| {
             Ok((
                 r.get(0)?,
@@ -367,6 +355,21 @@ pub(crate) fn cards(
             ))
         })?
         .collect()
+}
+
+fn cards_sql() -> String {
+    let watched = watched_sql("m", "u", "?2");
+    let episodes = all_episodes("m");
+    let resumed = |m: &str| {
+        format!(
+            "EXISTS(SELECT 1 FROM edition_progress r WHERE r.user_id=?2 AND r.media_id={m} AND r.position>0)"
+        )
+    };
+    let (episode_resumed, own_resumed) = (resumed("x.id"), resumed("m.id"));
+    format!("SELECT m.id,CASE WHEN m.kind IN ('movie','episode','show','season') THEN {watched} ELSE 0 END,
+        CASE WHEN m.kind IN ('show','season') THEN EXISTS(SELECT 1 FROM ({episodes}) x LEFT JOIN media_state xw ON xw.media_id=x.id AND xw.user_id=?2 WHERE COALESCE(xw.watched,0)=1 OR {episode_resumed})
+            WHEN m.kind IN ('movie','episode') THEN COALESCE(u.watched,0) OR {own_resumed} ELSE 0 END
+        FROM media m LEFT JOIN media_state u ON u.media_id=m.id AND u.user_id=?2 WHERE m.id IN (SELECT value FROM json_each(?1))")
 }
 
 /// A movie or episode on the web app's Continue watching shelf.

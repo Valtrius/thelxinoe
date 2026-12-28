@@ -86,7 +86,7 @@ test('the next page revalidates stale data while the previous page is still leav
   ).toBeVisible();
 });
 
-test('a page appears without waiting long for its artwork, which fades in as it arrives', async ({
+test('a page appears without waiting for its artwork, which fades in as it arrives', async ({
   page,
 }, info) => {
   await page.goto('/#home');

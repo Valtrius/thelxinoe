@@ -9,7 +9,7 @@
   import { SvelteSet } from 'svelte/reactivity';
   import { Copy, ExternalLink, Play, RefreshCw, X } from '@lucide/svelte';
   import { api, normalizeError, rememberStreams } from '../../api';
-  import { navigationCache } from '../../../navigation-cache';
+  import { readTwitchFeed } from '../../feed-reads';
   import { createCardGridWheelHandler } from '../../../card-grid-wheel';
   import { scaleCardScope } from '../../../card-grid-zoom';
   import { createLayoutMotion } from '../../../layout-motion';
@@ -192,10 +192,7 @@
     loading = streams.length === 0;
     error = null;
     try {
-      await navigationCache.read(
-        'twitch',
-        `feed:${requestKey}`,
-        () => api.twitchStreams(),
+      await readTwitchFeed(
         async (next) => {
           if (requestKey !== snapshotKey || !current()) return;
           const layoutSnapshot = layoutMotion.capture();

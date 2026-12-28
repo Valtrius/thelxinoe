@@ -2,9 +2,6 @@ import { tick } from 'svelte';
 
 let active: PagePreparation | undefined;
 let background = 0;
-// How long a page waits for its visible images once it is otherwise ready.
-// Images still loading then fade in as they arrive.
-export const imageWait = 300;
 
 export function trackPageWork<T>(start: () => Promise<T>): Promise<T> {
   const finish = background ? undefined : active?.add();
@@ -113,7 +110,6 @@ class PagePreparation {
     let stableFrames = 0;
     let revision = -1;
     let geometry = '';
-    let imageDeadline: number | undefined;
     while (stableFrames < 2) {
       await tick();
       await pageFrame(signal);
@@ -137,22 +133,6 @@ class PagePreparation {
           rect.left <= bounds.right
         );
       });
-      imageDeadline ??= images.length
-        ? performance.now() + imageWait
-        : undefined;
-      const remaining = (imageDeadline ?? 0) - performance.now();
-      if (images.length && remaining > 0) {
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        await untilAborted(
-          Promise.race([
-            Promise.allSettled(images.map((image) => image.decode())),
-            new Promise((resolve) => (timer = setTimeout(resolve, remaining))),
-          ]),
-          signal,
-        ).finally(() => clearTimeout(timer));
-        stableFrames = 0;
-        continue;
-      }
       images.forEach(arriving);
       const next = `${root.clientWidth}:${root.clientHeight}:${viewport.scrollTop}:${root.scrollHeight}`;
       stableFrames = next === geometry ? stableFrames + 1 : 0;

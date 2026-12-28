@@ -1,12 +1,16 @@
 import type {
   YoutubeDurationFilter,
   YoutubeDownloadFilter,
+  YoutubeFeedQuery,
   YoutubeGrouping,
   YoutubePublishedFilter,
   YoutubeSortDirection,
   YoutubeSortField,
   YoutubeWatchState,
 } from './types';
+import { youtubeVideoIdFromInput } from './youtube-video-input';
+
+export const youtubeFeedPreferencesKey = 'youtube-feed-layout';
 
 export interface YoutubeFeedPreferences {
   searchText: string;
@@ -129,4 +133,29 @@ export function parseYoutubeFeedPreferences(
   } catch {
     return fallback;
   }
+}
+
+export function youtubeFeedSearch(searchText: string): string {
+  return youtubeVideoIdFromInput(searchText) ? '' : searchText.trim();
+}
+
+export function youtubeFeedQuery(
+  filters: YoutubeFeedPreferences,
+  search = youtubeFeedSearch(filters.searchText),
+): YoutubeFeedQuery {
+  return {
+    search,
+    watchStates: filters.watchStates,
+    includeShorts: filters.showShorts,
+    includeLive: filters.showLive,
+    includeLiveReplays: filters.showLiveReplays,
+    includeUpcoming: filters.showUpcoming,
+    channelId: filters.channelId || null,
+    durationFilter: filters.durationFilter,
+    publishedFilter: filters.publishedFilter,
+    sortField: filters.sortField,
+    sortDirection: filters.sortDirection,
+    grouping: filters.grouping,
+    downloadFilter: filters.downloadFilter,
+  };
 }
