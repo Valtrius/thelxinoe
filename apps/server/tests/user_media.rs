@@ -525,6 +525,10 @@ async fn shared_playlists_keep_owner_edits_and_private_favorites() {
     assert_eq!(list["owner"], "alice");
     assert_eq!(list["items"].as_array().unwrap().len(), 2);
     assert_eq!(list["items"][1]["id"], "b");
+    let part = format!("{path}?offset=1&limit=1");
+    let part = ok(&state, &bob, &part, "GET", Value::Null).await;
+    assert_eq!(part["count"], 2);
+    assert_eq!(part["items"], json!([list["items"][1]]));
     assert_eq!(
         call(
             &state,

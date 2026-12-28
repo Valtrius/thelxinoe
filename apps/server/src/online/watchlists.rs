@@ -11,7 +11,7 @@ use crate::{
 };
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::HeaderMap,
 };
 use rusqlite::{Connection, OptionalExtension, params};
@@ -31,10 +31,30 @@ async fn changed(state: &AppState) -> Result<Json<Value>> {
     state.notify_events();
     Ok(Json(json!({"saved":true})))
 }
-pub async fn list(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Value>> {
+/// Which lists come with their videos. The others name them by ID only.
+pub(super) enum Detail {
+    All,
+    None,
+    /// This list, or the default one when it is gone.
+    One(Option<i64>),
+}
+#[derive(Deserialize)]
+pub struct ListQuery {
+    videos: Option<String>,
+}
+pub async fn list(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<ListQuery>,
+) -> Result<Json<Value>> {
     let p = security::principal(&state, &headers).await?;
     let grant = grants::youtube_artwork(&state, &p).await?;
-    let lists = storage::list(&state.db, p, grant).await?;
+    let detail = match query.videos.as_deref() {
+        None => Detail::All,
+        Some("none") => Detail::None,
+        Some(id) => Detail::One(id.parse().ok()),
+    };
+    let lists = storage::list(&state.db, p, grant, detail).await?;
     Ok(Json(json!(lists)))
 }
 #[derive(Deserialize)]

@@ -429,3 +429,47 @@ async fn download_delete_protects_other_users() {
             .is_null()
     );
 }
+
+#[tokio::test]
+async fn watchlists_carry_the_videos_of_the_list_asked_for() {
+    let (_temp, state, alice) = fixture().await;
+    let lists = "/api/v1/online/youtube/watchlists";
+    let read = async |query: &str| {
+        let path = format!("{lists}{query}");
+        call(&state, &path, "GET", Value::Null, &alice).await.2
+    };
+    let first = read("").await[0]["id"].as_i64().unwrap();
+    let second = call(&state, lists, "POST", json!({"name":"Second"}), &alice)
+        .await
+        .2
+        .as_i64()
+        .unwrap();
+    state
+        .db
+        .write("test.fixture", move |db| {
+            for (list, video) in [(first, "aaaaaaaaaaa"), (second, "bbbbbbbbbbb")] {
+                db.execute("INSERT INTO youtube_videos(user_id,video_id,title,channel_id,published_at,duration) VALUES('alice',?1,?1,'UCaaaaaaaaaaaaaaaaaaaaaa',1,60)", [video])?;
+                db.execute("INSERT INTO youtube_watchlist_items(user_id,watchlist_id,video_id,added_at,manual_position) VALUES ('alice',?1,?2,1,0)", params![list, video])?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+    // Released desktop apps don't say which.
+    for (query, whole) in [
+        (String::new(), [true, true]),
+        ("?videos=none".into(), [false, false]),
+        ("?videos=default".into(), [true, false]),
+        (format!("?videos={second}"), [false, true]),
+        ("?videos=9999".into(), [true, false]),
+    ] {
+        let read = read(&query).await;
+        for (list, whole) in whole.into_iter().enumerate() {
+            let list = &read[list];
+            let video = &list["items"][0]["video"];
+            assert_eq!(list["partial"], !whole, "{query}");
+            assert_eq!(video["title"].is_string(), whole, "{query}");
+            assert!(video["videoId"].is_string(), "{query}");
+        }
+    }
+}

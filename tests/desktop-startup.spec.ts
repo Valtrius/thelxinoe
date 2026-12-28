@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { current } from './helpers/versions';
 import { installUiFixture } from './helpers/ui-fixture';
+import { apiVersion } from '../frontend/api-version.mjs';
 
 async function desktopFixture(
   page: Page,
@@ -331,7 +332,7 @@ test('desktop waits for its connection screen and icon before revealing the wind
   const healthGate = new Promise<void>((resolve) => (releaseHealth = resolve));
   await page.route('**/api/v1/health', async (route) => {
     await healthGate;
-    await route.fulfill({ json: { api_version: 1 } });
+    await route.fulfill({ json: { api_version: apiVersion() } });
   });
   let releaseIcon!: () => void;
   const iconGate = new Promise<void>((resolve) => (releaseIcon = resolve));

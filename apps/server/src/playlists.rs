@@ -63,16 +63,25 @@ pub async fn list(
     Ok(Json(json!({"items":items})))
 }
 
+/// Which of a playlist's tracks to send; every one of them unless asked for some.
+#[derive(Deserialize)]
+pub struct Part {
+    #[serde(default)]
+    offset: u32,
+    limit: Option<u32>,
+}
 pub async fn detail(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(id): Path<String>,
+    Query(part): Query<Part>,
 ) -> Result<Json<Value>> {
     let p = security::principal(&state, &headers).await?;
     let mut playlist = storage::detail(&state.db, id.clone(), p.user.id.clone())
         .await?
         .ok_or_else(ApiError::not_found)?;
-    playlist["items"] = json!(library::playlist_tracks(&state, &p, id).await?);
+    playlist["items"] =
+        json!(library::playlist_tracks(&state, &p, id, part.offset, part.limit).await?);
     Ok(Json(playlist))
 }
 /// A whole playlist, as released desktop apps save it.

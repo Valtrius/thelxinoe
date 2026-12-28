@@ -19,6 +19,7 @@ import type {
   YoutubeWatchlistAddResult,
   YoutubeWatchlistUpdate,
 } from './types';
+import { mergeKickChannels } from './kick-feed';
 
 let launch: ((choice: MediaChoice) => Promise<void>) | undefined;
 const videos = new Map<string, YoutubeVideo>();
@@ -179,9 +180,13 @@ export type OnlineAccount = {
     phase?: string;
   } | null;
 };
+export type TwitchFeed = { streams: TwitchLiveStream[]; total: number };
 export type KickFeed = {
   connected: boolean;
   configured: boolean;
+  /** Tracked channels, and when the server read them. */
+  total: number;
+  at: number;
   items: {
     slug: string;
     display_name?: string;
@@ -297,14 +302,17 @@ export const api = {
     if (owns()) result.items.forEach(remember);
     return result;
   },
-  async youtubeWatchlists(): Promise<YoutubeWatchlist[]> {
+  /** `videos` is the list whose videos are read in full, or the default one when it is gone. */
+  async youtubeWatchlists(
+    videos: number | 'default' | 'none',
+  ): Promise<YoutubeWatchlist[]> {
     const owns = captureSession();
     const lists = await request<YoutubeWatchlist[]>(
-      '/online/youtube/watchlists',
+      `/online/youtube/watchlists?videos=${videos}`,
     );
     if (owns())
       for (const list of lists)
-        for (const item of list.items) remember(item.video);
+        if (!list.partial) for (const item of list.items) remember(item.video);
     return lists;
   },
   createYoutubeWatchlist: (name: string) =>
@@ -396,15 +404,28 @@ export const api = {
     await request('/online/twitch/sync', 'POST');
     return 'twitch';
   },
-  async twitchStreams(): Promise<TwitchLiveStream[]> {
+  /** The most watched live streams first. */
+  async twitchStreams(limit: number, offset = 0): Promise<TwitchFeed> {
     const owns = captureSession();
-    const result = await request<{ items: TwitchStreamItem[] }>(
-      '/online/twitch/feed',
+    const result = await request<{ items: TwitchStreamItem[]; total: number }>(
+      `/online/twitch/feed?limit=${limit}&offset=${offset}`,
     );
-    return result.items.map((s) => {
-      if (owns()) streams.set(s.login, s);
-      return twitchStream(s);
-    });
+    return {
+      total: result.total,
+      streams: result.items.map((s) => {
+        if (owns()) streams.set(s.login, s);
+        return twitchStream(s);
+      }),
+    };
+  },
+  /** Reads the channels again, or only what changed since `known`. */
+  async kickFeed(known?: KickFeed | null): Promise<KickFeed> {
+    if (!known?.at) return request<KickFeed>('/online/kick');
+    const changes = await request<KickFeed>(`/online/kick?since=${known.at}`);
+    const items = mergeKickChannels(known.items, changes.items);
+    // A channel was removed elsewhere.
+    if (items.length !== changes.total) return api.kickFeed();
+    return { ...changes, items };
   },
   async addKickTrackedChannel(channel: string): Promise<KickChannel> {
     const added = await request<{ slug: string }>(

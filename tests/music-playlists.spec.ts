@@ -881,7 +881,7 @@ test('a list of thousands renders and loads only what is near the viewport', asy
   await page.route('**/api/v1/playlists', (route) =>
     route.fulfill({ json: { items: [big] } }),
   );
-  await page.route('**/api/v1/playlists/big', (route) =>
+  await page.route('**/api/v1/playlists/big?*', (route) =>
     route.fulfill({ json: { ...big, items: tracks } }),
   );
   await page.goto('/#library/music');
@@ -980,7 +980,7 @@ test('the dock lists a queue of thousands by what is near the viewport', async (
       })),
     ],
   };
-  await page.route('**/api/v1/playlists/playlist-1', (route) =>
+  await page.route('**/api/v1/playlists/playlist-1*', (route) =>
     route.fulfill({ json: big }),
   );
   await openPlaylists(page);
@@ -1317,4 +1317,57 @@ test('the dock follows its playlist over hand edits until it is cleared, also wh
   await expect(rows).toHaveCount(8);
   await button(dock, 'Queue').click();
   await expect(entries).toHaveCount(1);
+});
+
+test('a long playlist is read as far as it is scrolled', async ({ page }) => {
+  const reads: string[] = [];
+  await page.route('**/api/v1/playlists/playlist-1?*', async (route) => {
+    const response = await route.fetch({
+      url: route.request().url().split('?')[0],
+    });
+    const list = await response.json();
+    const { search, searchParams } = new URL(route.request().url());
+    reads.push(search);
+    const offset = Number(searchParams.get('offset') ?? 0);
+    const limit = searchParams.get('limit');
+    await route.fulfill({
+      response,
+      json: {
+        ...list,
+        count: 250,
+        items: Array.from({ length: 250 }, (_, index) => ({
+          ...list.items[0],
+          id: `track-${index}`,
+          title: `Track ${index}`,
+        })).slice(offset, limit ? offset + Number(limit) : undefined),
+      },
+    });
+  });
+  await page.goto('/#library/music');
+  await expect(page.locator('[data-card-grid]')).toBeVisible();
+  // Closed, the sidebar reads no tracks.
+  expect(reads).toEqual([]);
+  await button(page, 'Open playlists').click();
+  const sidebar = frame(page);
+  const title = (index: number) =>
+    sidebar.getByText(`Track ${index}`, { exact: true });
+  await expect(title(0)).toBeVisible();
+  expect(reads).toEqual(['?limit=100']);
+  const list = sidebar.getByRole('list');
+  const toEnd = () =>
+    list.evaluate((element) => (element.scrollTop = element.scrollHeight));
+  await toEnd();
+  await expect(title(99)).toBeVisible();
+  await expect
+    .poll(() => reads)
+    .toEqual(['?limit=100', '?offset=100&limit=100']);
+  await toEnd();
+  await expect(title(199)).toBeVisible();
+  await toEnd();
+  await expect(title(249)).toBeVisible();
+  expect(reads).toEqual([
+    '?limit=100',
+    '?offset=100&limit=100',
+    '?offset=200&limit=200',
+  ]);
 });

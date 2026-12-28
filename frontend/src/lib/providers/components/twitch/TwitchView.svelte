@@ -9,7 +9,12 @@
   import { SvelteSet } from 'svelte/reactivity';
   import { Copy, ExternalLink, Play, RefreshCw, X } from '@lucide/svelte';
   import { api, normalizeError, rememberStreams } from '../../api';
-  import { readTwitchFeed } from '../../feed-reads';
+  import {
+    keepTwitchFeed,
+    readTwitchFeed,
+    twitchPageSize,
+  } from '../../feed-reads';
+  import { inBackground } from '../../../page-readiness';
   import { createCardGridWheelHandler } from '../../../card-grid-wheel';
   import { scaleCardScope } from '../../../card-grid-zoom';
   import { createLayoutMotion } from '../../../layout-motion';
@@ -64,6 +69,10 @@
   } = $props();
 
   let streams = $state<TwitchLiveStream[]>([]);
+  let total = $state(0);
+  let reading = $state(false);
+  let extending = $state(false);
+  let extendingFailed = $state(false);
   let loading = $state(true);
   let connecting = $state(false);
   let error = $state<AppError | null>(null);
@@ -80,6 +89,7 @@
   }
   const pendingChannelLogins = new SvelteSet<string>();
   const requests = new LatestRequest();
+  let latest = () => false;
   const activeChannelLogins = $derived(
     new Set(activeMedia.map((media) => media.id.toLowerCase())),
   );
@@ -181,6 +191,8 @@
 
   async function load(requestKey = snapshotKey, preserveScroll = false) {
     const current = requests.begin();
+    latest = current;
+    reading = false;
     if (!account) {
       streams = [];
       loading = false;
@@ -190,27 +202,67 @@
       ? captureScrollAnchor(feedScroll, 'data-stream-id')
       : null;
     loading = streams.length === 0;
+    reading = true;
+    extendingFailed = false;
     error = null;
     try {
       await readTwitchFeed(
         async (next) => {
           if (requestKey !== snapshotKey || !current()) return;
           const layoutSnapshot = layoutMotion.capture();
-          rememberStreams(next);
-          streams = next;
+          rememberStreams(next.streams);
+          ({ streams, total } = next);
           loading = false;
           await tick();
           if (!current()) return;
           restoreScrollAnchor(feedScroll, 'data-stream-id', anchor);
           layoutMotion.play(layoutSnapshot);
         },
+        streams.length,
         preserveScroll ? 0 : 30_000,
       );
     } catch (caught) {
       if (current()) error = normalizeError(caught);
     } finally {
-      if (current()) loading = false;
+      if (current()) loading = reading = false;
     }
+  }
+
+  async function more() {
+    if (reading || extending || streams.length >= total) return;
+    extending = true;
+    const current = latest;
+    try {
+      const next = await inBackground(() =>
+        api.twitchStreams(twitchPageSize, streams.length),
+      );
+      if (!current()) return;
+      const known = new Set(streams.map((stream) => stream.streamId));
+      const added = next.streams.filter(
+        (stream) => !known.has(stream.streamId),
+      );
+      streams = [...streams, ...added];
+      // A page with nothing new ends the list until it is read again.
+      total = added.length ? next.total : streams.length;
+      keepTwitchFeed({ streams, total });
+    } catch (caught) {
+      if (current()) {
+        extendingFailed = true;
+        error = normalizeError(caught);
+      }
+    } finally {
+      extending = false;
+    }
+  }
+  function nearEnd(node: HTMLElement) {
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) void more();
+      },
+      { root: node.closest('[data-feed-scroll]'), rootMargin: '150% 0px' },
+    );
+    observer.observe(node);
+    return { destroy: () => observer.disconnect() };
   }
 
   async function connect() {
@@ -508,6 +560,10 @@
               />{/if}
           {/each}
         </section>
+        <!-- Mounted again after each page, so a list still short of the screen keeps loading. -->
+        {#if streams.length < total && !reading && !extending && !extendingFailed}<div
+            use:nearEnd
+          ></div>{/if}
       </div>
     {/if}
   </div>

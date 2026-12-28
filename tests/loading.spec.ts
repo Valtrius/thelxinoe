@@ -86,7 +86,7 @@ test('YouTube waits for account state before showing connection controls', async
 }, testInfo) => {
   const platform = 'YouTube';
   const fixture = await installUiFixture(page, { section: platform });
-  await page.route('**/api/v1/online/youtube/watchlists', (route) =>
+  await page.route('**/api/v1/online/youtube/watchlists?*', (route) =>
     route.fulfill({ json: { items: [] } }),
   );
   const gate = responseGate();
@@ -126,7 +126,7 @@ test('switching providers starts the next account read while the previous one is
 }) => {
   const fixture = await installUiFixture(page, { section: 'YouTube' });
   const gate = responseGate();
-  await page.route('**/api/v1/online/youtube/watchlists', (route) =>
+  await page.route('**/api/v1/online/youtube/watchlists?*', (route) =>
     route.fulfill({ json: { items: [] } }),
   );
   await page.route('**/api/v1/online/youtube', async (route) => {
@@ -166,7 +166,7 @@ test('Home displays ready sources while the library is pending and keeps content
       json: { configured: true, account: { status: 'connected' } },
     }),
   );
-  await page.route('**/api/v1/online/youtube/home', (route) =>
+  await page.route('**/api/v1/online/youtube/home?*', (route) =>
     route.fulfill({
       json: {
         continue_watching: [],
@@ -183,7 +183,7 @@ test('Home displays ready sources while the library is pending and keeps content
   );
   const events = await installServerEvents(page);
   let gate = responseGate();
-  await page.route('**/api/v1/me/home', async (route) => {
+  await page.route('**/api/v1/me/home?*', async (route) => {
     await gate.promise;
     await route.fulfill({
       json: {
@@ -255,7 +255,7 @@ test('Home appears with the library while YouTube reads its account and feed tog
       json: { configured: true, account: { status: 'connected' } },
     });
   });
-  await page.route('**/api/v1/online/youtube/home', (route) => {
+  await page.route('**/api/v1/online/youtube/home?*', (route) => {
     feedRequested = true;
     return route.fulfill({
       json: {
@@ -308,7 +308,7 @@ test('Home stops reading the YouTube feed once it found the account disconnected
     accounts++;
     await route.fallback();
   });
-  await page.route('**/api/v1/online/youtube/home', async (route) => {
+  await page.route('**/api/v1/online/youtube/home?*', async (route) => {
     feeds++;
     await route.fallback();
   });

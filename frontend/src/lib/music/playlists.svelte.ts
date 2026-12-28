@@ -3,10 +3,10 @@ import { api, ApiError, type ServerEvent } from '../api';
 import { appearance, updateAppearance } from '../appearance';
 import { showToast } from '../providers/toasts';
 import { KeyedAsyncQueue } from '../providers/youtube-watchlists';
+import { inBackground } from '../page-readiness';
 import { compactViewport } from '../responsive';
 import { onServerEvent } from '../server-events.svelte';
 import { captureSession } from '../session';
-import type { FollowedPlaylist } from '../playback';
 import type { MusicItem } from './library';
 import {
   sortedPlaylistTracks,
@@ -37,6 +37,8 @@ type PlaylistChange = Partial<
   Pick<Playlist, 'name' | 'access' | 'sort_mode' | 'sort_direction'>
 >;
 
+/** More rows than any sidebar shows at once. */
+const pageSize = 100;
 const selectedKey = 'music-selected-playlist-id';
 const openKey = 'music-playlist-sidebar-open';
 const preferences = fromStore(appearance);
@@ -46,8 +48,10 @@ const message = (error: unknown) =>
 /** The playlists of the Music section, and the one its sidebar shows. */
 class PlaylistStore {
   lists = $state.raw<Playlist[]>([]);
-  /** The manual order of the shown playlist. */
+  /** The manual order of the shown playlist, from its first track on. */
   tracks = $state.raw<PlaylistTrack[]>([]);
+  /** `tracks` reaches the shown playlist's end. */
+  whole = $state(false);
   selectedId = $state<string | null>(null);
   /** The shown playlist's tracks have arrived. */
   ready = $state(false);
@@ -57,20 +61,21 @@ class PlaylistStore {
     this.lists.find((list) => list.id === this.selectedId) ?? this.lists[0],
   );
   shown = $derived(
-    this.selected
+    // Tracks only sort once they are all there.
+    this.selected && this.whole
       ? sortedPlaylistTracks(
           this.tracks,
           this.selected.sort_mode,
           this.selected.sort_direction,
         )
-      : [],
+      : this.tracks,
   );
   canReorder = $derived(
     this.selected?.sort_mode === 'manual' && !!this.selected.can_edit,
   );
 
   /** The playlist and revision `tracks` shows. */
-  loaded: FollowedPlaylist | null = null;
+  loaded: { id: string; revision: number } | null = null;
   private user: string | null = null;
   private owner = captureSession();
   private edits = new KeyedAsyncQueue();
@@ -79,6 +84,7 @@ class PlaylistStore {
   private reloadAfter = false;
   private forceTracks = false;
   private trackRequest = 0;
+  private extending = false;
   private catalogTimer: ReturnType<typeof setTimeout> | undefined;
 
   get open() {
@@ -128,6 +134,11 @@ class PlaylistStore {
     this.mobileOpen = false;
   }
 
+  /** Reads what the sidebar shows now that it opened. */
+  shownAgain() {
+    if (this.user && !this.loading) void this.load();
+  }
+
   /** Reads what changed. Waits for this tab's own edits, which it would undo. */
   async load(forceTracks = false) {
     this.forceTracks ||= forceTracks;
@@ -167,10 +178,13 @@ class PlaylistStore {
       this.ready = true;
       return;
     }
+    if (!this.open) return;
+    const manual = list.sort_mode === 'manual';
     if (
       !this.forceTracks &&
       this.loaded?.id === list.id &&
-      this.loaded.revision === list.revision
+      this.loaded.revision === list.revision &&
+      (this.whole || manual)
     )
       return;
     this.forceTracks = false;
@@ -181,7 +195,10 @@ class PlaylistStore {
     const request = ++this.trackRequest;
     const owned = captureSession();
     try {
-      const detail = await api<PlaylistDetail>(`/playlists/${list.id}`);
+      const limit = Math.max(pageSize, this.tracks.length);
+      const detail = await api<PlaylistDetail>(
+        `/playlists/${list.id}${manual ? `?limit=${limit}` : ''}`,
+      );
       if (
         !owned() ||
         !this.owner() ||
@@ -194,14 +211,55 @@ class PlaylistStore {
         return;
       }
       this.tracks = detail.items;
+      this.whole = detail.items.length >= detail.count;
       this.loaded = { id: list.id, revision: detail.revision };
       this.ready = true;
     } catch (error) {
       if (!(error instanceof ApiError) || error.status !== 404) throw error;
       // Made private or deleted since the lists were read; its event follows.
       this.tracks = [];
+      this.whole = true;
       this.loaded = { id: list.id, revision: list.revision };
       this.ready = true;
+    }
+  }
+
+  /** Reads the tracks after those shown: as many again, or every one. */
+  async more(all = false) {
+    const loaded = this.loaded;
+    if (!loaded || this.whole || (this.extending && !all)) return;
+    this.extending = true;
+    const request = this.trackRequest;
+    const owned = captureSession();
+    try {
+      // After the edits already made here, which the server may still be taking.
+      await this.edits.run(loaded.id, async () => {
+        if (this.whole || request !== this.trackRequest) return;
+        const shown = this.tracks.length;
+        const detail = await inBackground(() =>
+          api<PlaylistDetail>(
+            `/playlists/${loaded.id}?offset=${shown}${all ? '' : `&limit=${shown}`}`,
+          ),
+        );
+        if (
+          !owned() ||
+          request !== this.trackRequest ||
+          this.loaded?.id !== loaded.id
+        )
+          return;
+        if (detail.revision !== this.loaded.revision) {
+          void this.load(true);
+          return;
+        }
+        const known = new Set(this.tracks.map((track) => track.id));
+        this.tracks = [
+          ...this.tracks,
+          ...detail.items.filter((track) => !known.has(track.id)),
+        ];
+        this.whole = shown + detail.items.length >= detail.count;
+      });
+    } finally {
+      this.extending = false;
     }
   }
 
@@ -270,8 +328,8 @@ class PlaylistStore {
   /** Adds tracks a list doesn't have yet. Resolves to how many it took. */
   async addTracks(id: string, tracks: MusicItem[]) {
     const ids = [...new Set(tracks.map((track) => track.id))];
-    const showing = this.selected?.id === id;
-    if (showing && this.ready) {
+    const showing = this.loaded?.id === id;
+    if (showing && this.whole) {
       const present = new Set(this.tracks.map((track) => track.id));
       const addedAt = Math.floor(Date.now() / 1000);
       this.tracks = [
@@ -311,11 +369,20 @@ class PlaylistStore {
 
   /** Puts a dragged track in its new place within `order`. */
   async moveTrack(id: string, order: string[], moved: string) {
-    const before = order[order.indexOf(moved) + 1] ?? null;
-    if (this.tracks.map((track) => track.id).join() === order.join()) return;
-    const byId = new Map(this.tracks.map((track) => [track.id, track]));
-    this.tracks = order.flatMap((key) => byId.get(key) ?? []);
     try {
+      // Last of those shown is only the end of the playlist once it is whole.
+      if (!this.whole && order.at(-1) === moved) await this.more(true);
+      if (this.loaded?.id !== id) return;
+      const dragged = new Set(order);
+      const byId = new Map(this.tracks.map((track) => [track.id, track]));
+      const tracks = [
+        ...order.flatMap((key) => byId.get(key) ?? []),
+        ...this.tracks.filter((track) => !dragged.has(track.id)),
+      ];
+      if (tracks.every((track, at) => track === this.tracks[at])) return;
+      const at = tracks.findIndex((track) => track.id === moved);
+      const before = tracks[at + 1]?.id ?? null;
+      this.tracks = tracks;
       await this.edit(id, () =>
         api<{ revision: number }>(
           `/playlists/${id}/items/${encodeURIComponent(moved)}/move`,

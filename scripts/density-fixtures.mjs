@@ -122,7 +122,7 @@ export async function installDensityData(page, { channels = 24 } = {}) {
       },
     }),
   );
-  await page.route('**/api/v1/online/youtube/watchlists', (route) =>
+  await page.route('**/api/v1/online/youtube/watchlists?*', (route) =>
     route.fulfill({
       json: [
         {
@@ -135,7 +135,7 @@ export async function installDensityData(page, { channels = 24 } = {}) {
       ],
     }),
   );
-  await page.route('**/api/v1/online/youtube/home', (route) =>
+  await page.route('**/api/v1/online/youtube/home?*', (route) =>
     route.fulfill({
       json: {
         continue_watching: [],
@@ -143,7 +143,7 @@ export async function installDensityData(page, { channels = 24 } = {}) {
       },
     }),
   );
-  await page.route('**/api/v1/online/twitch/feed', (route) =>
+  await page.route('**/api/v1/online/twitch/feed?*', (route) =>
     route.fulfill({
       json: {
         items: Array.from({ length: channels }, (_, index) => ({
@@ -160,7 +160,7 @@ export async function installDensityData(page, { channels = 24 } = {}) {
       },
     }),
   );
-  await page.route('**/api/v1/online/kick', (route) =>
+  await page.route('**/api/v1/online/kick*', (route) =>
     route.fulfill({
       json: {
         connected: true,

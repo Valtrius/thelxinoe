@@ -125,7 +125,7 @@ async function routeYoutubeWatchlists(page: Page, names: string[]) {
       },
     }),
   );
-  await page.route('**/api/v1/online/youtube/watchlists', (route) =>
+  await page.route('**/api/v1/online/youtube/watchlists?*', (route) =>
     route.fulfill({
       json: names.map((name, index) => ({
         id: index + 1,
@@ -318,7 +318,7 @@ async function watchLaterFixture(page: Page, progress = {}) {
     ...progress,
   };
   let items = [{ video, addedAt: video.publishedAt, manualPosition: 0 }];
-  await page.route('**/api/v1/online/youtube/watchlists', (route) =>
+  await page.route('**/api/v1/online/youtube/watchlists?*', (route) =>
     route.fulfill({
       json: [
         {

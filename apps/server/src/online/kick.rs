@@ -10,7 +10,7 @@ use crate::{
 };
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::HeaderMap,
     routing::{get, post},
 };
@@ -152,12 +152,28 @@ async fn add(
     storage::add(&state.db, p, slug).await?;
     Ok(Json(json!({"slug":saved})))
 }
-async fn feed(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Value>> {
+#[derive(Deserialize)]
+struct FeedQuery {
+    /// Only the channels changed since this `at` of an earlier response. Channels that
+    /// failed are always among them, so one that is missing has recovered.
+    since: Option<i64>,
+    /// Only the channels that are live or failed.
+    #[serde(default)]
+    live: bool,
+}
+async fn feed(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<FeedQuery>,
+) -> Result<Json<Value>> {
     let p = security::principal(&state, &headers).await?;
-    let (connected, items) = storage::feed(&state.db, p).await?;
-    Ok(Json(
-        json!({"connected":connected,"configured":client(&state).await.is_ok(),"items":items}),
-    ))
+    // A channel written during this read is sent again by the next one.
+    let at = now() - 1;
+    let feed = storage::feed(&state.db, p, query.since, query.live).await?;
+    Ok(Json(json!({
+        "connected":feed.connected,"configured":client(&state).await.is_ok(),
+        "items":feed.items,"total":feed.total,"at":at,"partial":query.since.is_some()
+    })))
 }
 async fn connect(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Value>> {
     let p = security::principal(&state, &headers).await?;

@@ -23,12 +23,21 @@ pub(super) async fn add(
         tx.execute("INSERT INTO kick_channels(user_id,slug,generation) VALUES (?1,?2,?3) ON CONFLICT DO NOTHING",params![p.user.id,slug,id()])?;tx.commit()?;Ok(())}).await
 }
 
+pub(super) struct Feed {
+    pub(super) connected: bool,
+    pub(super) total: i64,
+    pub(super) items: Vec<Value>,
+}
+
 pub(super) async fn feed(
     db: &Database,
     p: thelxinoe_core::Principal,
-) -> anyhow::Result<(bool, Vec<Value>)> {
+    since: Option<i64>,
+    live: bool,
+) -> anyhow::Result<Feed> {
     db.read("online.kick.feed", move|db|{let connected=db.query_row("SELECT status='connected' FROM online_accounts WHERE user_id=?1 AND provider='kick'",[&p.user.id],|r|r.get::<_,bool>(0)).optional()?.unwrap_or(false);
-        let items=db.prepare("SELECT slug,title,category,live,viewers,updated_at,next_run,error,thumbnail_url,started_at,display_name,profile_image_url,language,mature,tags FROM kick_channels WHERE user_id=?1 ORDER BY COALESCE(live,0) DESC,viewers DESC,slug")?.query_map([p.user.id],|r|Ok(json!({"slug":r.get::<_,String>(0)?,"title":r.get::<_,String>(1)?,"category":r.get::<_,String>(2)?,"live":r.get::<_,Option<bool>>(3)?,"viewers":r.get::<_,i64>(4)?,"updated_at":r.get::<_,i64>(5)?,"next_run":r.get::<_,i64>(6)?,"error":r.get::<_,Option<String>>(7)?,"thumbnail_url":r.get::<_,Option<String>>(8)?,"started_at":r.get::<_,Option<String>>(9)?,"display_name":r.get::<_,Option<String>>(10)?,"profile_image_url":r.get::<_,Option<String>>(11)?,"language":r.get::<_,Option<String>>(12)?,"mature":r.get::<_,bool>(13)?,"tags":serde_json::from_str::<Value>(&r.get::<_,String>(14)?).unwrap_or(json!([]))})))?.collect::<rusqlite::Result<Vec<_>>>()?;Ok((connected,items))}).await
+        let total=db.query_row("SELECT COUNT(*) FROM kick_channels WHERE user_id=?1",[&p.user.id],|r|r.get(0))?;
+        let items=db.prepare("SELECT slug,title,category,live,viewers,updated_at,next_run,error,thumbnail_url,started_at,display_name,profile_image_url,language,mature,tags FROM kick_channels WHERE user_id=?1 AND (error IS NOT NULL OR ((?2 IS NULL OR updated_at>=?2 OR updated_at=0) AND (NOT ?3 OR live=1))) ORDER BY COALESCE(live,0) DESC,viewers DESC,slug")?.query_map(params![p.user.id,since,live],|r|Ok(json!({"slug":r.get::<_,String>(0)?,"title":r.get::<_,String>(1)?,"category":r.get::<_,String>(2)?,"live":r.get::<_,Option<bool>>(3)?,"viewers":r.get::<_,i64>(4)?,"updated_at":r.get::<_,i64>(5)?,"next_run":r.get::<_,i64>(6)?,"error":r.get::<_,Option<String>>(7)?,"thumbnail_url":r.get::<_,Option<String>>(8)?,"started_at":r.get::<_,Option<String>>(9)?,"display_name":r.get::<_,Option<String>>(10)?,"profile_image_url":r.get::<_,Option<String>>(11)?,"language":r.get::<_,Option<String>>(12)?,"mature":r.get::<_,bool>(13)?,"tags":serde_json::from_str::<Value>(&r.get::<_,String>(14)?).unwrap_or(json!([]))})))?.collect::<rusqlite::Result<Vec<_>>>()?;Ok(Feed{connected,total,items})}).await
 }
 
 pub(super) async fn connect(db: &Database, p: thelxinoe_core::Principal) -> anyhow::Result<()> {

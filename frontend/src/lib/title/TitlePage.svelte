@@ -42,7 +42,6 @@
   import StatusChip from '../ui/StatusChip.svelte';
   import TitleMenu from './TitleMenu.svelte';
   import RequestSeasons from './RequestSeasons.svelte';
-  import { episodeToPlay } from './episodes';
   import { hasStatus, isTitleRef, type TitleStatus } from './status';
   import {
     asset,
@@ -59,6 +58,7 @@
     type Flags,
     type ManagerTitle,
     type Season,
+    type Seasons as SeasonList,
     type TitleKind,
   } from './catalog';
 
@@ -90,6 +90,7 @@
     seerr = $state<Media | null>(null),
     related = $state<Media[]>([]),
     seasons = $state<Season[]>([]),
+    nextEpisode = $state<Episode | null>(null),
     flags = $state<Flags | null>(null),
     focusSeason = $state<number | null>(null),
     focusEpisode = $state<string | null>(null),
@@ -102,6 +103,11 @@
     flagBusy = $state(false),
     unreachable = $state(false);
   let generation = 0;
+  // The season the reader has open. The rest come without their episodes.
+  let openedSeason: number | null = null;
+  let seasonReads = 0;
+  // Whether a refresh is about to replace the episodes read so far.
+  let seasonsStale = false;
   // Titles outside the library are found again by this reference on every refresh.
   const reference = $derived(
     mediaId && isTitleRef(mediaId) ? mediaId : tmdb ? `tmdb:${tmdb}` : null,
@@ -167,7 +173,6 @@
         /^[\w-]{11}$/.test(v.key),
     ),
   );
-  const nextEpisode = $derived(episodeToPlay(seasons));
   // Seasons load from the library show, else from Sonarr by the title's reference.
   const series = $derived(
     item?.id ?? (reference && manager ? reference : null),
@@ -240,19 +245,48 @@
     }
     // Sonarr can list a show's seasons before any of its files are in the library.
     const source = id ?? (reference && manager ? reference : null);
+    const read = ++seasonReads;
+    seasonsStale = true;
     const [nextItem, nextFlags, nextSeasons] = await Promise.all([
       id && !fresh ? loadItem(id) : null,
       id ? loadFlags(id) : null,
       kind === 'show' && source
-        ? loadSeasons(source)
-            .then((r) => r.seasons)
-            .catch((caught) => (id ? Promise.reject(caught) : []))
-        : [],
+        ? loadSeasons(source, openedSeason).catch((caught) =>
+            id ? Promise.reject(caught) : noSeasons,
+          )
+        : noSeasons,
     ]);
     if (request !== generation) return;
     if (nextItem) item = nextItem;
     flags = nextFlags;
-    seasons = nextSeasons;
+    if (read !== seasonReads) return;
+    showSeasons(nextSeasons);
+    openedSeason =
+      nextSeasons.seasons.find((season) => season.episodes)?.number ?? null;
+  }
+
+  const noSeasons: SeasonList = { seasons: [], next: null };
+  function showSeasons(list: SeasonList) {
+    seasons = list.seasons;
+    nextEpisode = list.next;
+    seasonsStale = false;
+  }
+  async function openSeason(number: number) {
+    openedSeason = number;
+    const read = (number: number) =>
+      seasonsStale ? null : seasons.find((s) => s.number === number)?.episodes;
+    if (!series || read(number)) return;
+    const request = generation,
+      current = ++seasonReads;
+    const list = await loadSeasons(series, number);
+    if (request !== generation || current !== seasonReads) return;
+    showSeasons({
+      ...list,
+      seasons: list.seasons.map((season) => ({
+        ...season,
+        episodes: season.episodes ?? read(season.number) ?? null,
+      })),
+    });
   }
 
   async function load() {
@@ -261,7 +295,7 @@
     error = '';
     item = manager = seerr = flags = lookedUpStatus = null;
     related = seasons = [];
-    focusSeason = focusEpisode = null;
+    focusSeason = focusEpisode = openedSeason = nextEpisode = null;
     requestMessage = requestError = '';
     requestBusy = choosingSeasons = flagBusy = unreachable = false;
     try {
@@ -278,7 +312,7 @@
         }
         if (request !== generation) return;
         item = found;
-        focusSeason = season;
+        focusSeason = openedSeason = season;
         focusEpisode = episode;
       } else if (reference) {
         // Without the library match, Discover titles still show Seerr's details.
@@ -471,7 +505,7 @@
                 ><PlayIcon media={item.id} />Play</Button
               >{:else if kind === 'show' && nextEpisode}<Button
                 size="form"
-                onclick={() => playEpisode(nextEpisode)}
+                onclick={() => playEpisode(nextEpisode!)}
                 ><PlayIcon media={nextEpisode.id} />{nextEpisode.position &&
                 !nextEpisode.watched
                   ? 'Resume'
@@ -592,6 +626,7 @@
         {admin}
         timezone={display.timezone}
         {focusSeason}
+        open={openSeason}
         {focusEpisode}
         play={playEpisode}
         changed={() => void refresh().catch(() => {})}

@@ -33,6 +33,9 @@
     const user = userId;
     return untrack(() => playlists.connect(user));
   });
+  $effect(() => {
+    if (open) untrack(() => playlists.shownAgain());
+  });
   // A link opens the playlist it names.
   $effect(() => {
     const id = route.playlist;
@@ -49,7 +52,10 @@
   });
 
   function start(track: PlaylistTrack, fileId?: string) {
-    const list = playlists.loaded;
+    const list = playlists.loaded && {
+      id: playlists.loaded.id,
+      revision: playlists.whole ? playlists.loaded.revision : null,
+    };
     const queue = list && playlistQueue(list, playlists.shown, track);
     if (queue) play({ ...queue, fileId });
   }

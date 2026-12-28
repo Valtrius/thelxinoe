@@ -7,7 +7,16 @@
   import { scrollWithMotion } from '../motion';
   import { compactViewport } from '../responsive';
 
-  let { label, children }: { label: string; children: Snippet } = $props();
+  let {
+    label,
+    children,
+    more,
+  }: {
+    label: string;
+    children: Snippet;
+    /** The reader is near the last card, and the row can have more. */
+    more?: () => void;
+  } = $props();
   // Home cards are sized like the video pages' cards.
   const columns = $derived(
     compactViewport.current ? 2 : $appearance.video_columns,
@@ -21,6 +30,7 @@
     overflow = rail.scrollWidth > rail.clientWidth + 1;
     previous = rail.scrollLeft > 1;
     next = rail.scrollLeft + rail.clientWidth < rail.scrollWidth - 1;
+    if (rail.scrollLeft + rail.clientWidth * 1.5 > rail.scrollWidth) more?.();
   }
   onMount(() => {
     if (!rail) return;

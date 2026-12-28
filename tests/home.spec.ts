@@ -157,7 +157,7 @@ async function homeFixture(page: Page) {
       },
     ],
   };
-  await page.route('**/api/v1/me/home', (route) =>
+  await page.route('**/api/v1/me/home?*', (route) =>
     route.fulfill({ json: data.library }),
   );
   await page.route('**/api/v1/online/providers', (route) =>
@@ -173,10 +173,10 @@ async function homeFixture(page: Page) {
         },
       }),
     );
-  await page.route('**/api/v1/online/youtube/home', (route) =>
+  await page.route('**/api/v1/online/youtube/home?*', (route) =>
     route.fulfill({ json: data.youtube }),
   );
-  await page.route('**/api/v1/online/twitch/feed', (route) =>
+  await page.route('**/api/v1/online/twitch/feed?*', (route) =>
     data.twitchFailed
       ? route.fulfill({
           status: 503,
@@ -199,7 +199,7 @@ async function homeFixture(page: Page) {
           },
         }),
   );
-  await page.route('**/api/v1/online/kick', (route) =>
+  await page.route('**/api/v1/online/kick*', (route) =>
     route.fulfill({
       json: {
         connected: data.connected,
@@ -743,6 +743,46 @@ test('Home and Discover preserve default, saved and detail-link navigation', asy
   await page.goto('/?section=Movies#discover/movie/11');
   await expect(page.locator('.page-header h1')).toHaveText('Discover');
   await expect(page.getByText('Linked movie', { exact: true })).toBeVisible();
+  expect(fixture.errors).toEqual([]);
+  expect(fixture.unexpected).toEqual([]);
+});
+
+test('a row reads more cards as its end comes near', async ({ page }) => {
+  const { fixture } = await homeFixture(page);
+  const reads: number[] = [];
+  await page.route('**/api/v1/me/home?*', (route) => {
+    const limit = Number(
+      new URL(route.request().url()).searchParams.get('limit'),
+    );
+    reads.push(limit);
+    return route.fulfill({
+      json: {
+        continue_watching: [],
+        next_up: [],
+        watch_later: Array.from({ length: Math.min(limit, 50) }, (_, i) => ({
+          id: `saved-${i}`,
+          kind: 'movie',
+          title: `Saved film ${i}`,
+          available: true,
+        })),
+        favorites: [],
+      },
+    });
+  });
+  await page.goto('/');
+  const row = page.getByRole('region', { name: 'Watch later' });
+  const card = (index: number) =>
+    row.getByText(`Saved film ${index}`, { exact: true });
+  await expect(card(19)).toBeAttached();
+  await homeSettled(page);
+  expect(reads).toEqual([20]);
+  await card(19).scrollIntoViewIfNeeded();
+  await expect(card(39)).toBeAttached();
+  await card(39).scrollIntoViewIfNeeded();
+  await expect(card(49)).toBeAttached();
+  await card(49).scrollIntoViewIfNeeded();
+  await homeSettled(page);
+  expect(reads).toEqual([20, 40, 80]);
   expect(fixture.errors).toEqual([]);
   expect(fixture.unexpected).toEqual([]);
 });

@@ -6,7 +6,7 @@ pub mod service_update;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// The API this build speaks as a client. The web build reads it from here too.
-pub const API_VERSION: u32 = 1;
+pub const API_VERSION: u32 = 2;
 /// The oldest client API this server still accepts. Raising it turns away older
 /// desktop apps until they update; web app tabs reload into the server's own build.
 pub const API_MIN_VERSION: u32 = 1;

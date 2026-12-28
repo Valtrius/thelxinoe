@@ -1,7 +1,7 @@
 import { SvelteDate, SvelteMap, SvelteSet } from 'svelte/reactivity';
 import { api, normalizeError } from './api';
 import { dismissToastByKey, showToast } from './toasts';
-import { KeyedAsyncQueue } from './youtube-watchlists';
+import { withKnownVideos, KeyedAsyncQueue } from './youtube-watchlists';
 import type {
   AppError,
   YoutubeVideo,
@@ -18,7 +18,11 @@ interface LocalAddition {
   confirmedRevision: number | null;
 }
 
-export function createYoutubeWatchlists(savedSelectedWatchlistId: number) {
+/** `shown` tells whether the selected list is on screen, which needs its videos. */
+export function createYoutubeWatchlists(
+  savedSelectedWatchlistId: number,
+  shown = false,
+) {
   let error = $state<AppError | null>(null);
   let watchlists = $state<YoutubeWatchlist[]>([]);
   let selectedWatchlistId = $state<number | null>(
@@ -88,7 +92,9 @@ export function createYoutubeWatchlists(savedSelectedWatchlistId: number) {
     const confirmedBeforeLoad = additionRevision;
     const ordersBeforeLoad = orderRevision;
     try {
-      const next = await api.youtubeWatchlists();
+      const next = await api.youtubeWatchlists(
+        shown ? (preferredId ?? 'default') : 'none',
+      );
       if (sequence !== watchlistLoadSequence) return false;
       for (const [id, order] of localOrders) {
         if (
@@ -107,7 +113,7 @@ export function createYoutubeWatchlists(savedSelectedWatchlistId: number) {
           localAdditions.delete(key);
         }
       }
-      watchlists = next;
+      watchlists = next.map((list) => withKnownVideos(list, watchlists));
       const preferred =
         selectedWatchlistId === selectionAtStart
           ? preferredId
@@ -123,6 +129,14 @@ export function createYoutubeWatchlists(savedSelectedWatchlistId: number) {
       }
       return false;
     }
+  }
+
+  /** Selects a list once its videos are here, so it never shows without them. */
+  async function selectWatchlist(watchlistId: number): Promise<boolean> {
+    if (shown && watchlists.find(({ id }) => id === watchlistId)?.partial)
+      return loadWatchlists(watchlistId);
+    selectedWatchlistId = watchlistId;
+    return true;
   }
 
   function updateWatchlistVideo(
@@ -471,7 +485,11 @@ export function createYoutubeWatchlists(savedSelectedWatchlistId: number) {
     get pendingManualWatchedVideoIds() {
       return pendingManualWatchedVideoIds;
     },
+    set shown(value: boolean) {
+      shown = value;
+    },
     loadWatchlists,
+    selectWatchlist,
     updateWatchlistVideo,
     addToWatchlist,
     isAddingToWatchlist(watchlistId: number, videoId: string) {

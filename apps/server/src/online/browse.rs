@@ -7,6 +7,7 @@ use crate::{
     AppState,
     error::{ApiError, Result},
     grants, security,
+    user_media::Shelves,
 };
 use axum::{Json, extract::State, http::HeaderMap};
 use rusqlite::{Connection, params, params_from_iter, types::Value as SqlValue};
@@ -28,11 +29,21 @@ pub struct HomeFeed {
     next_up: Vec<Value>,
 }
 
-pub async fn home(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<HomeFeed>> {
+pub async fn home(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Query(query): axum::extract::Query<Shelves>,
+) -> Result<Json<HomeFeed>> {
     let principal = security::principal(&state, &headers).await?;
     let grant = grants::youtube_artwork(&state, &principal).await?;
     Ok(Json(
-        storage::home_feed(&state.db, principal.user.id, grant).await?,
+        storage::home_feed(
+            &state.db,
+            principal.user.id,
+            grant,
+            query.limit.unwrap_or(50).min(50),
+        )
+        .await?,
     ))
 }
 

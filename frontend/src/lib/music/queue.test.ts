@@ -329,6 +329,19 @@ describe('Next', () => {
 });
 
 describe('the rest of the list', () => {
+  it('comes from a Playlist the Queue started with a part of', async () => {
+    playlist('abcde', 4);
+    const queue = new Queue(list('abc'), {
+      start: 1,
+      playlist: { id: 'list', revision: null },
+    });
+    queue.extend();
+    await settle();
+    expect(ids(queue.choices)).toBe('abcde');
+    expect(queue.current?.id).toBe('b');
+    expect(queue.save(0, 0).playlist).toEqual({ id: 'list', revision: 4 });
+  });
+
   it('mixes into a shuffled Queue after the track loaded next', async () => {
     const engine = start('abc', { shuffle: true, more: 'abcdefg' });
     expect(ids(engine.queue.choices)).toBe('acb');

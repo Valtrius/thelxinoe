@@ -1489,7 +1489,7 @@ fn seasons_value(
     admin: bool,
     now: i64,
     grant: &str,
-) -> Value {
+) -> Vec<Value> {
     let mut groups = BTreeMap::<i64, Group<'_>>::new();
     let mut cataloged = HashSet::new();
     let mut present = HashSet::new();
@@ -1578,7 +1578,7 @@ fn seasons_value(
         .filter(|(_, group)| !group.episodes.is_empty())
         .collect::<Vec<_>>();
     groups.sort_by_key(|(number, _)| (*number == 0, *number));
-    let seasons = groups
+    groups
         .into_iter()
         .map(|(number, mut group)| {
             group.episodes.sort_by_key(|(episode, _)| *episode);
@@ -1599,8 +1599,7 @@ fn seasons_value(
                 "watched":!group.watched.is_empty() && group.watched.iter().all(|w| *w),
                 "episodes":group.episodes.into_iter().map(|(_, episode)| episode).collect::<Vec<_>>()})
         })
-        .collect::<Vec<_>>();
-    json!({"seasons":seasons})
+        .collect()
 }
 
 /// A show by library id or `tmdb:`/`tvdb:` reference: its catalog locator, if the library
@@ -1643,10 +1642,17 @@ impl Show {
     }
 }
 
+#[derive(Deserialize)]
+struct SeasonsQuery {
+    /// Asks for the episodes of this season alone, or with `next` of the one where
+    /// watching goes on. Every season comes with its episodes otherwise.
+    open: Option<String>,
+}
 async fn seasons(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(id): Path<String>,
+    Query(query): Query<SeasonsQuery>,
 ) -> Result<Json<Value>> {
     let p = security::require(&state, &headers, Capability::Browse).await?;
     let snapshot = snapshot(&state);
@@ -1660,13 +1666,12 @@ async fn seasons(
         None => Vec::new(),
     };
     let grant = crate::grants::artwork(&state, &p).await?;
-    Ok(Json(seasons_value(
-        found,
-        &library,
-        admin(&p),
-        now(),
-        &grant,
-    )))
+    let now = now();
+    let seasons = seasons_value(found, &library, admin(&p), now, &grant);
+    Ok(Json(match query.open {
+        Some(open) => season_view::opened(seasons, open.parse().ok(), now),
+        None => json!({"seasons":seasons}),
+    }))
 }
 
 /// A Sonarr series and its cached episodes, for administrator actions on them.

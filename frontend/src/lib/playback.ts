@@ -2,7 +2,11 @@ import { ApiError, serverUrl } from './api';
 import { captureSession } from './session';
 import type { Chapter } from './chapters';
 
-export type FollowedPlaylist = { id: string; revision: number };
+export type FollowedPlaylist = {
+  id: string;
+  /** Null when the queue started before it had every track. */
+  revision: number | null;
+};
 export type MediaChoice = {
   kind?: string;
   id: string;

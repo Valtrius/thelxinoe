@@ -143,3 +143,47 @@ async fn tracking_and_metadata_are_private_and_removed_generation_stays_removed(
     );
     server.abort();
 }
+
+#[tokio::test]
+async fn a_poll_reads_only_what_changed_and_every_failure() {
+    let (_temp, state, alice) = fixture().await;
+    let read_at = now();
+    state
+        .db
+        .write("test.fixture", move |db| {
+            for (slug, live, updated, error) in [
+                ("steady", 1, read_at - 60, None),
+                ("offline", 0, read_at - 60, None),
+                ("failed", 0, read_at - 60, Some("Unavailable")),
+                ("fresh", 1, read_at + 5, None),
+                ("waiting", 0, 0, None),
+            ] {
+                db.execute(
+                    "INSERT INTO kick_channels(user_id,slug,generation,live,updated_at,error) VALUES ('alice',?1,'g',?2,?3,?4)",
+                    params![slug, live, updated, error],
+                )?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let read = async |query: &str| {
+        let path = format!("/api/v1/online/kick{query}");
+        let feed = call(&state, &path, "GET", Value::Null, &alice).await.2;
+        let mut slugs = feed["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["slug"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>();
+        slugs.sort();
+        (feed, slugs)
+    };
+    let (whole, slugs) = read("").await;
+    assert_eq!(slugs, ["failed", "fresh", "offline", "steady", "waiting"]);
+    assert!(whole["at"].as_i64().unwrap() >= read_at - 1);
+    let (changes, slugs) = read(&format!("?since={read_at}")).await;
+    assert_eq!(slugs, ["failed", "fresh", "waiting"]);
+    assert_eq!(changes["total"], 5);
+    assert_eq!(read("?live=true").await.1, ["failed", "fresh", "steady"]);
+}

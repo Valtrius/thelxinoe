@@ -207,7 +207,7 @@ test('a move back from the destination waits for the first move', async ({
   // Changing a setting reloads both watchlists while the first move is in flight.
   await sidebar.getByRole('button', { name: 'Watchlist settings' }).click();
   const settings = page.getByRole('dialog', { name: 'Watchlist settings' });
-  const refreshed = page.waitForResponse('**/online/youtube/watchlists');
+  const refreshed = page.waitForResponse('**/online/youtube/watchlists?*');
   await settings
     .getByRole('switch', { name: 'Remove videos when watched' })
     .click();
@@ -240,10 +240,10 @@ test('a failed move restores the source row even when the refresh is offline', a
   await page.route('**/watchlists/1/items/preview0005/move', (route) =>
     route.abort(),
   );
-  await page.route('**/online/youtube/watchlists', (route) => route.abort());
+  await page.route('**/online/youtube/watchlists?*', (route) => route.abort());
   await row.getByRole('button', { name: 'Move to…', exact: true }).click();
   const failed = page.waitForEvent('requestfailed', (request) =>
-    request.url().endsWith('/youtube/watchlists'),
+    request.url().includes('/youtube/watchlists?'),
   );
   await page
     .getByRole('menuitem', { name: 'Weekend videos', exact: true })

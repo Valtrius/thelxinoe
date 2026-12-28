@@ -35,7 +35,7 @@ async function youtubePage(page: Page, items: ReturnType<typeof video>[]) {
       },
     }),
   );
-  await page.route('**/api/v1/online/youtube/watchlists', (route) =>
+  await page.route('**/api/v1/online/youtube/watchlists?*', (route) =>
     route.fulfill({ json: [] }),
   );
   await page.route('**/api/v1/online/youtube/browse', (route) =>

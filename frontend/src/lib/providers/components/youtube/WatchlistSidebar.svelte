@@ -80,7 +80,14 @@
     selected?.sortMode === 'manual' &&
       !selected.items.some((item) => item.metadataPending),
   );
-  const items = $derived(selected ? sortedYoutubeWatchlistItems(selected) : []);
+  // Videos not read yet leave their place empty: they come all at once.
+  const items = $derived(
+    selected
+      ? sortedYoutubeWatchlistItems(selected).filter(
+          (item) => !selected.partial || !item.metadataPending,
+        )
+      : [],
+  );
   const savable = $derived(
     deviceCopies.active
       ? items.flatMap((item) =>
@@ -112,7 +119,9 @@
   {selected}
   {items}
   fallbackName="Watch Later"
-  emptyText="Add videos from the ⋯ menu on any YouTube card."
+  emptyText={selected?.items.length
+    ? ''
+    : 'Add videos from the ⋯ menu on any YouTube card.'}
   itemKey={(item) => item.video.videoId}
   {canReorder}
   canDelete={(watchlist) => !watchlist.isDefault}

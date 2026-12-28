@@ -323,6 +323,9 @@ export class Queue {
 
   /** Read the rest of the list the Queue started from, and add it when it arrives. */
   extend() {
+    // One opened again as it was left already asks for its Playlist.
+    if (this.#following?.revision === null && !this.restored)
+      void this.syncPlaylist();
     const read = this.#more;
     const { signal } = this.#extension;
     if (!read || signal.aborted) return;

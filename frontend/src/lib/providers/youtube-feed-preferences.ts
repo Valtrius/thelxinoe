@@ -11,6 +11,7 @@ import type {
 import { youtubeVideoIdFromInput } from './youtube-video-input';
 
 export const youtubeFeedPreferencesKey = 'youtube-feed-layout';
+export const youtubeWatchlistSidebarKey = 'youtube-watchlist-sidebar-open';
 
 export interface YoutubeFeedPreferences {
   searchText: string;

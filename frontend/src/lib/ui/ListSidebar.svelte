@@ -11,7 +11,7 @@
   lang="ts"
   generics="List extends { id: string | number; name: string; count: number }, Item"
 >
-  import { onDestroy, tick, type Snippet } from 'svelte';
+  import { onDestroy, tick, untrack, type Snippet } from 'svelte';
   import { Popover } from 'bits-ui';
   import {
     ArrowUpDown,
@@ -39,6 +39,7 @@
     itemKey,
     canReorder,
     rowHeight,
+    more,
     canDelete,
     listCaption,
     row,
@@ -63,6 +64,8 @@
     /** Rows of this height, or two lines of the smallest card text when that is
      * more, render only near the viewport, for lists of any length. */
     rowHeight?: number;
+    /** Reads further items; called as the last ones come near the viewport. */
+    more?: () => void;
     canDelete: (list: List) => boolean;
     listCaption?: Snippet<[List]>;
     row: Snippet<[Item, ListSidebarRow]>;
@@ -140,6 +143,10 @@
         }),
   );
   const rendered = $derived(shown.slice(range.start, range.end));
+  $effect(() => {
+    const { start, end } = range;
+    if (end && end + (end - start) >= shown.length) untrack(() => more?.());
+  });
 
   $effect.pre(() => {
     const listId = selected?.id ?? null;

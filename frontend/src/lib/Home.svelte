@@ -104,6 +104,28 @@
   let library = $state<Library>(emptyLibrary());
   let youtube = $state<YoutubeHome>({ continue_watching: [], next_up: [] });
   let twitch = $state<TwitchLiveStream[]>([]);
+  // How many cards each source's rows ask for. It doubles as the reader nears
+  // the end of one, until the server has no more than that.
+  const firstCards = 20;
+  const mostCards = 1000;
+  const wanted = $state({
+    library: firstCards,
+    youtube: firstCards,
+    twitch: firstCards,
+  });
+  type Rows = keyof typeof wanted;
+  // The size the rows on screen were read with.
+  let held = $state({ library: 0, youtube: 0, twitch: 0 });
+  const full = (source: Rows, cards: unknown[]) =>
+    held[source] > 0 && cards.length >= held[source];
+  function more(...sources: Rows[]) {
+    for (const source of sources) {
+      if (held[source] < wanted[source] || wanted[source] >= mostCards)
+        continue;
+      wanted[source] *= 2;
+      void reads[source].refresh();
+    }
+  }
   let kick = $state<KickFeed['items']>([]);
   let errors = $state({ library: '', youtube: '', twitch: '', kick: '' });
   let loading = $state({
@@ -159,15 +181,30 @@
       video,
     };
   }
-  const continuing = $derived(
-    [
+  const libraryContinues = $derived(full('library', library.continue_watching));
+  const youtubeContinues = $derived(full('youtube', youtube.continue_watching));
+  // A source with more cards may still have some to place after its last one.
+  const continuing = $derived.by(() => {
+    const known = Math.max(
+      libraryContinues
+        ? (library.continue_watching.at(-1)?.last_played ?? 0)
+        : 0,
+      youtubeContinues
+        ? (youtube.continue_watching.at(-1)?.last_played ?? 0)
+        : 0,
+    );
+    return [
       ...library.continue_watching,
       ...youtube.continue_watching.map(youtubeItem),
-    ].sort(
-      (a, b) =>
-        (b.last_played ?? 0) - (a.last_played ?? 0) || a.id.localeCompare(b.id),
-    ),
-  );
+    ]
+      .filter((item) => (item.last_played ?? 0) >= known)
+      .sort(
+        (a, b) =>
+          (b.last_played ?? 0) - (a.last_played ?? 0) ||
+          a.id.localeCompare(b.id),
+      );
+  });
+  const twitchContinues = $derived(full('twitch', twitch));
   const streams = $derived<Stream[]>(
     [
       ...twitch.map((stream) => ({
@@ -197,7 +234,15 @@
         viewerCount: stream.viewers,
         startedAt: stream.started_at ?? '',
       })),
-    ].sort((a, b) => b.viewerCount - a.viewerCount || a.id.localeCompare(b.id)),
+    ]
+      .filter(
+        (stream) =>
+          !twitchContinues ||
+          stream.viewerCount >= (twitch.at(-1)?.viewerCount ?? 0),
+      )
+      .sort(
+        (a, b) => b.viewerCount - a.viewerCount || a.id.localeCompare(b.id),
+      ),
   );
   const hasContent = $derived(
     continuing.length ||
@@ -210,16 +255,19 @@
 
   async function loadLibrary() {
     const current = requests.library.begin();
+    const limit = wanted.library;
+    const path = `/me/home?limit=${limit}`;
     loading.library = true;
     errors.library = '';
     try {
       await navigationCache.read(
         'catalog',
-        '/me/home',
-        () => api<Library>('/me/home'),
+        path,
+        () => api<Library>(path),
         (result) => {
           if (current()) {
             library = result;
+            held.library = limit;
             loaded.library = true;
           }
         },
@@ -243,9 +291,10 @@
       return;
     }
     const key = `${user.id}:youtube`;
-    const home = disconnected.has(key)
-      ? undefined
-      : api<YoutubeHome>('/online/youtube/home');
+    const limit = wanted.youtube;
+    const readHome = () =>
+      api<YoutubeHome>(`/online/youtube/home?limit=${limit}`);
+    const home = disconnected.has(key) ? undefined : readHome();
     home?.catch(() => {});
     try {
       const account = await api<OnlineAccount>('/online/youtube');
@@ -260,10 +309,11 @@
       disconnected.delete(key);
       downloadsEnabled = account.downloads_enabled ?? false;
       videoCards.loadWatchlists();
-      const result = await (home ?? api<YoutubeHome>('/online/youtube/home'));
+      const result = await (home ?? readHome());
       if (current()) {
         rememberVideos([...result.continue_watching, ...result.next_up]);
         youtube = result;
+        held.youtube = limit;
         errors.youtube = account.sync?.error ?? '';
       }
     } catch (error) {
@@ -288,9 +338,9 @@
       return;
     }
     const key = `${user.id}:twitch`;
-    const feed = disconnected.has(key)
-      ? undefined
-      : providerApi.twitchStreams();
+    const limit = wanted.twitch;
+    const readFeed = () => providerApi.twitchStreams(limit);
+    const feed = disconnected.has(key) ? undefined : readFeed();
     feed?.catch(() => {});
     try {
       const account = await api<OnlineAccount>('/online/twitch');
@@ -313,8 +363,11 @@
           account.sync?.error || 'Twitch live status is out of date';
         return;
       }
-      const result = await (feed ?? providerApi.twitchStreams());
-      if (current()) twitch = result;
+      const result = await (feed ?? readFeed());
+      if (current()) {
+        twitch = result.streams;
+        held.twitch = limit;
+      }
     } catch (error) {
       if (current()) {
         twitch = [];
@@ -337,7 +390,7 @@
       return;
     }
     try {
-      const result = await api<KickFeed>('/online/kick');
+      const result = await api<KickFeed>('/online/kick?live=true');
       if (!current()) return;
       if (!result.connected || !result.configured) {
         kick = [];
@@ -584,7 +637,16 @@
     </Notice>
   {/each}
   {#if continuing.length}
-    <MediaRow label="Continue watching">
+    <MediaRow
+      label="Continue watching"
+      more={libraryContinues || youtubeContinues
+        ? () =>
+            more(
+              ...(libraryContinues ? (['library'] as const) : []),
+              ...(youtubeContinues ? (['youtube'] as const) : []),
+            )
+        : undefined}
+    >
       {#each continuing as item (item.id)}
         {#if item.video}
           {@render videoCard(item.video, 'home-continue', true)}
@@ -613,7 +675,12 @@
   {#if library.next_up.length || youtube.next_up.length || initialLoading.library || initialLoading.youtube}
     <div class="grid min-w-0 gap-6">
       {#if library.next_up.length}
-        <MediaRow label="Next up">
+        <MediaRow
+          label="Next up"
+          more={full('library', library.next_up)
+            ? () => more('library')
+            : undefined}
+        >
           {#each library.next_up as item (item.id)}
             <LibraryCard
               {item}
@@ -636,7 +703,12 @@
         />
       {/if}
       {#if youtube.next_up.length}
-        <MediaRow label="YouTube subscriptions">
+        <MediaRow
+          label="YouTube subscriptions"
+          more={full('youtube', youtube.next_up)
+            ? () => more('youtube')
+            : undefined}
+        >
           {#each youtube.next_up as video (video.videoId)}
             {@render videoCard(video, 'home-youtube', false)}
           {/each}
@@ -652,7 +724,10 @@
     </div>
   {/if}
   {#if streams.length}
-    <MediaRow label="Live now">
+    <MediaRow
+      label="Live now"
+      more={twitchContinues ? () => more('twitch') : undefined}
+    >
       {#each streams as stream (stream.id)}
         <LiveCard
           provider={stream.provider}
@@ -705,7 +780,10 @@
   {/if}
   {#each [{ label: 'Watch later', items: library.watch_later }, { label: 'Favorites', items: library.favorites }] as shelf (shelf.label)}
     {#if shelf.items.length}
-      <MediaRow label={shelf.label}>
+      <MediaRow
+        label={shelf.label}
+        more={full('library', shelf.items) ? () => more('library') : undefined}
+      >
         {#each shelf.items as item (item.id)}
           <LibraryCard
             {item}

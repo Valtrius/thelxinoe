@@ -59,13 +59,32 @@ export type Episode = {
   /** Sonarr's file of the episode, for administrators. */
   file?: { quality: string | null; size: number | null } | null;
 };
+export type SeasonSummary = {
+  total: number;
+  watched: number;
+  available: number;
+  downloading: number;
+  /** Administrators' missing and unmonitored episodes. */
+  missing: number;
+  unavailable: number;
+  upcoming: number;
+  /** When its first episode airs, while none has aired yet. */
+  premiere: number | null;
+};
 export type Season = {
   number: number;
   id: string | null;
   title: string;
   status: TitleStatus | null;
   watched: boolean;
-  episodes: Episode[];
+  summary: SeasonSummary;
+  /** Only the season asked for comes with them. */
+  episodes: Episode[] | null;
+};
+export type Seasons = {
+  seasons: Season[];
+  /** The episode Play starts. */
+  next: Episode | null;
 };
 export type ManagerTitle = {
   title: string;
@@ -90,8 +109,9 @@ export type TitleKind = 'movie' | 'show';
 const path = (id: string) => `/catalog/${encodeURIComponent(id)}`;
 
 export const loadItem = (id: string) => api<CatalogItem>(path(id));
-export const loadSeasons = (id: string) =>
-  api<{ seasons: Season[] }>(`${path(id)}/seasons`);
+/** Without a season to open, the server opens the one where watching goes on. */
+export const loadSeasons = (id: string, open: number | null) =>
+  api<Seasons>(`${path(id)}/seasons?open=${open ?? 'next'}`);
 export const lookup = (kind: TitleKind, ref: string) =>
   api<Lookup>(`/catalog/lookup?kind=${kind}&ref=${encodeURIComponent(ref)}`);
 export const loadFlags = (id: string) => api<Flags>(`${path(id)}/state`);

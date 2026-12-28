@@ -13,13 +13,29 @@ pub(super) async fn authorize(user: String, db: &Database, id: i64) -> anyhow::R
     .await
 }
 
-pub(super) async fn list(db: &Database, p: Principal, grant: String) -> anyhow::Result<Vec<Value>> {
+pub(super) async fn list(
+    db: &Database,
+    p: Principal,
+    grant: String,
+    detail: Detail,
+) -> anyhow::Result<Vec<Value>> {
     db.write("online.watchlists.list", move|db|{
         default_list(db,&p.user.id)?;
         let mut lists=db.prepare("SELECT id,name,is_default,auto_download,auto_remove_watched,sort_mode,sort_direction,created_at,updated_at FROM youtube_watchlists WHERE user_id=?1 ORDER BY is_default DESC,id")?.query_map([&p.user.id],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"name":r.get::<_,String>(1)?,"isDefault":r.get::<_,bool>(2)?,"autoDownload":r.get::<_,bool>(3)?,"autoRemoveWatched":r.get::<_,bool>(4)?,"sortMode":r.get::<_,String>(5)?,"sortDirection":r.get::<_,String>(6)?,"createdAt":browse::date(r.get(7)?),"updatedAt":browse::date(r.get(8)?)})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        // The default list comes first.
+        let detailed = match detail {
+            Detail::One(id) => lists
+                .iter()
+                .find(|list| list["id"].as_i64() == id)
+                .or(lists.first())
+                .and_then(|list| list["id"].as_i64()),
+            _ => None,
+        };
         for list in &mut lists {
+            let whole = matches!(detail, Detail::All) || list["id"].as_i64() == detailed;
+            list["partial"] = json!(!whole);
             let entries=db.prepare("SELECT video_id,added_at,manual_position FROM youtube_watchlist_items WHERE user_id=?1 AND watchlist_id=?2 ORDER BY manual_position,video_id")?.query_map(params![p.user.id,list["id"].as_i64()],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,f64>(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
-            list["items"]=json!(entries.into_iter().map(|(id,added,position)|{let video=browse::one(db,&p.user.id,&id,&grant)?;Ok(json!({"metadataPending":video["metadataPending"],"video":video,"addedAt":browse::date(added),"manualPosition":position}))}).collect::<anyhow::Result<Vec<Value>>>()?);
+            list["items"]=json!(entries.into_iter().map(|(id,added,position)|{if !whole{return Ok(json!({"metadataPending":true,"video":{"videoId":id},"manualPosition":position}));}let video=browse::one(db,&p.user.id,&id,&grant)?;Ok(json!({"metadataPending":video["metadataPending"],"video":video,"addedAt":browse::date(added),"manualPosition":position}))}).collect::<anyhow::Result<Vec<Value>>>()?);
         }
         Ok(lists)
     }).await
