@@ -627,6 +627,9 @@ export function scaleYoutubeMediaScope(
       sidebarFrame.style.height = `${height}px`;
     }
     if (sidebarScale) {
+      // Its box keeps its old width until the resize settles, against the
+      // frame's right edge.
+      sidebarScale.style.transformOrigin = 'top right';
       sidebarScale.style.scale = String(metrics.scale / applied.scale);
       sidebarScale.style.height = `${height / metrics.scale}px`;
     }

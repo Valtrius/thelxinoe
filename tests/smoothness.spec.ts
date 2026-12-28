@@ -124,6 +124,47 @@ test('a resize lays the cards out once it settles and keeps the reader in place'
   expect(after.hidden).toBeCloseTo(before.hidden, 1);
 });
 
+test('the watchlist stays against its edge while the window resizes', async ({
+  page,
+}) => {
+  await installUiFixture(page, { section: 'YouTube' });
+  await installDensityData(page);
+  await page.goto('/');
+  await page
+    .getByRole('button', { name: 'Open watchlists', exact: true })
+    .click();
+  const sidebar = page.locator('[data-youtube-watchlist-scale]');
+  await expect(sidebar.locator('aside')).toBeVisible();
+  await expect
+    .poll(() => sidebar.evaluate((node) => node.getAnimations().length))
+    .toBe(0);
+  const steps = await sidebar.evaluate(async (node) => {
+    const app = document.getElementById('app')!;
+    const frame = () =>
+      new Promise((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(resolve)),
+      );
+    const steps: { stretched: boolean; left: number; right: number }[] = [];
+    for (let step = 1; step <= 20; step++) {
+      app.style.width = `${innerWidth - step * 15}px`;
+      await frame();
+      const rect = node.getBoundingClientRect();
+      const edge = node.parentElement!.getBoundingClientRect();
+      steps.push({
+        stretched: node.style.scale !== '',
+        left: Math.abs(rect.left - edge.left),
+        right: Math.abs(rect.right - edge.right),
+      });
+    }
+    return steps;
+  });
+  expect(steps.some(({ stretched }) => stretched)).toBe(true);
+  for (const { left, right } of steps) {
+    expect(left).toBeLessThan(1);
+    expect(right).toBeLessThan(1);
+  }
+});
+
 test('a new density takes its final geometry before its cards are laid out again', async ({
   page,
 }) => {
