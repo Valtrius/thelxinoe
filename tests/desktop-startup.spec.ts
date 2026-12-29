@@ -163,7 +163,7 @@ test.describe('on Linux', () => {
     userAgent:
       'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15',
   });
-  test('desktop offers only the system MPV, and updates only its package', async ({
+  test('desktop offers a managed MPV beside the system one, and updates only its package', async ({
     page,
   }) => {
     const updates = {
@@ -266,7 +266,12 @@ test.describe('on Linux', () => {
           ),
         )
         .toBe(true);
-    await expect(page.getByText('Managed by Thelxinoe')).toHaveCount(0);
+    await expect(
+      page.getByRole('button', { name: 'Managed by Thelxinoe' }),
+    ).toHaveAttribute('aria-pressed', 'false');
+    await expect(
+      page.getByRole('button', { name: 'Use my installation' }),
+    ).toHaveAttribute('aria-pressed', 'true');
     expect(fixture.errors).toEqual([]);
     expect(fixture.unexpected).toEqual([]);
   });
