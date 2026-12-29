@@ -857,7 +857,7 @@ async fn require_decoder(ipc: &mut Ipc) -> Result<()> {
         if cfg!(windows) {
             "Install a complete MPV build."
         } else {
-            "Install your distribution's complete FFmpeg; Fedora has it in RPM Fusion."
+            "Choose the MPV managed by Thelxinoe in MPV settings."
         }
     );
     Ok(())

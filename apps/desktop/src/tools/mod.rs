@@ -8,6 +8,8 @@ mod catalog;
 pub mod commands;
 pub mod config;
 mod diagnostics;
+#[cfg(target_os = "linux")]
+mod flatpak;
 mod installation;
 pub mod models;
 pub mod pipe;
@@ -112,6 +114,13 @@ impl ToolManager {
             registry.last_checked = None;
             registry.catalog_error = None;
         }
+        // A tool this version started to manage must not wait for the next daily check.
+        if ToolId::ALL
+            .iter()
+            .any(|tool| !registry.upstream_checked.contains_key(tool))
+        {
+            registry.last_checked = None;
+        }
         store::save(&root, &registry)?;
         let client = reqwest::Client::builder()
             .user_agent("Thelxinoe tool manager")
@@ -214,6 +223,32 @@ impl ToolManager {
 mod tests {
     use super::*;
     use test_support::fake_install;
+
+    #[test]
+    fn a_newly_managed_tool_is_looked_up_at_startup() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let checked = "2026-12-29T00:00:00Z".to_string();
+        let mut registry = Registry {
+            upstream_discovery: true,
+            last_checked: Some(checked.clone()),
+            ..Default::default()
+        };
+        for tool in ToolId::ALL {
+            registry.upstream_checked.insert(tool, checked.clone());
+        }
+        registry.catalog = Some(Catalog {
+            packages: vec![providers::test_package(ToolId::Uosc)],
+        });
+        store::save(root, &registry).unwrap();
+        let manager = ToolManager::new(root.into(), None).unwrap();
+        assert_eq!(manager.state().last_checked, Some(checked));
+        drop(manager);
+        registry.upstream_checked.remove(&ToolId::Mpv);
+        store::save(root, &registry).unwrap();
+        let manager = ToolManager::new(root.into(), None).unwrap();
+        assert_eq!(manager.state().last_checked, None);
+    }
 
     #[tokio::test]
     async fn installation_drains_tool_writes_and_failure_releases_them() {

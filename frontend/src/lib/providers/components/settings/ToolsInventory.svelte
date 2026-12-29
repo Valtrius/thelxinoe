@@ -62,13 +62,18 @@
       class="border-b border-line bg-surface-soft text-[0.62rem] text-muted"
     >
       <tr>
-        <th scope="col" class="w-1/4 px-3 py-2 font-medium">Tool</th>
+        <th scope="col" class="w-1/4 px-3 py-2 font-medium @min-[46rem]:w-[23%]"
+          >Tool</th
+        >
         <th
           scope="col"
           class="hidden w-1/5 px-3 py-2 font-medium @min-[46rem]:table-cell"
           >Used copy</th
         >
-        <th scope="col" class="w-1/6 px-3 py-2 font-medium">Version</th>
+        <th
+          scope="col"
+          class="w-1/6 px-3 py-2 font-medium @min-[46rem]:w-[18.5%]">Version</th
+        >
         <th scope="col" class="w-1/6 px-3 py-2 font-medium">
           <div class="flex h-8 items-center gap-1">
             <Button

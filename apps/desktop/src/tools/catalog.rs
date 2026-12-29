@@ -1,6 +1,6 @@
 use super::{
     models::{Catalog, Package},
-    providers::provider,
+    providers::{FLATHUB_MPV, Provider, provider},
 };
 use crate::error::{AppError, AppResult};
 
@@ -22,6 +22,27 @@ pub fn validate_package(p: &Package) -> AppResult<()> {
         return Err(AppError::validation("Invalid tool package metadata."));
     }
     let definition = provider(p.tool);
+    let approved = if definition.uses_flathub() {
+        p.url == FLATHUB_MPV && p.format == "flatpak"
+    } else {
+        approved_download(p, &definition)?
+    };
+    let entry = super::archive::safe_relative(&p.entry)?;
+    if !approved
+        || !entry.ends_with(definition.entry)
+        || p.provider != definition.repository
+        || p.dependencies != definition.dependencies
+        || p.channel != "recommended"
+        || chrono::DateTime::parse_from_rfc3339(&p.published_at).is_err()
+    {
+        return Err(AppError::validation(
+            "Package does not match this tool's upstream installation rules.",
+        ));
+    }
+    Ok(())
+}
+
+fn approved_download(p: &Package, definition: &Provider) -> AppResult<bool> {
     let url = allowed_url(&p.url)?;
     let expected = if definition.uses_commits() {
         format!("/{}/zip/", definition.repository)
@@ -29,7 +50,7 @@ pub fn validate_package(p: &Package) -> AppResult<()> {
         format!("/{}/releases/download/", definition.repository)
     };
     let suffix = url.path().strip_prefix(&expected).unwrap_or_default();
-    let approved = if definition.uses_commits() {
+    Ok(if definition.uses_commits() {
         url.host_str() == Some("codeload.github.com")
             && suffix.len() == 40
             && suffix.bytes().all(|c| c.is_ascii_hexdigit())
@@ -51,20 +72,7 @@ pub fn validate_package(p: &Package) -> AppResult<()> {
                 } else {
                     "file"
                 }
-    };
-    let entry = super::archive::safe_relative(&p.entry)?;
-    if !approved
-        || !entry.ends_with(definition.entry)
-        || p.provider != definition.repository
-        || p.dependencies != definition.dependencies
-        || p.channel != "recommended"
-        || chrono::DateTime::parse_from_rfc3339(&p.published_at).is_err()
-    {
-        return Err(AppError::validation(
-            "Package does not match this tool's upstream installation rules.",
-        ));
-    }
-    Ok(())
+    })
 }
 
 pub fn valid_hash(hash: &str) -> bool {
@@ -103,12 +111,12 @@ mod tests {
     #[test]
     fn rejects_wrong_repository_architecture_hash_and_paths() {
         let package = super::super::providers::test_package(super::super::models::ToolId::Mpv);
+        let host = url::Url::parse(&package.url).unwrap();
+        let host = host.host_str().unwrap();
         for bad in [
-            package
-                .url
-                .replace("shinchiro/mpv-winbuild-cmake", "someone/other"),
-            package.url.replace("x86_64-", "x86_64-v3-"),
-            package.url.replace("github.com", "github.com.evil.test"),
+            package.url.replace("mpv", "other"),
+            package.url.replace("x86_64", "x86_64-v3"),
+            package.url.replace(host, &format!("{host}.evil.test")),
             format!("{}?redirect=other", package.url),
         ] {
             let mut p = package.clone();

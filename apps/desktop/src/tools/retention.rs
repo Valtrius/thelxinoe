@@ -1,6 +1,8 @@
 use super::*;
 
 const DOWNLOADED_VERSIONS_PER_TOOL: usize = 5;
+/// A Flatpak version can hold a whole runtime: keep the active and rollback versions only.
+const FLATPAK_VERSIONS: usize = 2;
 
 fn cleanup_candidates(state: &Registry, protected: &HashSet<String>) -> Vec<String> {
     let mut candidates = Vec::new();
@@ -10,7 +12,12 @@ fn cleanup_candidates(state: &Registry, protected: &HashSet<String>) -> Vec<Stri
             .iter()
             .filter(|i| i.package.tool == tool)
             .collect();
-        let excess = installed.len().saturating_sub(DOWNLOADED_VERSIONS_PER_TOOL);
+        let limit = if installed.iter().any(|i| i.package.format == "flatpak") {
+            FLATPAK_VERSIONS
+        } else {
+            DOWNLOADED_VERSIONS_PER_TOOL
+        };
+        let excess = installed.len().saturating_sub(limit);
         installed.sort_by(|a, b| {
             upstream::timestamp(&a.installed_at)
                 .cmp(&upstream::timestamp(&b.installed_at))

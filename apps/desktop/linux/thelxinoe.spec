@@ -9,7 +9,7 @@ Summary: Desktop app for a Thelxinoe media server
 License: MIT
 URL: https://github.com/Valtrius/thelxinoe
 ExclusiveArch: x86_64
-Requires: mpv >= 0.38
+Requires: flatpak
 Requires: PackageKit
 Requires: hicolor-icon-theme
 

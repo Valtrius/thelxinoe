@@ -95,6 +95,10 @@ pub fn initialize(app: &tauri::App) -> AppResult<()> {
             if manager.closing.load(Ordering::SeqCst) {
                 break;
             }
+            #[cfg(target_os = "linux")]
+            if let Err(error) = manager.maintain_flatpak().await {
+                tracing::warn!(message=%error.message, "managed MPV maintenance will be retried");
+            }
             manager.auto_update().await;
             let _ = handle.emit("tools-changed", ());
         }

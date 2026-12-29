@@ -63,12 +63,15 @@ impl Github<'_> {
         previous: &[Package],
         etag: Option<&str>,
     ) -> AppResult<Discovery> {
+        let definition = provider(tool);
+        if definition.uses_flathub() {
+            return flathub(self.client, tool, previous, etag).await;
+        }
         if let Some(until) = &self.retry_at {
             return Err(AppError::validation(format!(
                 "GitHub update checks are paused until {until}."
             )));
         }
-        let definition = provider(tool);
         let endpoint = if definition.uses_commits() {
             "commits?per_page=5"
         } else {
@@ -179,6 +182,98 @@ impl Github<'_> {
         mark_settled(&mut packages, Utc::now())?;
         Ok(packages)
     }
+}
+
+#[derive(Deserialize)]
+struct FlathubApplication {
+    releases: Vec<FlathubRelease>,
+}
+#[derive(Deserialize)]
+struct FlathubRelease {
+    version: String,
+}
+#[derive(Deserialize)]
+struct FlathubBuild {
+    download_size: u64,
+}
+
+/// Flathub rebuilds one MPV release several times, so the build's date is part of its version.
+async fn flathub(
+    client: &Client,
+    tool: ToolId,
+    previous: &[Package],
+    etag: Option<&str>,
+) -> AppResult<Discovery> {
+    let mut request = client
+        .get(super::providers::FLATHUB_MPV)
+        .timeout(Duration::from_secs(30));
+    if !previous.is_empty()
+        && let Some(etag) = etag
+    {
+        request = request.header("If-None-Match", etag);
+    }
+    let response = request
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status)
+        .map_err(network_error)?;
+    if response.status() == StatusCode::NOT_MODIFIED {
+        return Ok(Discovery {
+            packages: previous.to_vec(),
+            etag: etag.map(str::to_string),
+        });
+    }
+    let header = |name| response.headers().get(name).and_then(|h| h.to_str().ok());
+    let etag = header("etag").map(str::to_string);
+    let published = header("last-modified")
+        .and_then(|date| DateTime::parse_from_rfc2822(date).ok())
+        .ok_or_else(|| AppError::validation("Flathub returned no publication date."))?
+        .with_timezone(&Utc);
+    let commit = bounded_body(response, 128).await?;
+    let commit = String::from_utf8_lossy(&commit).trim().to_string();
+    let invalid = |e| AppError::validation(format!("Invalid Flathub response: {e}"));
+    let application: FlathubApplication = serde_json::from_slice(
+        &fetch(client, "https://flathub.org/api/v2/appstream/io.mpv.Mpv").await?,
+    )
+    .map_err(invalid)?;
+    let build: FlathubBuild = serde_json::from_slice(
+        &fetch(client, "https://flathub.org/api/v2/summary/io.mpv.Mpv").await?,
+    )
+    .map_err(invalid)?;
+    let release = application
+        .releases
+        .first()
+        .ok_or_else(|| AppError::validation("Flathub returned no MPV release."))?;
+    let version = format!("{} ({})", release.version, published.format("%Y-%m-%d"));
+    let published = published.to_rfc3339();
+    let mut package = package(
+        tool,
+        &version,
+        super::providers::FLATHUB_MPV.into(),
+        (commit, build.download_size),
+        "flatpak",
+        &published,
+        previous,
+    );
+    package.source_url = package.homepage.clone();
+    package.homepage = "https://flathub.org/apps/io.mpv.Mpv".into();
+    let mut packages = vec![package];
+    mark_latest(&mut packages)?;
+    catalog::validate(&Catalog {
+        packages: packages.clone(),
+    })?;
+    Ok(Discovery { packages, etag })
+}
+
+pub async fn fetch(client: &Client, url: &str) -> AppResult<Vec<u8>> {
+    let response = client
+        .get(url)
+        .timeout(Duration::from_secs(30))
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status)
+        .map_err(network_error)?;
+    bounded_body(response, MAX_METADATA).await
 }
 
 /// Days a commit stays on the default branch before it is recommended, so a pushed mistake
@@ -334,7 +429,7 @@ fn package(
             p.tool == tool && p.url == url && p.sha256.eq_ignore_ascii_case(&hash) && p.size == size
         })
         .map(|p| p.id.clone())
-        .unwrap_or_else(|| format!("{}-{version_id}-{}", tool.key(), &hash[..12]));
+        .unwrap_or_else(|| format!("{}-{version_id}-{:.12}", tool.key(), hash));
     let homepage = format!("https://github.com/{}", definition.repository);
     let mut source = url::Url::parse(&homepage).expect("fixed GitHub repository URL");
     let reference = if definition.uses_commits() {
@@ -534,6 +629,8 @@ mod tests {
         mark_settled(&mut recent, now).unwrap();
         assert!(recent[1].recommended && !recent[0].recommended);
     }
+    // Linux takes MPV from Flathub.
+    #[cfg(not(target_os = "linux"))]
     #[test]
     fn releases_exclude_previews_and_mutable_tags_and_sort_by_publication() {
         let old = release(
@@ -572,26 +669,21 @@ mod tests {
     }
     #[test]
     fn digests_are_required_and_republished_bytes_get_a_new_id() {
-        let data = release(
-            ToolId::Mpv,
-            "20260901",
-            "mpv-x86_64-20260901-git-cdef.7z",
-            "2026-09-01T00:00:00Z",
-        );
-        let previous = parse(ToolId::Mpv, std::slice::from_ref(&data), &[]).unwrap();
-        let unchanged = parse(ToolId::Mpv, std::slice::from_ref(&data), &previous).unwrap();
+        let data = release(ToolId::Uosc, "20260901", "uosc.zip", "2026-09-01T00:00:00Z");
+        let previous = parse(ToolId::Uosc, std::slice::from_ref(&data), &[]).unwrap();
+        let unchanged = parse(ToolId::Uosc, std::slice::from_ref(&data), &previous).unwrap();
         assert_eq!(previous[0].id, unchanged[0].id);
         let mut changed = data.clone();
         changed["assets"][0]["digest"] = format!("sha256:{}", "b".repeat(64)).into();
-        let changed = parse(ToolId::Mpv, &[changed], &previous).unwrap();
+        let changed = parse(ToolId::Uosc, &[changed], &previous).unwrap();
         assert_ne!(previous[0].id, changed[0].id);
         let mut missing = data.clone();
         missing["assets"][0]["digest"] = Value::Null;
-        assert!(parse(ToolId::Mpv, std::slice::from_ref(&missing), &[]).is_err());
-        assert!(parse(ToolId::Mpv, &[missing], &previous).is_ok());
+        assert!(parse(ToolId::Uosc, std::slice::from_ref(&missing), &[]).is_err());
+        assert!(parse(ToolId::Uosc, &[missing], &previous).is_ok());
         let mut invalid = data;
         invalid["assets"][0]["digest"] = "sha256:bad".into();
-        assert!(parse(ToolId::Mpv, &[invalid], &previous).is_err());
+        assert!(parse(ToolId::Uosc, &[invalid], &previous).is_err());
     }
     #[test]
     fn commit_snapshots_require_full_hashes() {
