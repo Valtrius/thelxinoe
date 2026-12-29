@@ -1,6 +1,6 @@
 import { navigationCache } from '../navigation-cache';
 import { firstScreenCards } from '../card-mounting.svelte';
-import { api, preferences, type TwitchFeed } from './api';
+import { api, preferences } from './api';
 import type { YoutubeFeedQuery, YoutubeVideoPage } from './types';
 import {
   parseYoutubeFeedPreferences,
@@ -22,22 +22,11 @@ export const readYoutubeFeed = (
   );
 
 export const twitchPageSize = firstScreenCards;
-/** Reading the feed again keeps the streams it shows. */
-export const readTwitchFeed = (
-  accept: Accept<TwitchFeed>,
-  shown = 0,
-  freshFor?: number,
-) =>
-  navigationCache.read(
-    'twitch',
-    'feed',
-    () => api.twitchStreams(Math.max(twitchPageSize, shown)),
-    accept,
-    freshFor,
-  );
-export const keepTwitchFeed = (feed: TwitchFeed) =>
-  navigationCache.update('twitch', 'feed', feed);
-
+export const twitchFeedKey = 'feed';
+export async function twitchPart(limit: number, offset = 0) {
+  const { streams, total } = await api.twitchStreams(limit, offset);
+  return { items: streams, total };
+}
 /**
  * Requests a feed as its page opens. Its view mounts once the account arrives,
  * and then joins this read or finds its result.
@@ -45,7 +34,12 @@ export const keepTwitchFeed = (feed: TwitchFeed) =>
 export function startFeed(provider: 'youtube' | 'twitch') {
   const read =
     provider === 'twitch'
-      ? readTwitchFeed(() => {})
+      ? navigationCache.read(
+          'twitch',
+          twitchFeedKey,
+          () => twitchPart(twitchPageSize),
+          () => {},
+        )
       : readYoutubeFeed(
           youtubeFeedQuery(
             parseYoutubeFeedPreferences(

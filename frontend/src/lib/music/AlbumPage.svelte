@@ -1,8 +1,6 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
   import { Play, Shuffle } from '@lucide/svelte';
-  import { revisions } from '../server-events.svelte';
-  import { navigationCache } from '../navigation-cache';
+  import { pageData } from '../page-data.svelte';
   import type { CatalogItem } from '../title/catalog';
   import type { MediaChoice } from '../playback';
   import Button from '../ui/Button.svelte';
@@ -15,10 +13,10 @@
   import TrackList from './TrackList.svelte';
   import TrackDetails from './TrackDetails.svelte';
   import {
-    albumTracks,
     audioFormat,
     catalogQuery,
     length,
+    listAll,
     plural,
     trackQueue,
     type MusicItem,
@@ -40,40 +38,14 @@
     /** A track the page was opened for. */
     focus?: string;
   } = $props();
-  let tracks = $state<MusicItem[] | null>(null),
-    error = $state(''),
-    detailed = $state<MusicItem | null>(null);
-  function load() {
-    const id = album.id;
-    error = '';
-    navigationCache
-      .read(
-        'catalog',
-        catalogQuery({ parent: id }),
-        () => albumTracks(id),
-        (items) => {
-          if (album.id === id) tracks = items;
-        },
-      )
-      .catch((e) => {
-        if (album.id === id) error = String(e);
-      });
-  }
-  $effect(() => {
-    void album.id;
-    untrack(load);
+  const listed = pageData({
+    key: () => catalogQuery({ parent: album.id }),
+    load: (path) => listAll(path),
+    stale: 'catalog',
+    cache: 'catalog',
   });
-  let observedRevision: number | undefined;
-  $effect(() => {
-    const next = revisions.catalog;
-    untrack(() => {
-      if (observedRevision !== undefined && observedRevision !== next) {
-        navigationCache.invalidate('catalog');
-        load();
-      }
-      observedRevision = next;
-    });
-  });
+  const tracks = $derived(listed.value);
+  let detailed = $state<MusicItem | null>(null);
   // The page opened for a track scrolls to it once the list is shown.
   $effect(() => {
     if (!tracks || !focus) return;
@@ -161,12 +133,12 @@
             id={album.id}
             kind="album"
             title={album.title}
-            changed={load}
+            changed={listed.refresh}
           />{/if}
       </div>
     </div>
   </div>
-  {#if error}<Notice variant="error" role="alert">{error}</Notice
+  {#if listed.error}<Notice variant="error" role="alert">{listed.error}</Notice
     >{:else if !tracks}<ContentSkeleton
       label="Loading tracks"
       count={8}
@@ -183,5 +155,5 @@
     {admin}
     play={(fileId) => start(detailed!, false, fileId)}
     close={() => (detailed = null)}
-    changed={load}
+    changed={listed.refresh}
   />{/if}

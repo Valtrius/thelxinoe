@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { KeyRound } from '@lucide/svelte';
-  import { api, desktop } from './api';
+  import { api, desktop, errorMessage } from './api';
   import {
     type AuthMethods,
     type AuthOptions,
@@ -12,7 +12,6 @@
     canonicalAccount,
     withVerification,
     authNotice,
-    errorMessage,
   } from './authentication';
   import { captureSession } from './session';
   import PasswordSettings from './PasswordSettings.svelte';

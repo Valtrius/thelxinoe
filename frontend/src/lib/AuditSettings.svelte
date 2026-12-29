@@ -1,10 +1,8 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
   import { api, type User } from './api';
   import History from './History.svelte';
   import { formatTimestamp } from './display.svelte';
-  import { LatestRequest } from './latest-request';
-  import { RefreshTask } from './refresh-task';
+  import { pageData } from './page-data.svelte';
   import Button from './ui/Button.svelte';
   import { RowMotion } from './ui/row-motion.svelte';
   import RowMotionBody from './ui/RowMotionBody.svelte';
@@ -36,13 +34,39 @@
   // What the select shows moves at once; what the page shows waits for its data.
   let selected = $state('activity');
   let view = $state('activity');
-  let items = $state<Item[]>([]);
-  let totals = $state<Totals>({ pending: 0, history: 0 });
-  let loaded = $state(false);
   let busy = $state(false);
-  let error = $state('');
-  const requests = new LatestRequest();
-  let reads: RefreshTask | undefined;
+  const deletions = pageData({
+    key: () => (selected === 'activity' ? null : selected),
+    load: (_key, signal) =>
+      api<{ items: Item[]; totals: Totals }>(
+        '/admin/retention/deletions',
+        'GET',
+        undefined,
+        signal,
+      ),
+    every: 30_000,
+    motion: {
+      hold: () => viewMotion.hold(),
+      release: () => viewMotion.release(),
+      commit: (apply) => {
+        const next = selected;
+        const update = () => {
+          apply();
+          view = next;
+        };
+        if (view === next) {
+          viewMotion.release();
+          return listMotion.commit(update, { live: true });
+        }
+        listMotion.settle();
+        return viewMotion.commit(update, { dissolve: true });
+      },
+    },
+  });
+  const items = $derived(deletions.value?.items ?? []);
+  const totals = $derived(
+    deletions.value?.totals ?? { pending: 0, history: 0 },
+  );
   const scheduled = $derived(view === 'scheduled');
   const visible = $derived(
     items
@@ -80,38 +104,6 @@
           ? 'info'
           : 'neutral';
 
-  async function refresh(signal: AbortSignal) {
-    const current = requests.begin();
-    const next = selected;
-    try {
-      const result = await api<{ items: Item[]; totals: Totals }>(
-        '/admin/retention/deletions',
-        'GET',
-        undefined,
-        signal,
-      );
-      if (!current()) return;
-      const apply = () => {
-        items = result.items;
-        totals = result.totals;
-        loaded = true;
-        error = '';
-        view = next;
-      };
-      if (view === next) {
-        viewMotion.release();
-        await listMotion.commit(apply, { live: true });
-      } else {
-        listMotion.settle();
-        await viewMotion.commit(apply, { dissolve: true });
-      }
-    } catch (failure) {
-      if (!current()) return;
-      viewMotion.release();
-      error = String(failure);
-      view = next;
-    }
-  }
   async function act(item: Item, action: 'keep' | 'delete') {
     if (
       action === 'delete' &&
@@ -121,37 +113,22 @@
     )
       return;
     busy = true;
-    error = '';
-    requests.invalidate();
+    deletions.error = '';
     try {
       await api(`/admin/retention/${item.id}/${action}`, 'POST');
-      await reads?.refresh();
+      await deletions.refresh();
     } catch (failure) {
-      error = String(failure);
+      deletions.error = String(failure);
     } finally {
       busy = false;
     }
   }
   function select(next: string) {
     selected = next;
-    if (next !== 'activity') {
-      viewMotion.hold();
-      return;
-    }
-    requests.invalidate();
+    if (next !== 'activity') return;
     if (view === next) viewMotion.release();
     else void viewMotion.commit(() => (view = next), { dissolve: true });
   }
-  $effect(() => {
-    if (selected === 'activity') return;
-    const task = new RefreshTask(refresh, 30_000, () => !busy);
-    reads = task;
-    untrack(() => task.start());
-    return () => {
-      task.stop();
-      requests.invalidate();
-    };
-  });
 </script>
 
 <div class="col-span-full flex flex-wrap items-center gap-3">
@@ -179,8 +156,8 @@
     <History {user} audit active={view === 'activity'} />
   </div>
   {#if view !== 'activity'}
-    {#if error}<p class="m-0 text-xs text-danger" role="alert">
-        {error}
+    {#if deletions.error}<p class="m-0 text-xs text-danger" role="alert">
+        {deletions.error}
       </p>{/if}
     <SettingsCard
       aria-label={scheduled ? 'Scheduled deletions' : 'Deletion history'}
@@ -196,7 +173,7 @@
         >
       {/snippet}
       <RowMotionBody motion={listMotion} class="divide-y divide-line">
-        {#if !loaded}
+        {#if !deletions.value}
           <p
             class="m-0 {cardBlockClass} text-xs text-muted"
             role="status"

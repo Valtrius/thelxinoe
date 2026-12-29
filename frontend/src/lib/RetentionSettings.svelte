@@ -1,9 +1,7 @@
 <script lang="ts">
-  import { revisions } from './server-events.svelte';
   import ContentSkeleton from './ui/ContentSkeleton.svelte';
-  import { onDestroy, untrack } from 'svelte';
   import { api } from './api';
-  import { LatestRequest } from './latest-request';
+  import { pageData } from './page-data.svelte';
   import AutoDeletePolicy, {
     type Policy,
     type VideoUsage,
@@ -14,57 +12,41 @@
     users: { id: string; username: string }[];
     video_usage?: VideoUsage;
   };
+  // Edited here, so only the first read fills them.
   let policies = $state<Policy[]>([]);
-  let users = $state<Settings['users']>([]);
-  let usage = $state<VideoUsage>({
-    unpinned_bytes: 0,
-    pinned_bytes: 0,
-    waiting: 0,
+  const settings = pageData<Settings>({
+    load: (_key, signal, shown) =>
+      api<Settings>('/admin/retention', 'GET', undefined, signal).then(
+        (result) => {
+          if (!shown) policies = result.policies;
+          return result;
+        },
+      ),
+    // Auto-delete and download events bump it.
+    stale: 'settings',
   });
-  let loaded = $state(false);
-  let loading = $state(false);
-  let error = $state('');
-  const requests = new LatestRequest();
-  async function refresh() {
-    const current = requests.begin();
-    loading = true;
-    try {
-      const result = await api<Settings>('/admin/retention');
-      if (!current()) return;
-      if (!loaded) {
-        policies = result.policies;
-        users = result.users;
-        loaded = true;
-      }
-      usage = result.video_usage ?? {
-        unpinned_bytes: 0,
-        pinned_bytes: 0,
-        waiting: 0,
-      };
-      error = '';
-    } catch (failure) {
-      if (current()) error = String(failure);
-    } finally {
-      if (current()) loading = false;
-    }
-  }
-  // Auto-delete and download events bump the settings revision.
-  $effect(() => {
-    void revisions.settings;
-    untrack(() => void refresh());
-  });
-  onDestroy(() => requests.invalidate());
+  const users = $derived(settings.value?.users ?? []);
+  const usage = $derived(
+    settings.value?.video_usage ?? {
+      unpinned_bytes: 0,
+      pinned_bytes: 0,
+      waiting: 0,
+    },
+  );
 </script>
 
-{#if error}
+{#if settings.error}
   <div class="col-span-full flex flex-wrap items-center gap-3">
-    <p class="m-0 text-xs text-danger" role="alert">{error}</p>
-    <Button variant="secondary" size="form" disabled={loading} onclick={refresh}
-      >Retry</Button
+    <p class="m-0 text-xs text-danger" role="alert">{settings.error}</p>
+    <Button
+      variant="secondary"
+      size="form"
+      disabled={settings.loading}
+      onclick={settings.refresh}>Retry</Button
     >
   </div>
 {/if}
-{#if !loaded && loading}
+{#if !settings.value && settings.loading}
   <ContentSkeleton
     label="Loading auto-delete settings"
     variant="settings"

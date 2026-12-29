@@ -1,10 +1,8 @@
 <script lang="ts">
-  import { onDestroy, untrack } from 'svelte';
   import { Music, Play } from '@lucide/svelte';
   import { api } from '../api';
-  import { revisions } from '../server-events.svelte';
-  import { navigationCache } from '../navigation-cache';
-  import { inBackground } from '../page-readiness';
+  import { pageData } from '../page-data.svelte';
+  import { pageList } from '../page-list.svelte';
   import { activity, byMedia } from '../activity';
   import {
     attention,
@@ -56,141 +54,66 @@
     openAlbum: (id: string, artist?: string | null) => void;
   } = $props();
   const kind = $derived(kindOf(view));
-  onDestroy(() => {
-    generation++;
+  const list = pageList<MusicItem>({
+    key: () =>
+      catalogQuery({
+        kind,
+        q: query || undefined,
+        sort: sort.sort,
+        order: sort.order,
+        brief: 'true',
+      }),
+    part: (path, limit, offset) =>
+      api<MusicPage>(
+        `${path}&limit=${limit}${offset ? `&offset=${offset}` : ''}`,
+      ),
+    id: (item) => item.id,
+    stale: 'catalog',
+    cache: 'catalog',
   });
-
-  const pageSize = 120;
-  let items = $state<MusicItem[]>([]),
-    listedKind = $state(''),
-    total = $state(0),
-    extending = $state(false),
-    error = $state(''),
-    pageError = $state(''),
-    listed = '',
-    generation = 0;
-  // A list of another kind waits off screen until this one arrives.
-  const shown = $derived(listedKind === kind ? items : []);
-  const path = $derived(
-    catalogQuery({
-      kind,
-      q: query || undefined,
-      sort: sort.sort,
-      order: sort.order,
-      brief: 'true',
+  const totals = views.map(([, , other]) => ({
+    kind: other,
+    read: pageData({
+      key: () => catalogQuery({ kind: other, q: query || undefined, limit: 0 }),
+      load: (path) => api<MusicPage>(path),
+      stale: 'catalog',
+      cache: 'catalog',
     }),
-  );
-  async function load() {
-    const request = ++generation;
-    const current = path,
-      listing = kind,
-      q = query || undefined;
-    busy = true;
-    // A page still loading for the previous list is dropped with it.
-    extending = false;
-    error = '';
-    pageError = '';
-    try {
-      await Promise.all([
-        navigationCache.read(
-          'catalog',
-          current,
-          () =>
-            api<MusicPage>(
-              `${current}&limit=${Math.max(pageSize, listed === current ? items.length : 0)}`,
-            ),
-          (page) => {
-            if (request !== generation) return;
-            listed = current;
-            listedKind = listing;
-            items = page.items;
-            total = page.total ?? page.items.length;
-          },
-        ),
-        ...views.map(([, , other]) =>
-          navigationCache.read(
-            'catalog',
-            catalogQuery({ kind: other, q, limit: 0 }),
-            () => api<MusicPage>(catalogQuery({ kind: other, q, limit: 0 })),
-            (page) => {
-              if (request === generation)
-                counts = { ...counts, [other]: page.total };
-            },
-          ),
-        ),
-      ]);
-    } catch (e) {
-      if (request === generation) error = String(e);
-    } finally {
-      if (request === generation) busy = false;
-    }
-  }
+  }));
   $effect(() => {
-    void path;
-    untrack(() => void load());
-  });
-  let observedRevision: number | undefined;
-  $effect(() => {
-    const next = revisions.catalog;
-    untrack(() => {
-      if (observedRevision !== undefined && observedRevision !== next) {
-        navigationCache.invalidate('catalog');
-        void load();
-      }
-      observedRevision = next;
-    });
-  });
-  async function more() {
-    if (busy || extending || pageError || items.length >= total) return;
-    const request = generation,
-      current = listed;
-    extending = true;
-    try {
-      const page = await inBackground(() =>
-        api<MusicPage>(`${current}&offset=${items.length}&limit=${pageSize}`),
-      );
-      if (request !== generation) return;
-      const known = new Set(items.map((item) => item.id));
-      const added = page.items.filter((item) => !known.has(item.id));
-      items = [...items, ...added];
-      total = added.length ? page.total : items.length;
-      navigationCache.update('catalog', current, { items, total });
-    } catch (e) {
-      if (request === generation) pageError = String(e);
-    } finally {
-      if (request === generation) extending = false;
-    }
-  }
-  function nearEnd(node: HTMLElement) {
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) void more();
-      },
-      { root: node.closest('[data-feed-scroll]'), rootMargin: '150% 0px' },
+    counts = Object.fromEntries(
+      totals.map(({ kind, read }) => [kind, read.value?.total]),
     );
-    observer.observe(node);
-    return { destroy: () => observer.disconnect() };
-  }
+  });
+  $effect(() => {
+    busy = list.loading || totals.some(({ read }) => read.loading);
+  });
+  const error = $derived(
+    list.error || totals.map(({ read }) => read.error).find(Boolean),
+  );
+  // A list of another kind waits off screen until this one arrives.
+  const shown = $derived(list.items[0]?.kind === kind ? list.items : []);
   // A track starts with the pages shown and plays on through the whole list,
   // which the queue reads as it plays.
   async function playTrack(track: MusicItem, fileId?: string) {
-    const current = listed,
-      complete = items.length >= total,
-      shown = trackQueue(items, track);
-    if (shown && (complete || shown.id === track.id)) {
-      const known = shown.queue!;
+    const { key: path, items } = list;
+    if (path === null) return;
+    const complete = items.length >= list.total,
+      loaded = trackQueue(items, track);
+    if (loaded && (complete || loaded.id === track.id)) {
+      const known = loaded.queue!;
       play({
-        ...shown,
+        ...loaded,
         fileId,
         more: complete
           ? undefined
-          : (signal) => restOfList(current, known, signal),
+          : (signal) => restOfList(path, known, signal),
       });
       return;
     }
     if (complete) return;
     // A track outside the pages shown takes its place from the whole list.
-    const all = await listAll(current).catch(() => items);
+    const all = await listAll(path).catch(() => items);
     const queue = trackQueue(all.length ? all : items, track);
     if (queue) play({ ...queue, fileId });
   }
@@ -262,18 +185,15 @@
                 >{/if}{/snippet}</LibraryCard
           >{/each}
       </MediaGrid>{/if}
-    {#if shown.length < total}
-      {#if !busy && !extending && !pageError}<div use:nearEnd></div>{/if}
-      {#if pageError}<Notice variant="error" role="alert"
-          >{pageError}<Button
+    {#if shown.length < list.total}
+      {#if list.extendable}<div {@attach list.nearEnd}></div>{/if}
+      {#if list.extendError}<Notice variant="error" role="alert"
+          >{list.extendError}<Button
             variant="ghost"
             size="sm"
-            onclick={() => {
-              pageError = '';
-              void more();
-            }}>Try again</Button
+            onclick={() => void list.retry()}>Try again</Button
           ></Notice
-        >{:else if extending}{#if view === 'tracks'}<ContentSkeleton
+        >{:else if list.extending}{#if view === 'tracks'}<ContentSkeleton
             label="Loading more tracks"
             class="mt-3"
           />{:else}<MediaSkeleton
@@ -281,7 +201,7 @@
             shape="square"
           />{/if}{/if}
     {/if}
-  {:else if busy}{#if view === 'tracks'}<ContentSkeleton
+  {:else if list.loading}{#if view === 'tracks'}<ContentSkeleton
         label="Loading tracks"
       />{:else}<MediaSkeleton
         label={`Loading ${view}`}
@@ -299,5 +219,5 @@
     {admin}
     play={(fileId) => void playTrack(detailed!, fileId)}
     close={() => (detailed = null)}
-    changed={() => void load()}
+    changed={() => void list.refresh()}
   />{/if}

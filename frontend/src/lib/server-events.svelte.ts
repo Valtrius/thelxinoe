@@ -9,7 +9,7 @@ export const revisions = $state({
   preferences: 0,
   settings: 0,
 });
-type Revision = keyof typeof revisions;
+export type Revision = keyof typeof revisions;
 type CachedPage = 'catalog' | 'discover' | 'youtube' | 'twitch' | 'kick';
 
 const everyPage: CachedPage[] = [

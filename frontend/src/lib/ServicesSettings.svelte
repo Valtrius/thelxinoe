@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { pageData } from './page-data.svelte';
   import { revisions } from './server-events.svelte';
   import FormField from './ui/FormField.svelte';
   import { formatTimestamp } from './display.svelte';
@@ -147,15 +148,33 @@
     {},
   );
 
-  let services = $state<ServiceView[]>([]),
-    connections = $state<ServiceConnection[]>([]),
-    containers = $state<Container[]>([]);
-  let timezone = $state(''),
-    serverPolicy = $state<ServerUpdatePolicy>({
+  // The server announces each change to what this page shows; the slow poll
+  // only covers a lost event stream.
+  const view = pageData({
+    load: (_key, signal) =>
+      api<ServicesView>('/admin/services', 'GET', undefined, signal),
+    stale: 'settings',
+    every: 60_000,
+    motion: {
+      commit: (apply) => {
+        apply();
+        viewRead();
+      },
+    },
+  });
+  const services = $derived<ServiceView[]>(view.value?.items ?? []);
+  const connections = $derived<ServiceConnection[]>(
+    view.value?.connections ?? [],
+  );
+  const containers = $derived<Container[]>(view.value?.containers ?? []);
+  const timezone = $derived(view.value?.timezone ?? '');
+  const serverPolicy = $derived<ServerUpdatePolicy>(
+    view.value?.server_policy ?? {
       policy: 'automatic',
       window_start: 3,
       window_end: 5,
-    });
+    },
+  );
   const pendingActions = $state<
     Partial<Record<ServiceKind | 'general', boolean>>
   >({});
@@ -166,7 +185,9 @@
   const feedback = $state<Partial<Record<ServiceKind | 'general', string>>>({});
   let removalKind = $state<ServiceKind | null>(null);
   // The parts the server could not read, and the read itself.
-  let loadErrors = $state<Partial<Record<LoaderKey, string>>>({});
+  const loadErrors = $derived<Partial<Record<LoaderKey, string>>>(
+    view.error ? { services: view.error } : (view.value?.errors ?? {}),
+  );
 
   function stageOf(kind: ServiceKind) {
     return services.find((item) => item.kind === kind);
@@ -385,28 +406,6 @@
       draft.targetId = target.id;
     }
   }
-  // A read that started before a newer one or a local change is dropped.
-  let viewLoad = 0;
-  async function loadView() {
-    const request = ++viewLoad;
-    try {
-      const view = await api<ServicesView>('/admin/services');
-      if (request !== viewLoad) return;
-      services = view.items;
-      containers = view.containers;
-      connections = view.connections;
-      timezone = view.timezone;
-      serverPolicy = view.server_policy;
-      loadErrors = view.errors;
-      for (const definition of definitions) {
-        const draft = defaults[definition.kind];
-        if (draft && !manager(definition.kind)) draft.loaded = false;
-      }
-      syncUpdateDrafts();
-    } catch (error) {
-      if (request === viewLoad) loadErrors = { services: String(error) };
-    }
-  }
   async function testConnection(kind: ServiceKind) {
     const id = stageOf(kind)?.connection?.id;
     if (!id) return;
@@ -419,39 +418,37 @@
     await api(`/admin/services/${id}/forget`, 'POST', {});
     await refresh();
   }
-  // The server announces each change to what this page shows; the slow poll
-  // only covers a lost event stream.
-  const reads = new RefreshTask(refreshData, 60_000);
   // The selected service itself is asked when it is chosen and after a change,
   // made here or reported by an event, not on every poll.
   let changed = true;
   let selectedRead: ServiceKind | undefined;
+  let readRevision: number | undefined;
   const refresh = () => {
     changed = true;
-    return reads.refresh();
+    return view.refresh();
   };
-  async function refreshData() {
-    const reread = changed;
+  function viewRead() {
+    if (!view.error) {
+      for (const definition of definitions) {
+        const draft = defaults[definition.kind];
+        if (draft && !manager(definition.kind)) draft.loaded = false;
+      }
+      syncUpdateDrafts();
+    }
+    const reread =
+      changed ||
+      readRevision !== revisions.settings ||
+      selectedRead !== selectedKind;
     changed = false;
-    await loadView();
+    readRevision = revisions.settings;
     // The panel shows its own skeleton while it loads.
-    if (reread || selectedRead !== selectedKind)
-      void inBackground(() => loadSelectedData());
+    if (reread) void inBackground(() => loadSelectedData());
   }
   // NZBGet's queue moves on its own.
   const queueReads = new RefreshTask(
     () => (selectedKind === 'nzbget' ? loadSelectedData() : Promise.resolve()),
     4000,
   );
-  let observedRevision: number | undefined;
-  $effect(() => {
-    const next = revisions.settings;
-    untrack(() => {
-      if (observedRevision !== undefined && observedRevision !== next)
-        void refresh();
-      observedRevision = next;
-    });
-  });
   async function connectionAction(
     connection: ServiceConnection,
     action: ConnectionAction,
@@ -462,7 +459,6 @@
       message: `${action === 'disconnect' ? 'Disconnecting' : 'Connecting'} ${connection.target_name}`,
     });
     try {
-      ++viewLoad;
       const updated = await api<ServiceConnection>(
         '/admin/service-connections',
         'POST',
@@ -472,10 +468,13 @@
           action,
         },
       );
-      ++viewLoad;
-      connections = connections.map((item) =>
-        item.id === updated.id ? updated : item,
-      );
+      if (view.value)
+        view.set({
+          ...view.value,
+          connections: connections.map((item) =>
+            item.id === updated.id ? updated : item,
+          ),
+        });
     } finally {
       await refreshAttention();
       finish();
@@ -687,16 +686,15 @@
     const target = updateTarget(kind);
     if (!target) return;
     await api(`/admin/service-updates/preflight/${target.id}`, 'POST', {});
-    await loadView();
+    await view.refresh();
   }
   async function updateAction(id: string, action: 'activate' | 'recover') {
     await api(`/admin/service-updates/${id}/${action}`, 'POST', {});
-    await loadView();
+    await view.refresh();
   }
 
   onMount(() => {
-    const stops = [reads.start(), queueReads.start(false)];
-    return () => stops.forEach((stop) => stop());
+    return queueReads.start(false);
   });
 </script>
 
@@ -1457,7 +1455,7 @@
                               'PUT',
                               { enabled },
                             );
-                            await loadView();
+                            await view.refresh();
                           })}>Allow auto-delete for this service</Switch
                       >
                       {#if definition.kind === 'lidarr'}<div class="mt-4">

@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { onDestroy, onMount, untrack } from 'svelte';
   import { fade } from 'svelte/transition';
   import { twMerge } from 'tailwind-merge';
   import { api } from './api';
@@ -17,13 +16,10 @@
     type AnalysisStatus,
   } from './episode-analysis';
   import { dateFormat } from './intl';
-  import { LatestRequest } from './latest-request';
   import { getAnimationDuration } from './motion';
   import { routeHref, sectionRoute } from './navigation';
+  import { pageData } from './page-data.svelte';
   import { pagePreparing } from './page-readiness';
-  import { RefreshTask } from './refresh-task';
-  import { revisions } from './server-events.svelte';
-  import { isServerUpdateInterruption } from './server-updates';
   import Button from './ui/Button.svelte';
   import ContentSkeleton from './ui/ContentSkeleton.svelte';
   import ExclusiveChoiceGroup from './ui/ExclusiveChoiceGroup.svelte';
@@ -55,18 +51,52 @@
   const coverageMotion = new RowMotion();
   let show = $state('');
   let status = $state<AnalysisFilters['status']>('');
-  let result = $state<AnalysisPage | null>(null);
-  // The filters `result` was read for, which `show` and `status` are ahead of during a read.
-  let applied = $state<AnalysisFilters>({ show: '', status: '' });
-  let error = $state('');
+  // Its coverage stays on show when a filtered list could not be read.
+  let result = $state<AnalysisPage>();
   let loadingMore = $state(false);
   let allShows = $state(false);
   let limit: number | undefined;
-  // The filters `result` answers. A read of any others replaces the rows.
-  let shownQuery: string | undefined;
 
   const filters = $derived({ show, status });
-  const query = $derived(analysisQuery(filters));
+  const episodes = pageData<AnalysisPage & { more: boolean }>({
+    key: () => analysisQuery(filters),
+    load: async (_key, signal, listed) => {
+      if (!listed) limit = undefined;
+      const applied: AnalysisFilters = filters;
+      const search = analysisQuery(applied, limit);
+      const page = await api<AnalysisPage>(
+        search
+          ? `/admin/segments/analysis?${search}`
+          : '/admin/segments/analysis',
+        'GET',
+        undefined,
+        signal,
+      );
+      return { ...page, more: hasMoreEpisodes(page, applied) };
+    },
+    stale: 'settings',
+    every: 30_000,
+    motion: {
+      hold: () => (result ? motion : coverageMotion).hold(),
+      release: () => {
+        motion.release();
+        coverageMotion.release();
+      },
+      commit: async (apply, change) => {
+        const update = () => {
+          apply();
+          result = episodes.value ?? result;
+        };
+        // One result feeds both tables, so each animates around the same update.
+        const options = { live: change.live && !loadingMore };
+        await coverageMotion.commit(
+          () => void motion.commit(update, options),
+          options,
+        );
+      },
+    },
+  });
+  const listed = $derived(episodes.value?.items ?? []);
   const coverage = $derived(result && filteredCoverage(result, show));
   const shows = $derived(
     allShows
@@ -83,7 +113,6 @@
     { value: 'failed' as const, label: 'Failed', count: coverage?.failed },
     { value: 'waiting' as const, label: 'Waiting', count: coverage?.waiting },
   ]);
-  const hasMore = $derived(!!result && hasMoreEpisodes(result, applied));
 
   function analyzed(seconds: number) {
     const thisYear =
@@ -99,84 +128,15 @@
     }).format(seconds * 1000);
   }
 
-  const requests = new LatestRequest();
-  async function load(signal: AbortSignal) {
-    const latest = requests.begin();
-    const requested = filters;
-    const requestedQuery = query;
-    const replacing = requestedQuery !== shownQuery;
-    try {
-      const search = analysisQuery(requested, limit);
-      const page = await api<AnalysisPage>(
-        search
-          ? `/admin/segments/analysis?${search}`
-          : '/admin/segments/analysis',
-        'GET',
-        undefined,
-        signal,
-      );
-      if (!latest()) return;
-      const apply = () => {
-        result = page;
-        applied = requested;
-        shownQuery = requestedQuery;
-        error = '';
-      };
-      // One result feeds both tables, so each animates around the same update.
-      const options = { live: !replacing && !loadingMore };
-      await coverageMotion.commit(
-        () => void motion.commit(apply, options),
-        options,
-      );
-    } catch (caught) {
-      if (!latest() || isServerUpdateInterruption(caught)) return;
-      coverageMotion.release();
-      await motion.commit(() => {
-        // Rows that do not match the filters cannot stay on show.
-        if (replacing && result) {
-          result = { ...result, items: [] };
-          shownQuery = undefined;
-        }
-        error = String(caught);
-      });
-    }
-  }
   async function loadMore() {
-    if (!result) return;
-    limit = result.items.length + analysisPageSize;
+    limit = listed.length + analysisPageSize;
     loadingMore = true;
     try {
-      await reads.refresh();
+      await episodes.refresh();
     } finally {
       loadingMore = false;
     }
   }
-
-  const reads = new RefreshTask(load, 30_000);
-  onMount(() => {
-    coverageMotion.hold();
-    return reads.start(false);
-  });
-  onDestroy(() => requests.invalidate());
-  let loadedQuery: string | undefined;
-  $effect(() => {
-    void revisions.settings;
-    const next = query;
-    untrack(() => {
-      if (loadedQuery === next) {
-        void reads.refresh();
-        return;
-      }
-      if (loadedQuery !== undefined) {
-        requests.invalidate();
-        motion.hold();
-        limit = undefined;
-        loadingMore = false;
-      }
-      loadedQuery = next;
-      void reads.restart();
-    });
-  });
 </script>
 
 {#snippet count(label: string, value: number)}
@@ -211,13 +171,15 @@
     loaded={!!result}
     class="divide-y divide-line"
   >
-    {#if error}
+    {#if episodes.error}
       <div class={cardBlockClass} data-motion-row="error">
-        <Notice variant="error" role="alert" class="mb-0">{error}</Notice>
+        <Notice variant="error" role="alert" class="mb-0"
+          >{episodes.error}</Notice
+        >
       </div>
     {/if}
     {#if !result}
-      {#if coverageMotion.stale && !error}
+      {#if coverageMotion.stale && !episodes.error}
         <div class={cardBlockClass}>
           <ContentSkeleton label="Loading analysis results" />
         </div>
@@ -318,7 +280,7 @@
         </select>
       </div>
       <RowMotionBody {motion} class="divide-y divide-line">
-        {#if result.items.length}
+        {#if listed.length}
           <!-- Pinned columns stay put between filters. When they stop fitting, the status stays beside the episode and the rest wraps below. -->
           <table
             class="w-full table-fixed border-separate border-spacing-0 text-left text-xs table-stack:block"
@@ -346,7 +308,7 @@
               </tr>
             </thead>
             <tbody class="table-stack:block [&>tr:last-child>td]:border-b-0">
-              {#each result.items as episode (`${episode.media_id}-${episode.file_id}`)}
+              {#each listed as episode (`${episode.media_id}-${episode.file_id}`)}
                 {@const others = otherSegments(episode.segments)}
                 <tr
                   data-motion-row={`${episode.media_id}-${episode.file_id}`}
@@ -398,7 +360,7 @@
               {/each}
             </tbody>
           </table>
-        {:else if !error}
+        {:else if !episodes.error}
           <p
             class="m-0 {cardBlockClass} text-xs text-muted"
             role="status"
@@ -407,7 +369,7 @@
             No episodes match these filters.
           </p>
         {/if}
-        {#if hasMore}
+        {#if episodes.value?.more}
           <div class={cardBlockClass} data-motion-row="more">
             <Button
               variant="secondary"

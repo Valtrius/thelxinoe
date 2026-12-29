@@ -6,12 +6,11 @@
     formControlClass,
   } from './ui/styles';
   import Switch from './ui/Switch.svelte';
-  import { onMount } from 'svelte';
-  import { api } from './api';
-  import { RefreshTask } from './refresh-task';
+  import { api, errorMessage } from './api';
+  import { pageData } from './page-data.svelte';
   import { startActivity } from './activity';
   import { refreshAttention } from './attention';
-  import { errorMessage, withVerification } from './authentication';
+  import { withVerification } from './authentication';
   import { captureSession } from './session';
   import AutoSaveForm from './ui/AutoSaveForm.svelte';
   import Button from './ui/Button.svelte';
@@ -51,6 +50,15 @@
     updated_at: number;
     error: string | null;
   };
+  type Backups = {
+    items: Backup[];
+    destination: string;
+    policy: Policy;
+    passphrase_saved: boolean;
+    automatic: Run | null;
+    window: { start: number; end: number };
+    timezone: string;
+  };
   const runLabels: Record<Run['state'], string> = {
     waiting: 'Waiting for an idle server',
     running: 'In progress',
@@ -66,27 +74,18 @@
     missed: 'warn',
   };
   const ids = $props.id();
-  let items = $state<Backup[]>([]),
-    passphrase = $state(''),
+  let passphrase = $state(''),
     confirmation = $state(false),
     restoreId = $state(''),
     selected = $state<string[]>([]),
     restoreConfirmation = $state(''),
     message = $state(''),
-    // Reads fail while the server restarts for an operation; they do not
-    // replace what the operation reported.
-    loadError = $state(''),
     busy = $state(false),
     deleting = $state(''),
-    deleteError = $state(''),
-    destination = $state('');
+    deleteError = $state('');
   let mode = $state<Policy['policy']>('manual'),
     retain = $state(7),
     format = $state<Format>('encrypted'),
-    initialized = $state(false),
-    passphraseSaved = $state(false),
-    run = $state<Run | null>(null),
-    maintenance = $state({ start: 3, end: 5 }),
     automaticPassphrase = $state(''),
     automaticConfirmation = $state(''),
     passphraseMessage = $state(''),
@@ -94,8 +93,32 @@
     savingPolicy = $state(false),
     replacingPassphrase = $state(false);
   const hour = (value: number) => `${String(value).padStart(2, '0')}:00`;
+  const backups = pageData({
+    load: async (_key, signal, shown: Backups | undefined) => {
+      const read = await api<Backups>(
+        '/admin/backups',
+        'GET',
+        undefined,
+        signal,
+      );
+      // Polling must not overwrite an edit that is still being saved.
+      if (!shown) {
+        mode = read.policy.policy;
+        retain = read.policy.retain;
+        format = read.policy.format;
+      }
+      return read;
+    },
+    every: 10_000,
+  });
+  const initialized = $derived(!!backups.value);
+  const items = $derived(backups.value?.items ?? []);
+  const destination = $derived(backups.value?.destination ?? '');
+  const passphraseSaved = $derived(backups.value?.passphrase_saved ?? false);
+  const run = $derived(backups.value?.automatic ?? null);
   // Backups run in the server's maintenance window, so they use its zone.
-  let timezone = $state('UTC');
+  const maintenance = $derived(backups.value?.window ?? { start: 3, end: 5 });
+  const timezone = $derived(backups.value?.timezone ?? 'UTC');
   const time = (seconds: number) => formatTimestamp(seconds, timezone);
   const restoring = $derived(items.find((item) => item.id === restoreId));
   const listed = $derived(restoring?.components ?? []);
@@ -123,38 +146,6 @@
     restoreConfirmation = '';
     selected = (item.components ?? []).map((c) => c.key);
   }
-  const reads = new RefreshTask(read, 10_000);
-  const load = reads.refresh;
-  async function read() {
-    try {
-      const data = await api<{
-        items: Backup[];
-        destination: string;
-        policy: Policy;
-        passphrase_saved: boolean;
-        automatic: Run | null;
-        window: { start: number; end: number };
-        timezone: string;
-      }>('/admin/backups');
-      items = data.items;
-      destination = data.destination;
-      passphraseSaved = data.passphrase_saved;
-      run = data.automatic;
-      maintenance = data.window;
-      timezone = data.timezone;
-      loadError = '';
-      // Polling must not overwrite an edit that is still being saved.
-      if (!initialized) {
-        mode = data.policy.policy;
-        retain = data.policy.retain;
-        format = data.policy.format;
-        initialized = true;
-      }
-    } catch (e) {
-      loadError = errorMessage(e);
-    }
-  }
-  onMount(() => reads.start());
   async function savePassphrase() {
     const owns = captureSession();
     savingPassphrase = true;
@@ -168,7 +159,8 @@
       if (!owns() || !saved) return;
       automaticPassphrase = '';
       automaticConfirmation = '';
-      passphraseSaved = true;
+      if (backups.value)
+        backups.set({ ...backups.value, passphrase_saved: true });
       replacingPassphrase = false;
       passphraseMessage = 'Passphrase saved.';
     } catch (e) {
@@ -189,7 +181,7 @@
     try {
       await api(`/admin/backups/${item.id}`, 'DELETE');
       if (restoreId === item.id) restoreId = '';
-      await load();
+      await backups.refresh();
     } catch (e) {
       deleteError = errorMessage(e);
     } finally {
@@ -224,7 +216,7 @@
         (skipped.length
           ? ` Not included and left running: ${skipped.map((e) => label(e)).join(', ')}.`
           : '');
-      await load();
+      await backups.refresh();
     } catch (e) {
       message = String(e);
     } finally {
@@ -457,7 +449,7 @@
           'the controller deployment backup directory'}.</span
       >{/if}
     <div class="ml-auto flex flex-wrap gap-2">
-      <Button variant="ghost" size="form" onclick={() => void load()}
+      <Button variant="ghost" size="form" onclick={() => void backups.refresh()}
         >Refresh backups</Button
       >
       <Button
@@ -607,10 +599,10 @@
       >
     </div>
   {/if}
-  {#if loadError}
+  {#if backups.error}
     <div class={cardBlockClass}>
       <Notice role="status" class="mb-0"
-        >Couldn't refresh backups: {loadError}</Notice
+        >Couldn't refresh backups: {backups.error}</Notice
       >
     </div>
   {/if}

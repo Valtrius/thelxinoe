@@ -6,11 +6,11 @@
 </script>
 
 <script lang="ts">
-  import { onServerEvent, revisions } from './server-events.svelte';
-  import { onMount, untrack } from 'svelte';
+  import { onServerEvent } from './server-events.svelte';
+  import { onMount } from 'svelte';
   import { Radio } from '@lucide/svelte';
   import { api, type User } from './api';
-  import { inBackground } from './page-readiness';
+  import { pageData } from './page-data.svelte';
   import type { MediaChoice, PlayingMedia } from './playback';
   import { providers } from './providers/availability';
   import {
@@ -27,9 +27,6 @@
     TwitchLiveStream,
   } from './providers/types';
   import { twitchPreview, twitchPreviewSet } from './providers/utils';
-  import { LatestRequest } from './latest-request';
-  import { RefreshTask } from './refresh-task';
-  import { navigationCache } from './navigation-cache';
   import { appearance } from './appearance';
   import { cardAvatarSizes } from './card-grid-zoom';
   import { compactViewport } from './responsive';
@@ -95,82 +92,210 @@
     viewerCount: number;
     startedAt: string;
   };
-  const emptyLibrary = (): Library => ({
-    continue_watching: [],
-    next_up: [],
-    watch_later: [],
-    favorites: [],
-  });
-  let library = $state<Library>(emptyLibrary());
-  let youtube = $state<YoutubeHome>({ continue_watching: [], next_up: [] });
-  let twitch = $state<TwitchLiveStream[]>([]);
   // How many cards each source's rows ask for. It doubles as the reader nears
   // the end of one, until the server has no more than that.
   const firstCards = 20;
   const mostCards = 1000;
-  const wanted = $state({
+  const wanted = {
     library: firstCards,
     youtube: firstCards,
     twitch: firstCards,
-  });
+  };
   type Rows = keyof typeof wanted;
-  // The size the rows on screen were read with.
-  let held = $state({ library: 0, youtube: 0, twitch: 0 });
-  const full = (source: Rows, cards: unknown[]) =>
-    held[source] > 0 && cards.length >= held[source];
+  /** `limit` is the size the rows were read with; `problem` is the source's own. */
+  type Source<T> = T & { limit: number; problem: string };
+  const size = (source: Rows, shown?: { limit: number }) =>
+    Math.max(wanted[source], shown?.limit ?? 0);
+  /** Reads an account's rows beside the account itself, unless it was disconnected. */
+  async function connected<T>(
+    provider: 'youtube' | 'twitch',
+    owner: string,
+    signal: AbortSignal,
+    read: () => Promise<T>,
+  ): Promise<{ account: OnlineAccount; rows?: T }> {
+    const key = `${owner}:${provider}`;
+    const early = disconnected.has(key) ? undefined : read();
+    early?.catch(() => {});
+    const account = await api<OnlineAccount>(
+      `/online/${provider}`,
+      'GET',
+      undefined,
+      signal,
+    );
+    if (account.account.status !== 'connected') {
+      disconnected.add(key);
+      return { account };
+    }
+    disconnected.delete(key);
+    return { account, rows: await (early ?? read()) };
+  }
+  // The page appears with the library; online sources show their skeletons
+  // until they arrive.
+  const reads = {
+    library: pageData<Source<Library>>({
+      key: () => user.id,
+      load: async (_owner, _signal, shown) => {
+        const limit = size('library', shown);
+        const rows = await api<Library>(`/me/home?limit=${limit}`);
+        return { ...rows, limit, problem: '' };
+      },
+      stale: ['media', 'account'],
+      every: 60_000,
+      cache: 'catalog',
+    }),
+    youtube: pageData<Source<YoutubeHome> & { downloads: boolean }>({
+      key: () => ($providers.youtube ? user.id : null),
+      load: async (owner, signal, shown) => {
+        const limit = size('youtube', shown);
+        const { account, rows } = await connected(
+          'youtube',
+          owner,
+          signal,
+          () =>
+            api<YoutubeHome>(
+              `/online/youtube/home?limit=${limit}`,
+              'GET',
+              undefined,
+              signal,
+            ),
+        );
+        const downloads = account.downloads_enabled ?? false;
+        if (!rows)
+          return {
+            ...noYoutube,
+            limit: 0,
+            downloads,
+            problem:
+              account.account.status === 'reconnect_required'
+                ? 'Reconnect YouTube'
+                : '',
+          };
+        videoCards.loadWatchlists();
+        rememberVideos([...rows.continue_watching, ...rows.next_up]);
+        return {
+          ...rows,
+          limit,
+          downloads,
+          problem: account.sync?.error ?? '',
+        };
+      },
+      stale: ['media', 'account'],
+      every: 60_000,
+      background: true,
+    }),
+    twitch: pageData<Source<{ streams: TwitchLiveStream[] }>>({
+      key: () => ($providers.twitch ? user.id : null),
+      load: async (owner, signal, shown) => {
+        const limit = size('twitch', shown);
+        const { account, rows } = await connected('twitch', owner, signal, () =>
+          providerApi.twitchStreams(limit),
+        );
+        const { sync } = account;
+        const problem = !rows
+          ? account.account.status === 'reconnect_required'
+            ? 'Reconnect Twitch'
+            : ''
+          : sync?.error ||
+            (outOfDate(sync?.last_complete)
+              ? 'Twitch live status is out of date'
+              : '');
+        return rows && !problem
+          ? { streams: rows.streams, limit, problem }
+          : { streams: [], limit: 0, problem };
+      },
+      stale: 'account',
+      every: 60_000,
+      background: true,
+    }),
+    kick: pageData<{ streams: KickFeed['items']; problem: string }>({
+      key: () => ($providers.kick ? user.id : null),
+      load: async (_owner, signal) => {
+        const feed = await api<KickFeed>(
+          '/online/kick?live=true',
+          'GET',
+          undefined,
+          signal,
+        );
+        if (!feed.connected || !feed.configured)
+          return { streams: [], problem: '' };
+        const stale = feed.items.filter(
+          (item) =>
+            item.error || (item.live === true && outOfDate(item.updated_at)),
+        );
+        return {
+          streams: feed.items.filter(
+            (item) =>
+              item.live === true && !item.error && !outOfDate(item.updated_at),
+          ),
+          problem:
+            stale[0]?.error ||
+            (stale.length ? 'Kick live status is out of date' : ''),
+        };
+      },
+      stale: 'account',
+      every: 60_000,
+      background: true,
+    }),
+  };
+  const outOfDate = (at?: number | null) => !at || at < Date.now() / 1000 - 300;
+  const noLibrary: Library = {
+    continue_watching: [],
+    next_up: [],
+    watch_later: [],
+    favorites: [],
+  };
+  const noYoutube: YoutubeHome = { continue_watching: [], next_up: [] };
+  const library = $derived(reads.library.current ?? noLibrary);
+  // What an online source last said is not shown once it cannot be checked.
+  const youtube = $derived(
+    (!reads.youtube.error && reads.youtube.current) || noYoutube,
+  );
+  const twitch = $derived(
+    (!reads.twitch.error && reads.twitch.current?.streams) || [],
+  );
+  const kick = $derived(
+    (!reads.kick.error && reads.kick.current?.streams) || [],
+  );
+  const downloadsEnabled = $derived(reads.youtube.value?.downloads ?? false);
+  const sources = Object.keys(reads) as (keyof typeof reads)[];
+  const problems = $derived(
+    sources
+      .map((source) => ({
+        source,
+        message: reads[source].error || reads[source].current?.problem,
+      }))
+      .filter(({ message }) => message),
+  );
+  const full = (source: Rows, cards: unknown[]) => {
+    const limit = reads[source].current?.limit ?? 0;
+    return limit > 0 && cards.length >= limit;
+  };
   function more(...sources: Rows[]) {
     for (const source of sources) {
-      if (held[source] < wanted[source] || wanted[source] >= mostCards)
-        continue;
-      wanted[source] *= 2;
+      const limit = reads[source].current?.limit ?? 0;
+      if (limit < wanted[source] || limit >= mostCards) continue;
+      wanted[source] = limit * 2;
       void reads[source].refresh();
     }
   }
-  let kick = $state<KickFeed['items']>([]);
-  let errors = $state({ library: '', youtube: '', twitch: '', kick: '' });
-  let loading = $state({
-    library: true,
-    youtube: true,
-    twitch: true,
-    kick: true,
-  });
-  let loaded = $state({
-    library: false,
-    youtube: false,
-    twitch: false,
-    kick: false,
-  });
+  const starting = (source: keyof typeof reads) =>
+    reads[source].loading && !reads[source].current && !reads[source].error;
   const initialLoading = $derived({
-    library: loading.library && !loaded.library,
-    youtube: loading.youtube && !loaded.youtube,
-    twitch: loading.twitch && !loaded.twitch,
-    kick: loading.kick && !loaded.kick,
+    library: starting('library'),
+    youtube: starting('youtube'),
+    twitch: starting('twitch'),
+    kick: starting('kick'),
   });
-  let progressReady = false;
-  let owner = '';
-  const requests = {
-    library: new LatestRequest(),
-    youtube: new LatestRequest(),
-    twitch: new LatestRequest(),
-    kick: new LatestRequest(),
-  };
-  const reads = {
-    library: new RefreshTask(loadLibrary, 60_000),
-    youtube: new RefreshTask(() => loadYoutube($providers.youtube), 60_000),
-    twitch: new RefreshTask(() => loadTwitch($providers.twitch), 60_000),
-    kick: new RefreshTask(() => loadKick($providers.kick), 60_000),
-  };
   const pending = new SvelteSet<string>();
   const videoCards = createHomeVideoCards({
     play: playVideo,
     downloadChanged: (videoId, download) => updateVideo(videoId, { download }),
   });
-  let downloadsEnabled = $state(false);
   const avatarSizes = $derived(
     cardAvatarSizes(compactViewport.current ? 2 : $appearance.video_columns),
   );
   const activityOf = $derived(byMedia($activity));
-  const busy = $derived(Object.values(loading).some(Boolean));
+  const busy = $derived(sources.some((source) => reads[source].loading));
   function youtubeItem(video: YoutubeVideo & { last_played?: number }): Item {
     return {
       id: `youtube:${video.videoId}`,
@@ -253,209 +378,6 @@
       library.favorites.length,
   );
 
-  async function loadLibrary() {
-    const current = requests.library.begin();
-    const limit = wanted.library;
-    const path = `/me/home?limit=${limit}`;
-    loading.library = true;
-    errors.library = '';
-    try {
-      await navigationCache.read(
-        'catalog',
-        path,
-        () => api<Library>(path),
-        (result) => {
-          if (current()) {
-            library = result;
-            held.library = limit;
-            loaded.library = true;
-          }
-        },
-      );
-    } catch (error) {
-      if (current()) errors.library = String(error);
-    } finally {
-      if (current()) {
-        loading.library = false;
-        loaded.library = true;
-      }
-    }
-  }
-  async function loadYoutube(enabled: boolean) {
-    const current = requests.youtube.begin();
-    errors.youtube = '';
-    loading.youtube = enabled;
-    if (!enabled) {
-      youtube = { continue_watching: [], next_up: [] };
-      loaded.youtube = true;
-      return;
-    }
-    const key = `${user.id}:youtube`;
-    const limit = wanted.youtube;
-    const readHome = () =>
-      api<YoutubeHome>(`/online/youtube/home?limit=${limit}`);
-    const home = disconnected.has(key) ? undefined : readHome();
-    home?.catch(() => {});
-    try {
-      const account = await api<OnlineAccount>('/online/youtube');
-      if (!current()) return;
-      if (account.account.status !== 'connected') {
-        disconnected.add(key);
-        youtube = { continue_watching: [], next_up: [] };
-        if (account.account.status === 'reconnect_required')
-          errors.youtube = 'Reconnect YouTube';
-        return;
-      }
-      disconnected.delete(key);
-      downloadsEnabled = account.downloads_enabled ?? false;
-      videoCards.loadWatchlists();
-      const result = await (home ?? readHome());
-      if (current()) {
-        rememberVideos([...result.continue_watching, ...result.next_up]);
-        youtube = result;
-        held.youtube = limit;
-        errors.youtube = account.sync?.error ?? '';
-      }
-    } catch (error) {
-      if (current()) {
-        youtube = { continue_watching: [], next_up: [] };
-        errors.youtube = String(error);
-      }
-    } finally {
-      if (current()) {
-        loading.youtube = false;
-        loaded.youtube = true;
-      }
-    }
-  }
-  async function loadTwitch(enabled: boolean) {
-    const current = requests.twitch.begin();
-    errors.twitch = '';
-    loading.twitch = enabled;
-    if (!enabled) {
-      twitch = [];
-      loaded.twitch = true;
-      return;
-    }
-    const key = `${user.id}:twitch`;
-    const limit = wanted.twitch;
-    const readFeed = () => providerApi.twitchStreams(limit);
-    const feed = disconnected.has(key) ? undefined : readFeed();
-    feed?.catch(() => {});
-    try {
-      const account = await api<OnlineAccount>('/online/twitch');
-      if (!current()) return;
-      if (account.account.status !== 'connected') {
-        disconnected.add(key);
-        twitch = [];
-        if (account.account.status === 'reconnect_required')
-          errors.twitch = 'Reconnect Twitch';
-        return;
-      }
-      disconnected.delete(key);
-      if (
-        account.sync?.error ||
-        !account.sync?.last_complete ||
-        account.sync.last_complete < Date.now() / 1000 - 300
-      ) {
-        twitch = [];
-        errors.twitch =
-          account.sync?.error || 'Twitch live status is out of date';
-        return;
-      }
-      const result = await (feed ?? readFeed());
-      if (current()) {
-        twitch = result.streams;
-        held.twitch = limit;
-      }
-    } catch (error) {
-      if (current()) {
-        twitch = [];
-        errors.twitch = String(error);
-      }
-    } finally {
-      if (current()) {
-        loading.twitch = false;
-        loaded.twitch = true;
-      }
-    }
-  }
-  async function loadKick(enabled: boolean) {
-    const current = requests.kick.begin();
-    errors.kick = '';
-    loading.kick = enabled;
-    if (!enabled) {
-      kick = [];
-      loaded.kick = true;
-      return;
-    }
-    try {
-      const result = await api<KickFeed>('/online/kick?live=true');
-      if (!current()) return;
-      if (!result.connected || !result.configured) {
-        kick = [];
-        return;
-      }
-      const stale = result.items.filter(
-        (item) =>
-          item.error ||
-          (item.live === true && item.updated_at < Date.now() / 1000 - 300),
-      );
-      kick = result.items.filter(
-        (item) =>
-          item.live === true &&
-          !item.error &&
-          item.updated_at >= Date.now() / 1000 - 300,
-      );
-      errors.kick =
-        stale[0]?.error ||
-        (stale.length ? 'Kick live status is out of date' : '');
-    } catch (error) {
-      if (current()) {
-        kick = [];
-        errors.kick = String(error);
-      }
-    } finally {
-      if (current()) {
-        loading.kick = false;
-        loaded.kick = true;
-      }
-    }
-  }
-  $effect(() => {
-    const id = user.id;
-    void $providers;
-    void revisions.account;
-    untrack(() => {
-      if (id !== owner) {
-        owner = id;
-        loaded = { library: false, youtube: false, twitch: false, kick: false };
-        library = emptyLibrary();
-        youtube = { continue_watching: [], next_up: [] };
-        twitch = [];
-        kick = [];
-      }
-      void reads.library.refresh();
-      // The page appears with the library; online sources show their
-      // skeletons until they arrive.
-      inBackground(() => {
-        void reads.youtube.refresh();
-        void reads.twitch.refresh();
-        void reads.kick.refresh();
-      });
-    });
-  });
-  $effect(() => {
-    void revisions.media;
-    untrack(() => {
-      if (!progressReady) {
-        progressReady = true;
-        return;
-      }
-      void reads.library.refresh();
-      void reads.youtube.refresh();
-    });
-  });
   function updateVideo(videoId: string, change: Partial<YoutubeVideo>) {
     for (const videos of [youtube.continue_watching, youtube.next_up]) {
       const index = videos.findIndex((video) => video.videoId === videoId);
@@ -510,15 +432,12 @@
           }
       }
     });
-    const stops = Object.values(reads).map((read) => read.start(false));
     window.addEventListener('thelxinoe-youtube-progress', changed);
     window.addEventListener('thelxinoe-youtube-download-removed', removed);
     return () => {
-      stops.forEach((stop) => stop());
       stopEvents();
       window.removeEventListener('thelxinoe-youtube-progress', changed);
       window.removeEventListener('thelxinoe-youtube-download-removed', removed);
-      Object.values(requests).forEach((request) => request.invalidate());
     };
   });
   async function launch(choice: MediaChoice) {
@@ -599,7 +518,7 @@
       onclick={videoCards.closeMenus}
     ></button>
   {/if}
-  {#each Object.entries(errors).filter(([, message]) => message) as [source, message] (source)}
+  {#each problems as { source, message } (source)}
     <Notice variant="callout" role="status">
       <div class="flex flex-wrap items-center justify-between gap-3">
         <span
@@ -616,7 +535,7 @@
           size="sm"
           onclick={() =>
             source === 'library'
-              ? void loadLibrary()
+              ? void reads.library.refresh()
               : navigate(
                   source === 'youtube'
                     ? 'YouTube'

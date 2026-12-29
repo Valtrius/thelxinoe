@@ -1,11 +1,7 @@
 <script lang="ts">
-  import { revisions } from '../server-events.svelte';
-  import { onDestroy, untrack } from 'svelte';
   import { api } from '../api';
-  import { LatestRequest } from '../latest-request';
-  import { inBackground } from '../page-readiness';
+  import { pageData } from '../page-data.svelte';
   import { settingsPages } from '../pages';
-  import { isServerUpdateInterruption } from '../server-updates';
   import Notice from '../ui/Notice.svelte';
   import SettingsCard from '../ui/SettingsCard.svelte';
   import Skeleton from '../ui/Skeleton.svelte';
@@ -16,30 +12,15 @@
     controller: boolean;
     cache_free_bytes: number;
   };
-  let health = $state<Health | null>(null),
-    loaded = $state(false),
-    error = $state('');
-  const requests = new LatestRequest();
-  onDestroy(() => requests.invalidate());
-  $effect(() => {
-    void revisions.settings;
-    untrack(() => void load());
+  // Health waits on the Docker controller; the tiles show their own loading.
+  const status = pageData({
+    load: (_key, signal) =>
+      api<Health>('/admin/health', 'GET', undefined, signal),
+    stale: 'settings',
+    background: true,
   });
-  async function load() {
-    const latest = requests.begin();
-    try {
-      // Health waits on the Docker controller; the tiles show their own loading.
-      const value = await inBackground(() => api<Health>('/admin/health'));
-      if (!latest()) return;
-      health = value;
-      error = '';
-    } catch (caught) {
-      if (latest() && !isServerUpdateInterruption(caught))
-        error = String(caught);
-    } finally {
-      if (latest()) loaded = true;
-    }
-  }
+  const health = $derived(status.value);
+  const loaded = $derived(!!health || !status.loading);
 </script>
 
 <SettingsCard
@@ -73,7 +54,7 @@
       <small>Cache space available</small>
     </div>
   </div>
-  {#if error}<div class={cardBlockClass}>
-      <Notice variant="error" role="alert" class="mb-0">{error}</Notice>
+  {#if status.error}<div class={cardBlockClass}>
+      <Notice variant="error" role="alert" class="mb-0">{status.error}</Notice>
     </div>{/if}
 </SettingsCard>

@@ -1,11 +1,8 @@
 <script lang="ts">
-  import { revisions } from '../server-events.svelte';
-  import { onDestroy, untrack } from 'svelte';
   import { Accordion } from 'bits-ui';
   import { api, type User } from '../api';
   import { withVerification } from '../authentication';
-  import { LatestRequest } from '../latest-request';
-  import { isServerUpdateInterruption } from '../server-updates';
+  import { pageData } from '../page-data.svelte';
   import type { ApprovalUser } from '../services/feature';
   import { captureSession } from '../session';
   import UserAdministration from '../UserAdministration.svelte';
@@ -17,52 +14,41 @@
   import { cardBlockClass, formControlClass } from '../ui/styles';
 
   let { user }: { user: User } = $props();
-  let users = $state<User[] | null>(null),
-    // Who may request without review, keyed by user id. Only users the
-    // server lists get a toggle.
-    approvals = $state<Record<string, boolean>>({}),
-    approvalError = $state(''),
-    error = $state(''),
-    busy = $state(false);
+  const people = pageData({
+    load: async (_key, signal) => {
+      const [{ items: users }, approval] = await Promise.all([
+        api<{ items: User[] }>('/users', 'GET', undefined, signal),
+        api<{ items: ApprovalUser[] }>(
+          '/admin/acquisition/users',
+          'GET',
+          undefined,
+          signal,
+        ).then(
+          ({ items }) => ({ items, error: '' }),
+          (caught: unknown) => ({ items: [], error: String(caught) }),
+        ),
+      ]);
+      return {
+        users,
+        // Who may request without review, keyed by user id. Only users the
+        // server lists get a toggle.
+        approvals: Object.fromEntries(
+          approval.items.map((entry) => [entry.id, entry.enabled]),
+        ),
+        approvalError: approval.error,
+      };
+    },
+    stale: 'settings',
+  });
+  let busy = $state(false);
   let newUsername = $state(''),
     newPassword = $state(''),
     newRole = $state<'admin' | 'user'>('user'),
     expandedUser = $state('');
-  const requests = new LatestRequest();
   const ownsSession = captureSession();
-  onDestroy(() => requests.invalidate());
-  $effect(() => {
-    void revisions.settings;
-    untrack(() => void load());
-  });
-  async function load() {
-    const latest = requests.begin();
-    try {
-      const [listed, approval] = await Promise.all([
-        api<{ items: User[] }>('/users'),
-        api<{ items: ApprovalUser[] }>('/admin/acquisition/users').then(
-          (value) => ({ items: value.items, error: '' }),
-          (caught: unknown) => ({
-            items: [] as ApprovalUser[],
-            error: String(caught),
-          }),
-        ),
-      ]);
-      if (!latest()) return;
-      users = listed.items;
-      approvals = Object.fromEntries(
-        approval.items.map((entry) => [entry.id, entry.enabled]),
-      );
-      approvalError = approval.error;
-      error = '';
-    } catch (caught) {
-      if (latest() && !isServerUpdateInterruption(caught))
-        error = String(caught);
-    }
-  }
   async function createUser() {
     busy = true;
-    error = '';
+    people.error = '';
     try {
       await withVerification(async () => {
         await api('/users', 'POST', {
@@ -72,10 +58,10 @@
         });
         if (!ownsSession()) return;
         newUsername = newPassword = '';
-        await load();
+        await people.refresh();
       });
     } catch (caught) {
-      if (ownsSession()) error = String(caught);
+      if (ownsSession()) people.error = String(caught);
     } finally {
       if (ownsSession()) busy = false;
     }
@@ -119,24 +105,25 @@
       ></FormField
     ><Button size="form" type="submit" disabled={busy}>Add user</Button>
   </form>
-  {#if error}<Notice variant="error" role="alert" class="mt-3 mb-0"
-      >{error}</Notice
+  {#if people.error}<Notice variant="error" role="alert" class="mt-3 mb-0"
+      >{people.error}</Notice
     >{/if}
 </SettingsCard>
 <SettingsCard
   title="User access"
   description="Roles, automatic request approval, recovery links and removal for every user on this server."
 >
-  {#if !users && !error}<div class={cardBlockClass}>
+  {#if !people.value && !people.error}<div class={cardBlockClass}>
       <ContentSkeleton label="Loading users" />
     </div>{/if}
-  {#if approvalError}<div class={cardBlockClass}>
+  {#if people.value?.approvalError}<div class={cardBlockClass}>
       <Notice
         variant="error"
         role="alert"
         aria-label="Request approval settings load error"
         class="mb-0"
-        >Failed to load request approval settings. {approvalError}</Notice
+        >Failed to load request approval settings. {people.value
+          .approvalError}</Notice
       >
     </div>{/if}
   <Accordion.Root
@@ -144,11 +131,11 @@
     bind:value={expandedUser}
     class="divide-y divide-line"
   >
-    {#each users ?? [] as listed (listed.id)}<UserAdministration
+    {#each people.value?.users ?? [] as listed (listed.id)}<UserAdministration
         user={listed}
-        approval={approvals[listed.id]}
+        approval={people.value?.approvals[listed.id]}
         currentId={user.id}
-        changed={load}
+        changed={people.refresh}
         close={() => (expandedUser = '')}
       />{/each}
   </Accordion.Root>

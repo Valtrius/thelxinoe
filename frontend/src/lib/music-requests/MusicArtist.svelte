@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount } from 'svelte';
+  import { onDestroy } from 'svelte';
   import {
     ChevronDown,
     ChevronLeft,
@@ -7,6 +7,7 @@
     LibraryBig,
     Plus,
   } from '@lucide/svelte';
+  import { pageData } from '../page-data.svelte';
   import { api, type User } from '../api';
   import { plural } from '../music/library';
   import { showToast } from '../providers/toasts';
@@ -24,7 +25,6 @@
     scoped,
     type Album,
     type ArtistView,
-    type MusicService,
   } from './types';
   let {
     user,
@@ -38,10 +38,24 @@
     back: () => void;
     openLibrary: (item: string) => void;
   } = $props();
-  let service = $state<MusicService | null>(null),
-    view = $state<ArtistView | null>(null),
-    error = $state(''),
-    missingOnly = $state(false),
+  const artist = pageData({
+    key: () => id,
+    load: async (id, signal) => {
+      const service = await lidarr();
+      if (!service?.ready)
+        throw new Error('Lidarr is not ready to request music.');
+      const view = await api<ArtistView>(
+        scoped(`/acquisition/music/artists/${encodeURIComponent(id)}`, service),
+        'GET',
+        undefined,
+        signal,
+      );
+      return { service, view };
+    },
+  });
+  const service = $derived(artist.value?.service);
+  const view = $derived(artist.value?.view);
+  let missingOnly = $state(false),
     newest = $state(true),
     picked = $state<string[]>([]),
     requesting = $state(false),
@@ -77,23 +91,6 @@
       .replace(/^./, (first) => first.toUpperCase());
   });
 
-  async function load() {
-    error = '';
-    try {
-      service = await lidarr();
-      if (!active) return;
-      if (!service?.ready) {
-        error = 'Lidarr is not ready to request music.';
-        return;
-      }
-      const result = await api<ArtistView>(
-        scoped(`/acquisition/music/artists/${encodeURIComponent(id)}`, service),
-      );
-      if (active) view = result;
-    } catch (caught) {
-      if (active) error = String(caught);
-    }
-  }
   function toggle(album: Album) {
     picked = picked.includes(album.external_id)
       ? picked.filter((item) => item !== album.external_id)
@@ -123,7 +120,6 @@
         message: failures.join('\n'),
       });
   }
-  onMount(() => void load());
   onDestroy(() => (active = false));
 </script>
 
@@ -131,9 +127,11 @@
   <Button variant="ghost" size="sm" class="justify-self-start" onclick={back}
     ><ChevronLeft size={16} />Back to discover</Button
   >
-  {#if error}<Notice variant="error" role="alert"
-      >{error}<Button variant="ghost" size="sm" onclick={() => void load()}
-        >Try again</Button
+  {#if artist.error}<Notice variant="error" role="alert"
+      >{artist.error}<Button
+        variant="ghost"
+        size="sm"
+        onclick={() => void artist.refresh()}>Try again</Button
       ></Notice
     >{:else if !view || !service}<ContentSkeleton
       label="Loading artist"

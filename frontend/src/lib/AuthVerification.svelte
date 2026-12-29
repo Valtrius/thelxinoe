@@ -5,9 +5,8 @@
     passkeysHere,
     oidcSignIn,
     nativeBrowserSignIn,
-    errorMessage,
   } from './authentication';
-  import { api, desktop } from './api';
+  import { api, desktop, errorMessage } from './api';
   import Modal from './ui/Modal.svelte';
   import FormField from './ui/FormField.svelte';
   import Button from './ui/Button.svelte';

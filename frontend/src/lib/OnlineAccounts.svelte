@@ -1,8 +1,7 @@
 <script lang="ts">
-  import { revisions } from './server-events.svelte';
   import Notice from './ui/Notice.svelte';
-  import { onDestroy, untrack } from 'svelte';
   import { api } from './api';
+  import { pageData } from './page-data.svelte';
   import {
     api as providerApi,
     type OnlineAccount,
@@ -29,49 +28,41 @@
     ['youtube', 'YouTube'],
     ['twitch', 'Twitch'],
   ] as const;
-  let accounts = $state<Partial<Record<'youtube' | 'twitch', OnlineAccount>>>(
-    {},
-  );
-  let kick = $state<KickFeed | null>(null);
-  let busy = $state(false),
-    error = $state(''),
-    deleting = $state('');
-  let request = 0;
-  async function load() {
-    const current = ++request;
-    try {
-      const [youtube, twitch, tracked] = await Promise.all([
-        $providers.youtube ? api<OnlineAccount>('/online/youtube') : undefined,
-        $providers.twitch ? api<OnlineAccount>('/online/twitch') : undefined,
-        $providers.kick ? api<KickFeed>('/online/kick') : null,
+  const read = pageData({
+    key: () =>
+      JSON.stringify([$providers.youtube, $providers.twitch, $providers.kick]),
+    load: async (_key, signal) => {
+      const get = <T,>(path: string) => api<T>(path, 'GET', undefined, signal);
+      const [youtube, twitch, kick] = await Promise.all([
+        $providers.youtube ? get<OnlineAccount>('/online/youtube') : undefined,
+        $providers.twitch ? get<OnlineAccount>('/online/twitch') : undefined,
+        $providers.kick ? get<KickFeed>('/online/kick') : undefined,
       ]);
-      if (current === request) {
-        accounts = { youtube, twitch };
-        kick = tracked;
-      }
-    } catch (caught) {
-      if (current === request) throw caught;
-    }
-  }
+      return { accounts: { youtube, twitch }, kick };
+    },
+    stale: 'account',
+  });
+  const accounts = $derived<
+    Partial<Record<'youtube' | 'twitch', OnlineAccount>>
+  >(read.value?.accounts ?? {});
+  const kick = $derived(read.value?.kick);
+  let busy = $state(false),
+    failure = $state(''),
+    deleting = $state('');
+  const error = $derived(failure || read.error);
   async function act(action: () => Promise<unknown>) {
     busy = true;
-    error = '';
+    failure = '';
     try {
       await action();
-      await load();
+      await read.refresh();
       deleting = '';
     } catch (e) {
-      error = String(e);
+      failure = String(e);
     } finally {
       busy = false;
     }
   }
-  $effect(() => {
-    void revisions.account;
-    void $providers;
-    untrack(() => void load().catch((caught) => (error = String(caught))));
-  });
-  onDestroy(() => request++);
   function statusTone(account?: OnlineAccount) {
     return account?.account.status === 'connected'
       ? 'ok'

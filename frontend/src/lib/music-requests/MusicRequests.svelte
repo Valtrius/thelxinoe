@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { onDestroy, onMount } from 'svelte';
   import { Bell, Disc3 } from '@lucide/svelte';
   import { api, type User } from '../api';
+  import { pageData } from '../page-data.svelte';
   import { plural } from '../music/library';
   import Button from '../ui/Button.svelte';
   import Notice from '../ui/Notice.svelte';
@@ -21,11 +21,20 @@
     user: User;
     loaded: (count: number) => void;
   } = $props();
-  let requests = $state<MusicRequest[]>([]),
-    busy = $state(false),
-    error = $state('');
-  let generation = 0,
-    active = true;
+  const list = pageData({
+    load: async (_key, signal) => {
+      const { items } = await api<{ items: MusicRequest[] }>(
+        '/acquisition/requests',
+        'GET',
+        undefined,
+        signal,
+      );
+      loaded(items.length);
+      return items;
+    },
+  });
+  const requests = $derived(list.value ?? []);
+  let busy = $state(false);
   const admin = $derived(user.role === 'admin');
 
   // Pending requests one user made for one artist are decided together.
@@ -50,43 +59,26 @@
     };
   });
 
-  export async function load() {
-    const version = ++generation;
-    try {
-      const result = await api<{ items: MusicRequest[] }>(
-        '/acquisition/requests',
-      );
-      if (!active || version !== generation) return;
-      requests = result.items;
-      error = '';
-      loaded(requests.length);
-    } catch (caught) {
-      if (active && version === generation) error = String(caught);
-    }
-  }
-  async function act(list: MusicRequest[], action: string) {
+  export const load = () => list.refresh();
+  async function act(decided: MusicRequest[], action: string) {
     busy = true;
-    error = '';
+    list.error = '';
     let failure = '';
     try {
-      for (const request of list)
+      for (const request of decided)
         await api(`/acquisition/requests/${request.id}`, 'POST', { action });
     } catch (caught) {
       failure = String(caught);
     }
     // The list shows what the decisions before a failure did.
     await load();
-    if (failure) error = failure;
+    if (failure) list.error = failure;
     busy = false;
   }
   const name = (request: MusicRequest) =>
     request.target === 'artist'
       ? (request.artist ?? request.title)
       : request.title;
-  onMount(() => void load());
-  onDestroy(() => {
-    active = false;
-  });
 </script>
 
 {#snippet actions(request: MusicRequest, quiet: boolean)}<div
@@ -132,7 +124,7 @@
       ><Disc3 size={20} /></span
     >{/if}{/snippet}
 
-{#if error}<Notice variant="error" role="alert">{error}</Notice>{/if}
+{#if list.error}<Notice variant="error" role="alert">{list.error}</Notice>{/if}
 {#if requests.length}<section class="grid gap-3" aria-label="Music requests">
     <h3 class="mt-4 text-xs font-semibold text-muted">Music</h3>
     {#each sorted.groups as group (group[0].id)}{@const albums = group.filter(

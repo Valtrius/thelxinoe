@@ -9,6 +9,8 @@ export default defineConfig({
   plugins: [svelte(), tailwind(), offlinePage(), serviceWorker()],
   define: { __THELXINOE_API_VERSION__: JSON.stringify(apiVersion()) },
   resolve: {
+    // Vitest would otherwise load Svelte's server build, where effects never run.
+    conditions: process.env.VITEST ? ['browser'] : undefined,
     alias: {
       // jassub's requestVideoFrameCallback polyfill is GPL-3.0.
       'rvfc-polyfill': fileURLToPath(
@@ -42,5 +44,8 @@ export default defineConfig({
     },
   },
   // responsive.test.ts reads app.css, which Vitest otherwise replaces with an empty module.
-  test: { include: ['src/**/*.test.ts'], css: { include: /app\.css/ } },
+  test: {
+    include: ['src/**/*.test.ts'],
+    css: { include: /app\.css/ },
+  },
 });

@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { onDestroy, onMount } from 'svelte';
   import {
     ArrowRight,
     ChevronDown,
@@ -8,6 +7,7 @@
     LibraryBig,
     Plus,
   } from '@lucide/svelte';
+  import { pageData } from '../page-data.svelte';
   import { api, type User } from '../api';
   import { plural } from '../music/library';
   import Button from '../ui/Button.svelte';
@@ -30,7 +30,6 @@
     type Album,
     type Artist,
     type MusicSearch,
-    type MusicService,
   } from './types';
   let {
     user,
@@ -45,127 +44,80 @@
     settings: () => void;
     openArtist: (id: string) => void;
   } = $props();
-  type Feed = {
-    id: string;
-    label: string;
-    items: Album[];
-    loading: boolean;
-    error: string;
-  };
-  const feed = (id: string, label: string): Feed => ({
+  const lidarrRead = pageData({ load: () => lidarr() });
+  const service = $derived(lidarrRead.value);
+  const feeds = [
+    { id: 'missing', label: 'More from your artists' },
+    { id: 'similar', label: 'Similar artists' },
+    { id: 'trending', label: 'Trending this week' },
+  ].map(({ id, label }) => ({
     id,
     label,
-    items: [],
-    loading: true,
-    error: '',
-  });
-  let service = $state<MusicService | null>(null),
-    loading = $state(true),
-    error = $state(''),
-    feeds = $state<Feed[]>([
-      feed('missing', 'More from your artists'),
-      feed('similar', 'Similar artists'),
-      feed('trending', 'Trending this week'),
-    ]),
-    result = $state<MusicSearch | null>(null),
+    read: pageData({
+      key: () =>
+        service?.ready
+          ? scoped(`/acquisition/music/feeds/${id}`, service)
+          : null,
+      load: (path, signal) =>
+        api<{ items: Album[]; artist?: { name: string } | null }>(
+          path,
+          'GET',
+          undefined,
+          signal,
+        ),
+    }),
+  }));
+  const term = $derived(query.trim());
+  // The term searched for, which waits for the typing to pause.
+  let asked = $state(''),
     excludedOpen = $state(false),
     busy = $state<string | null>(null),
+    failure = $state(''),
     sheet = $state<Album | null>(null);
-  let searchTimer: ReturnType<typeof setTimeout>,
-    generation = 0,
-    active = true;
-  const term = $derived(query.trim());
+  const searchable = $derived(!!service?.ready && term.length >= 2);
+  $effect(() => {
+    const next = searchable ? term : '';
+    const timer = setTimeout(() => (asked = next), 300);
+    return () => clearTimeout(timer);
+  });
+  const search = pageData({
+    key: () =>
+      asked && asked === term && service
+        ? scoped(
+            `/acquisition/music/search?term=${encodeURIComponent(asked)}`,
+            service,
+          )
+        : null,
+    load: async (path, signal) => {
+      const found = await api<MusicSearch>(path, 'GET', undefined, signal);
+      excludedOpen = false;
+      return found;
+    },
+  });
+  const result = $derived(search.current);
+  $effect(() => {
+    searching =
+      searchable && !search.error && (asked !== term || search.loading);
+  });
+  const error = $derived(failure || lidarrRead.error || search.error);
   const lists = () => [
-    ...feeds.map((feed) => feed.items),
+    ...feeds.map(({ read }) => read.value?.items ?? []),
     ...(result ? [result.albums, result.matches, result.excluded] : []),
   ];
-
-  async function load() {
-    loading = true;
-    error = '';
-    try {
-      const found = await lidarr();
-      if (active) service = found;
-    } catch (caught) {
-      if (active) error = String(caught);
-    } finally {
-      if (active) loading = false;
-    }
-    if (service?.ready) for (const feed of feeds) void loadFeed(feed);
-  }
-  async function loadFeed(feed: Feed) {
-    if (!service) return;
-    feed.loading = true;
-    feed.error = '';
-    try {
-      const { items, artist } = await api<{
-        items: Album[];
-        artist?: { name: string } | null;
-      }>(scoped(`/acquisition/music/feeds/${feed.id}`, service));
-      if (!active) return;
-      feed.items = items;
-      if (artist) feed.label = `Similar to ${artist.name}`;
-    } catch (caught) {
-      if (active) feed.error = String(caught);
-    } finally {
-      if (active) feed.loading = false;
-    }
-  }
-  async function search() {
-    const version = ++generation;
-    if (!service?.ready || term.length < 2) {
-      result = null;
-      searching = false;
-      return;
-    }
-    searching = true;
-    error = '';
-    try {
-      const found = await api<MusicSearch>(
-        scoped(
-          `/acquisition/music/search?term=${encodeURIComponent(term)}`,
-          service,
-        ),
-      );
-      if (active && version === generation) {
-        result = found;
-        excludedOpen = false;
-      }
-    } catch (caught) {
-      if (active && version === generation) error = String(caught);
-    } finally {
-      if (active && version === generation) searching = false;
-    }
-  }
-  $effect(() => {
-    void term;
-    void service;
-    clearTimeout(searchTimer);
-    generation++;
-    result = null;
-    searching = !!service?.ready && term.length >= 2;
-    searchTimer = setTimeout(() => void search(), 300);
-  });
   async function request(album: Album) {
     if (!service) return;
     busy = album.external_id;
-    error = '';
+    failure = '';
     try {
       const receipt = await requestMusic(service, album.external_id);
       // The album can appear in several rows and in the results.
       markRequested(lists(), album.external_id, receipt);
     } catch (caught) {
-      error = String(caught);
+      failure = String(caught);
     } finally {
       busy = null;
     }
   }
-  onMount(() => void load());
-  onDestroy(() => {
-    active = false;
-    generation++;
-    clearTimeout(searchTimer);
-  });
 </script>
 
 {#snippet card(album: Album, sizes: string)}<AlbumCard
@@ -238,10 +190,13 @@
     >{error}<Button
       variant="ghost"
       size="sm"
-      onclick={() => void (service ? search() : load())}>Try again</Button
+      onclick={() => {
+        failure = '';
+        void (service ? search : lidarrRead).refresh();
+      }}>Try again</Button
     ></Notice
   >{/if}
-{#if loading}<MediaSkeleton
+{#if lidarrRead.loading && !service}<MediaSkeleton
     label="Loading music"
     heading={feeds[0].label}
     layout="poster-row"
@@ -378,22 +333,24 @@
     </div>{/if}
 {:else}
   <div class="grid gap-7">
-    {#each feeds as feed (feed.id)}{#if feed.items.length}<MediaRow
-          label={feed.label}
-          >{#each feed.items as album (album.external_id)}{@render card(
+    {#each feeds as { id, label: name, read } (id)}{@const label = read.value
+        ?.artist
+        ? `Similar to ${read.value.artist.name}`
+        : name}{#if read.value?.items.length}<MediaRow {label}
+          >{#each read.value.items as album (album.external_id)}{@render card(
               album,
               rowCardSizes,
             )}{/each}</MediaRow
-        >{:else if feed.loading}<MediaSkeleton
-          label={`Loading ${feed.label}`}
-          heading={feed.label}
+        >{:else if read.loading}<MediaSkeleton
+          label={`Loading ${label}`}
+          heading={label}
           layout="poster-row"
           shape="square"
           count={6}
-        />{:else if feed.error}<Notice variant="error"
-          ><strong>{feed.label}</strong>
-          <p>{feed.error}</p>
-          <Button variant="ghost" size="sm" onclick={() => void loadFeed(feed)}
+        />{:else if read.error}<Notice variant="error"
+          ><strong>{label}</strong>
+          <p>{read.error}</p>
+          <Button variant="ghost" size="sm" onclick={() => void read.refresh()}
             >Try again</Button
           ></Notice
         >{/if}{/each}

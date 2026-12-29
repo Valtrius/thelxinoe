@@ -1,11 +1,8 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
   import { formatTimestamp } from './display.svelte';
   import { LoaderCircle } from '@lucide/svelte';
   import { api } from './api';
-  import { RefreshTask } from './refresh-task';
-  import { inBackground } from './page-readiness';
-  import { isServerUpdateInterruption } from './server-updates';
+  import { pageData } from './page-data.svelte';
   import Button from './ui/Button.svelte';
   import LoadingSpinner from './ui/LoadingSpinner.svelte';
   import SettingsCard from './ui/SettingsCard.svelte';
@@ -49,33 +46,29 @@
       checked_at: number;
     }[];
   };
-  let data = $state<Dashboard | null>(null),
-    error = $state(''),
-    busy = $state(false);
   type Device = { id: string; user: string; name: string; transport: string };
-  let devices = $state<Device[] | null>(null);
+  // Measuring the server's folders can take seconds, so the page shows
+  // without the overview.
+  const overview = pageData({
+    load: (_key, signal) =>
+      api<Dashboard>('/admin/operations', 'GET', undefined, signal),
+    every: 30_000,
+    background: true,
+  });
+  const connected = pageData({
+    load: (_key, signal) =>
+      api<{ items: Device[] }>('/admin/devices', 'GET', undefined, signal),
+    every: 30_000,
+  });
+  const data = $derived(overview.value);
+  const devices = $derived(connected.value?.items);
+  const busy = $derived(overview.loading || connected.loading);
+  let failure = $state('');
+  const error = $derived(failure || overview.error || connected.error);
   async function load() {
-    if (busy) return;
-    busy = true;
-    try {
-      // Measuring the server's folders can take seconds, so the page shows
-      // without the overview and each card fills in when its data arrives.
-      await Promise.all([
-        inBackground(() => api<Dashboard>('/admin/operations')).then(
-          (dashboard) => (data = dashboard),
-        ),
-        api<{ items: Device[] }>('/admin/devices').then(
-          (connected) => (devices = connected.items),
-        ),
-      ]);
-      error = '';
-    } catch (e) {
-      if (!isServerUpdateInterruption(e)) error = String(e);
-    } finally {
-      busy = false;
-    }
+    failure = '';
+    await Promise.all([overview.refresh(), connected.refresh()]);
   }
-  onMount(() => new RefreshTask(load, 30_000).start());
   const size = (n: number) => `${(n / 1024 ** 3).toFixed(2)} GB`;
   async function diagnostics() {
     try {
@@ -90,7 +83,7 @@
       link.click();
       setTimeout(() => URL.revokeObjectURL(link.href), 1000);
     } catch (e) {
-      error = String(e);
+      failure = String(e);
     }
   }
 </script>
@@ -253,7 +246,7 @@
             await api(`/auth/sessions/${device.id}`, 'DELETE');
             await load();
           } catch (e) {
-            error = String(e);
+            failure = String(e);
           }
         }}>Revoke access</Button
       >
