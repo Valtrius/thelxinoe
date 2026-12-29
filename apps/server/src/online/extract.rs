@@ -156,13 +156,21 @@ pub(super) fn arguments(bundle: &tools::OnlineSnapshot, id: &str, family: Family
     );
     args
 }
+/// YouTube can refuse an address the media while still answering its extraction.
+const MEDIA_FORBIDDEN: &str = "unable to download video data: http error 403";
 pub(super) fn failure(stderr: &[u8]) -> &'static str {
     let text = String::from_utf8_lossy(stderr).to_ascii_lowercase();
     // YouTube's bot check also asks to sign in, and its rate limit calls the video
     // unavailable, but both reject the network.
-    if ["not a bot", "captcha", "try again later", "http error 429"]
-        .iter()
-        .any(|s| text.contains(s))
+    if [
+        "not a bot",
+        "captcha",
+        "try again later",
+        "http error 429",
+        MEDIA_FORBIDDEN,
+    ]
+    .iter()
+    .any(|s| text.contains(s))
     {
         "network_blocked"
     } else if [
@@ -195,11 +203,12 @@ pub(super) fn failure(stderr: &[u8]) -> &'static str {
 /// The kind of failure for the server log, as yt-dlp's own words can carry URLs and tokens.
 pub(super) fn cause(stderr: &[u8]) -> &'static str {
     let failure = failure(stderr);
-    if failure != "extraction_failed" {
-        return failure;
-    }
     let text = String::from_utf8_lossy(stderr).to_ascii_lowercase();
-    if text.contains("timed out") {
+    if text.contains(MEDIA_FORBIDDEN) {
+        "media_forbidden"
+    } else if failure != "extraction_failed" {
+        failure
+    } else if text.contains("timed out") {
         "timeout"
     } else if [
         "unable to connect",
@@ -226,6 +235,10 @@ mod tests {
             (
                 "ERROR: Sign in to confirm you're not a bot",
                 "network_blocked",
+            ),
+            (
+                "ERROR: unable to download video data: HTTP Error 403: Forbidden",
+                "media_forbidden",
             ),
             (
                 "ERROR: Unable to download API page: The read operation timed out",
@@ -263,6 +276,14 @@ mod tests {
         assert_eq!(
             failure(b"ERROR: unable to download video data: HTTP Error 429: Too Many Requests"),
             "network_blocked"
+        );
+        assert_eq!(
+            failure(b"ERROR: unable to download video data: HTTP Error 403: Forbidden"),
+            "network_blocked"
+        );
+        assert_eq!(
+            failure(b"ERROR: Unable to download API page: HTTP Error 403: Forbidden"),
+            "extraction_failed"
         );
         assert_eq!(failure(b"ERROR: Video unavailable"), "unavailable");
         assert_eq!(
