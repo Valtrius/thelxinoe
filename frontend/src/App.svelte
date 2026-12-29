@@ -10,11 +10,7 @@
   import Recovery from './lib/Recovery.svelte';
   import DesktopApproval from './lib/DesktopApproval.svelte';
   import AuthVerification from './lib/AuthVerification.svelte';
-  import {
-    cancelVerification,
-    errorMessage,
-    type AuthOptions,
-  } from './lib/authentication';
+  import { cancelVerification, type AuthOptions } from './lib/authentication';
   import { statsClass } from './lib/ui/styles';
   import { onMount, tick, untrack } from 'svelte';
   import { SvelteMap, SvelteURL } from 'svelte/reactivity';
@@ -192,6 +188,7 @@
     changeServer,
     serverUrl,
     clientApi,
+    errorMessage,
   } from './lib/api';
   let loading = $state(true),
     setup = $state(false),

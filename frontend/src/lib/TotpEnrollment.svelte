@@ -1,12 +1,8 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte';
   import { Check, Copy } from '@lucide/svelte';
-  import { api, ApiError, desktop } from './api';
-  import {
-    type TotpSetup,
-    errorMessage,
-    withVerification,
-  } from './authentication';
+  import { api, ApiError, desktop, errorMessage } from './api';
+  import { type TotpSetup, withVerification } from './authentication';
   import { copyText } from './clipboard';
   import Modal from './ui/Modal.svelte';
   import QrCode from './ui/QrCode.svelte';

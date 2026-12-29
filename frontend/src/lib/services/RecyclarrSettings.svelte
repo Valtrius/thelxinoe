@@ -1,8 +1,6 @@
 <script lang="ts">
-  import { revisions } from '../server-events.svelte';
-  import { untrack } from 'svelte';
   import { api } from '../api';
-  import { LatestRequest } from '../latest-request';
+  import { pageData } from '../page-data.svelte';
   import RecyclarrConfiguration from './RecyclarrConfiguration.svelte';
   import AutoSaveForm from '../ui/AutoSaveForm.svelte';
   import FormField from '../ui/FormField.svelte';
@@ -16,29 +14,24 @@
     runs: { id: string; state: string; error: string | null }[];
     timezone: string;
   };
-  let snapshot = $state<Snapshot | null>(null),
-    error = $state(''),
-    loadError = $state(''),
+  let error = $state(''),
     busy = $state(false),
     loaded = $state(false),
     schedule = $state({ paused: false, hour: 4 });
   let feedbackRun = '';
-  const requests = new LatestRequest();
-  async function refresh() {
-    const current = requests.begin();
-    try {
-      const next = await api<Snapshot>('/admin/recyclarr');
-      if (!current()) return;
-      snapshot = next;
-      loadError = '';
-      if (!loaded && snapshot.settings) {
-        schedule = {
-          paused: snapshot.settings.paused,
-          hour: snapshot.settings.hour,
-        };
+  const recyclarr = pageData({
+    load: async (_key, signal) => {
+      const next = await api<Snapshot>(
+        '/admin/recyclarr',
+        'GET',
+        undefined,
+        signal,
+      );
+      if (!loaded && next.settings) {
+        schedule = { paused: next.settings.paused, hour: next.settings.hour };
         loaded = true;
       }
-      const run = snapshot.runs.find((run) => run.id === feedbackRun);
+      const run = next.runs.find((run) => run.id === feedbackRun);
       if (run && !['queued', 'running', 'retrying'].includes(run.state)) {
         busy = false;
         feedbackRun = '';
@@ -48,10 +41,12 @@
             ? ''
             : 'Sync did not finish. Retry the sync.');
       }
-    } catch (caught) {
-      if (current()) loadError = String(caught);
-    }
-  }
+      return next;
+    },
+    // Run, configuration and stack events bump it.
+    stale: 'settings',
+  });
+  const snapshot = $derived(recyclarr.value);
   async function sync() {
     busy = true;
     error = '';
@@ -62,18 +57,12 @@
         {},
       );
       feedbackRun = queued.id;
-      await refresh();
+      await recyclarr.refresh();
     } catch (caught) {
       busy = false;
       error = String(caught);
     }
   }
-  // Run, configuration and stack events bump the settings revision.
-  $effect(() => {
-    void revisions.settings;
-    untrack(() => void refresh());
-    return () => requests.invalidate();
-  });
 </script>
 
 <section
@@ -86,8 +75,8 @@
       >Sync now</Button
     >
   </div>
-  {#if error || loadError}<Notice tone="danger" role="alert"
-      >{error || loadError}</Notice
+  {#if error || recyclarr.error}<Notice tone="danger" role="alert"
+      >{error || recyclarr.error}</Notice
     >{/if}
   {#if loaded && snapshot?.settings}
     <RecyclarrConfiguration provisionId={snapshot.settings.provision_id} />
@@ -97,7 +86,7 @@
       class="grid gap-3"
       onsave={async (value) => {
         await api('/admin/recyclarr/schedule', 'POST', value);
-        await refresh();
+        await recyclarr.refresh();
       }}
       onRevert={(value) => {
         schedule = value;

@@ -4,17 +4,12 @@
     captureScrollAnchor,
     restoreScrollAnchor,
   } from '../../../scroll-anchor';
-  import { LatestRequest } from '../../../latest-request';
+  import { pageList } from '../../../page-list.svelte';
   import { tick, untrack } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
   import { Copy, ExternalLink, Play, RefreshCw, X } from '@lucide/svelte';
   import { api, normalizeError, rememberStreams } from '../../api';
-  import {
-    keepTwitchFeed,
-    readTwitchFeed,
-    twitchPageSize,
-  } from '../../feed-reads';
-  import { inBackground } from '../../../page-readiness';
+  import { twitchFeedKey, twitchPageSize, twitchPart } from '../../feed-reads';
   import { createCardGridWheelHandler } from '../../../card-grid-wheel';
   import { scaleCardScope } from '../../../card-grid-zoom';
   import { createLayoutMotion } from '../../../layout-motion';
@@ -68,14 +63,36 @@
     onCardColumnsChange: (columns: number) => void;
   } = $props();
 
-  let streams = $state<TwitchLiveStream[]>([]);
-  let total = $state(0);
-  let reading = $state(false);
-  let extending = $state(false);
-  let extendingFailed = $state(false);
-  let loading = $state(true);
+  const feed = pageList<TwitchLiveStream>({
+    key: () => (account ? twitchFeedKey : null),
+    part: (_key, limit, offset) => twitchPart(limit, offset),
+    id: (stream) => stream.streamId,
+    size: twitchPageSize,
+    cache: 'twitch',
+    motion: {
+      commit: async (apply, { live }) => {
+        const anchor = live
+          ? captureScrollAnchor(feedScroll, 'data-stream-id')
+          : null;
+        const layoutSnapshot = layoutMotion.capture();
+        apply();
+        rememberStreams(feed.items);
+        await tick();
+        restoreScrollAnchor(feedScroll, 'data-stream-id', anchor);
+        layoutMotion.play(layoutSnapshot);
+      },
+    },
+  });
+  const streams = $derived(feed.items);
+  const loading = $derived(feed.loading && !streams.length);
   let connecting = $state(false);
-  let error = $state<AppError | null>(null);
+  // What the last action failed with.
+  let failure = $state<AppError | null>(null);
+  const error = $derived.by(() => {
+    if (failure) return failure;
+    const message = feed.error || feed.extendError;
+    return message ? normalizeError(message) : null;
+  });
   let channelInput = $state('');
   let launchingChannel = $state(false);
   let lastSyncErrorFingerprint = $state<string | null>(null);
@@ -88,8 +105,6 @@
     return layoutMotion.connect(node);
   }
   const pendingChannelLogins = new SvelteSet<string>();
-  const requests = new LatestRequest();
-  let latest = () => false;
   const activeChannelLogins = $derived(
     new Set(activeMedia.map((media) => media.id.toLowerCase())),
   );
@@ -113,13 +128,6 @@
         return 'Twitch sign-in failed';
     }
   });
-  const snapshotKey = $derived(account?.externalUserId ?? 'disconnected');
-
-  $effect(() => {
-    const requestKey = snapshotKey;
-    untrack(() => void load(requestKey));
-  });
-
   $effect(() => {
     const revision = dataRevision;
     if (observedDataRevision === null) {
@@ -128,8 +136,7 @@
     }
     if (revision === observedDataRevision) return;
     observedDataRevision = revision;
-    const requestKey = snapshotKey;
-    untrack(() => void load(requestKey, true));
+    untrack(() => void feed.refresh());
   });
 
   $effect(() => {
@@ -157,7 +164,10 @@
         message: error.message,
         detail: error.technical,
         actionLabel: 'Retry snapshot',
-        onAction: load,
+        onAction: () => {
+          failure = null;
+          void feed.refresh();
+        },
         durationMs: null,
       });
     } else {
@@ -189,91 +199,15 @@
     });
   });
 
-  async function load(requestKey = snapshotKey, preserveScroll = false) {
-    const current = requests.begin();
-    latest = current;
-    reading = false;
-    if (!account) {
-      streams = [];
-      loading = false;
-      return;
-    }
-    const anchor = preserveScroll
-      ? captureScrollAnchor(feedScroll, 'data-stream-id')
-      : null;
-    loading = streams.length === 0;
-    reading = true;
-    extendingFailed = false;
-    error = null;
-    try {
-      await readTwitchFeed(
-        async (next) => {
-          if (requestKey !== snapshotKey || !current()) return;
-          const layoutSnapshot = layoutMotion.capture();
-          rememberStreams(next.streams);
-          ({ streams, total } = next);
-          loading = false;
-          await tick();
-          if (!current()) return;
-          restoreScrollAnchor(feedScroll, 'data-stream-id', anchor);
-          layoutMotion.play(layoutSnapshot);
-        },
-        streams.length,
-        preserveScroll ? 0 : 30_000,
-      );
-    } catch (caught) {
-      if (current()) error = normalizeError(caught);
-    } finally {
-      if (current()) loading = reading = false;
-    }
-  }
-
-  async function more() {
-    if (reading || extending || streams.length >= total) return;
-    extending = true;
-    const current = latest;
-    try {
-      const next = await inBackground(() =>
-        api.twitchStreams(twitchPageSize, streams.length),
-      );
-      if (!current()) return;
-      const known = new Set(streams.map((stream) => stream.streamId));
-      const added = next.streams.filter(
-        (stream) => !known.has(stream.streamId),
-      );
-      streams = [...streams, ...added];
-      // A page with nothing new ends the list until it is read again.
-      total = added.length ? next.total : streams.length;
-      keepTwitchFeed({ streams, total });
-    } catch (caught) {
-      if (current()) {
-        extendingFailed = true;
-        error = normalizeError(caught);
-      }
-    } finally {
-      extending = false;
-    }
-  }
-  function nearEnd(node: HTMLElement) {
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) void more();
-      },
-      { root: node.closest('[data-feed-scroll]'), rootMargin: '150% 0px' },
-    );
-    observer.observe(node);
-    return { destroy: () => observer.disconnect() };
-  }
-
   async function connect() {
     if (connecting) return;
     connecting = true;
-    error = null;
+    failure = null;
     try {
       onAuthStarted(await api.startTwitchAuth());
     } catch (caught) {
-      error = normalizeError(caught);
-      if (error.category === 'authentication') onAccountChanged();
+      failure = normalizeError(caught);
+      if (failure.category === 'authentication') onAccountChanged();
     } finally {
       connecting = false;
     }
@@ -284,17 +218,17 @@
     try {
       await api.cancelTwitchAuth(authState.operationId);
     } catch (caught) {
-      error = normalizeError(caught);
+      failure = normalizeError(caught);
     }
   }
 
   async function sync() {
-    error = null;
+    failure = null;
     try {
       await api.syncTwitch();
     } catch (caught) {
-      error = normalizeError(caught);
-      if (error.category === 'authentication') onAccountChanged();
+      failure = normalizeError(caught);
+      if (failure.category === 'authentication') onAccountChanged();
     }
   }
 
@@ -306,7 +240,7 @@
     try {
       await api.launchTwitch(stream.login);
     } catch (caught) {
-      error = normalizeError(caught);
+      failure = normalizeError(caught);
     } finally {
       pendingChannelLogins.delete(login);
     }
@@ -340,7 +274,7 @@
     try {
       await navigator.clipboard.writeText(twitchUrl(stream.login));
     } catch (caught) {
-      error = normalizeError(caught);
+      failure = normalizeError(caught);
     }
   }
 
@@ -348,7 +282,7 @@
     try {
       await api.openExternal(url);
     } catch (caught) {
-      error = normalizeError(caught);
+      failure = normalizeError(caught);
     }
   }
 
@@ -561,9 +495,7 @@
           {/each}
         </section>
         <!-- Mounted again after each page, so a list still short of the screen keeps loading. -->
-        {#if streams.length < total && !reading && !extending && !extendingFailed}<div
-            use:nearEnd
-          ></div>{/if}
+        {#if feed.extendable}<div {@attach feed.nearEnd}></div>{/if}
       </div>
     {/if}
   </div>

@@ -1,7 +1,5 @@
 <script lang="ts">
   import { ChevronRight } from '@lucide/svelte';
-  import { revisions } from './server-events.svelte';
-  import { onDestroy, onMount, untrack } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
   import { api, type Job, type JobPage } from './api';
   import { auditDays } from './audit-events';
@@ -19,9 +17,7 @@
     jobTarget,
     jobTrigger,
   } from './jobs';
-  import { LatestRequest } from './latest-request';
-  import { RefreshTask } from './refresh-task';
-  import { isServerUpdateInterruption } from './server-updates';
+  import { pageData } from './page-data.svelte';
   import Notice from './ui/Notice.svelte';
   import Button from './ui/Button.svelte';
   import ContentSkeleton from './ui/ContentSkeleton.svelte';
@@ -58,21 +54,47 @@
   let kind = $state('');
   let shown = $state<Job['state'] | ''>('');
   let showAutomatic = $state(false);
-  let result = $state<JobPage | null>(null);
   let totals = $state<JobPage['totals'] | null>(null);
-  // The state `result` was read for, which `shown` is ahead of during a read.
-  let appliedState = $state<Job['state'] | ''>('');
-  let error = $state('');
   let loadingOlder = $state(false);
   let limit: number | undefined;
   let since: number | undefined;
-  // The filters `result` answers. A read of any others replaces the rows.
-  let shownQuery: string | undefined;
   let now = $state(Date.now() / 1000);
   const expanded = new SvelteSet<string>();
 
   const filters = $derived({ kind, state: shown, showAutomatic });
-  const query = $derived(jobsQuery(filters));
+  const jobs = pageData<JobPage & Pick<typeof filters, 'state'>>({
+    key: () => jobsQuery(filters),
+    load: async (_key, signal, listed) => {
+      if (!listed) limit = since = undefined;
+      const { state } = filters;
+      const search = jobsQuery(filters, { limit, since });
+      const page = await api<JobPage>(
+        search ? `/admin/jobs?${search}` : '/admin/jobs',
+        'GET',
+        undefined,
+        signal,
+      );
+      totals = page.totals;
+      // New jobs add to the older ones someone loaded instead of pushing them off the list.
+      if (limit) since = page.items.at(-1)?.created_at ?? since;
+      return { ...page, state };
+    },
+    stale: 'settings',
+    every: 30_000,
+    motion: {
+      hold: () => motion.hold(),
+      release: () => motion.release(),
+      commit: (apply, { live }) =>
+        motion.commit(
+          () => {
+            apply();
+            now = Date.now() / 1000;
+          },
+          { live: live && !loadingOlder },
+        ),
+    },
+  });
+  const result = $derived(jobs.value);
   const stateChoices = $derived([
     {
       value: '' as const,
@@ -98,7 +120,7 @@
     return result?.items.filter((job) => !pinned.has(job.id)) ?? [];
   });
   const days = $derived(auditDays(history, display.timezone));
-  const hasOlder = $derived(!!result && hasOlderJobs(result, appliedState));
+  const hasOlder = $derived(!!result && hasOlderJobs(result, result.state));
   const clock = $derived(
     dateFormat('en', {
       hour: display.timeFormat === '12h' ? 'numeric' : '2-digit',
@@ -109,83 +131,16 @@
     }),
   );
 
-  const requests = new LatestRequest();
-  async function load(signal: AbortSignal) {
-    const latest = requests.begin();
-    const requested = shown;
-    const requestedQuery = query;
-    const replacing = requestedQuery !== shownQuery;
-    try {
-      const search = jobsQuery(filters, { limit, since });
-      const page = await api<JobPage>(
-        search ? `/admin/jobs?${search}` : '/admin/jobs',
-        'GET',
-        undefined,
-        signal,
-      );
-      if (!latest()) return;
-      await motion.commit(
-        () => {
-          result = page;
-          totals = page.totals;
-          appliedState = requested;
-          shownQuery = requestedQuery;
-          // New jobs add to the older ones someone loaded instead of pushing them off the list.
-          if (limit) since = page.items.at(-1)?.created_at ?? since;
-          now = Date.now() / 1000;
-          error = '';
-        },
-        { live: !replacing && !loadingOlder },
-      );
-    } catch (caught) {
-      if (!latest() || isServerUpdateInterruption(caught)) return;
-      await motion.commit(() => {
-        // Rows that do not match the filters cannot stay on show.
-        if (replacing) {
-          result = null;
-          shownQuery = undefined;
-        }
-        error = String(caught);
-      });
-    }
-  }
   async function loadOlder() {
     if (!result) return;
     limit = result.items.length + jobPageSize;
     loadingOlder = true;
     try {
-      await reads.refresh();
+      await jobs.refresh();
     } finally {
       loadingOlder = false;
     }
   }
-
-  const reads = new RefreshTask(load, 30_000);
-  onMount(() => {
-    motion.hold();
-    return reads.start(false);
-  });
-  onDestroy(() => requests.invalidate());
-  let loadedQuery: string | undefined;
-  $effect(() => {
-    void revisions.settings;
-    const next = query;
-    untrack(() => {
-      if (loadedQuery === next) {
-        void reads.refresh();
-        return;
-      }
-      if (loadedQuery !== undefined) {
-        requests.invalidate();
-        motion.hold();
-        limit = undefined;
-        since = undefined;
-        loadingOlder = false;
-      }
-      loadedQuery = next;
-      void reads.restart();
-    });
-  });
 
   const running = $derived(inProgress.some((job) => job.state === 'running'));
   $effect(() => {
@@ -203,7 +158,7 @@
       (item) => item.target === 'jobs' && item.resource === job.id,
     );
     await Promise.all(entries.map((entry) => acknowledgeAttention(entry)));
-    await reads.refresh();
+    await jobs.refresh();
   }
   function details(job: Job) {
     const started = job.started_at;
@@ -391,13 +346,13 @@
     >
   </div>
   <RowMotionBody {motion} loaded={!!result} class="divide-y divide-line">
-    {#if error}
+    {#if jobs.error}
       <div class={cardBlockClass} data-motion-row="error">
-        <Notice variant="error" role="alert" class="mb-0">{error}</Notice>
+        <Notice variant="error" role="alert" class="mb-0">{jobs.error}</Notice>
       </div>
     {/if}
     {#if !result}
-      {#if motion.stale && !error}
+      {#if motion.stale && !jobs.error}
         <div class={cardBlockClass}>
           <ContentSkeleton label="Loading background jobs" />
         </div>
@@ -455,7 +410,7 @@
           {#each day.rows as job (job.id)}{@render row(job, false)}{/each}
         {/each}
       </table>
-    {:else if !error}
+    {:else if !jobs.error}
       <p
         class="m-0 {cardBlockClass} text-xs text-muted"
         role="status"

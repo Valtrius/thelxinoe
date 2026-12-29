@@ -56,7 +56,9 @@ export class RefreshTask {
     this.timer = undefined;
     if (!this.started || this.stopped || document.hidden || this.running)
       return;
-    this.timer = setTimeout(this.poll, this.delay());
+    const delay = this.delay();
+    // A timer cannot wait forever: it would fire at once.
+    if (delay !== Infinity) this.timer = setTimeout(this.poll, delay);
   }
 
   private poll = () => {

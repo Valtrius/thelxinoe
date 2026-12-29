@@ -3,8 +3,8 @@
   import Notice from './ui/Notice.svelte';
   import FormField from './ui/FormField.svelte';
   import { formControlClass } from './ui/styles';
-  import { api } from './api';
-  import { errorMessage, withVerification } from './authentication';
+  import { api, errorMessage } from './api';
+  import { withVerification } from './authentication';
   import { captureSession } from './session';
   import Button from './ui/Button.svelte';
   import SettingsCard from './ui/SettingsCard.svelte';

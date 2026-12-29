@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
   import type { User } from '../api';
+  import { pageData } from '../page-data.svelte';
   import { appearance, updateAppearance } from '../appearance';
   import { createCardGridWheelHandler } from '../card-grid-wheel';
   import { scaleYoutubeMediaScope } from '../card-grid-zoom';
@@ -8,7 +8,7 @@
   import { readRoute, type AppRoute } from '../navigation';
   import type { MediaChoice } from '../playback';
   import { compactViewport } from '../responsive';
-  import { loadItem, type CatalogItem } from '../title/catalog';
+  import { loadItem } from '../title/catalog';
   import Button from '../ui/Button.svelte';
   import Notice from '../ui/Notice.svelte';
   import ContentSkeleton from '../ui/ContentSkeleton.svelte';
@@ -41,37 +41,24 @@
     settings: route.settings,
   });
   // An artist or album page reads its item; a track opens its album.
-  let item = $state<CatalogItem | null>(null),
-    artistName = $state(''),
-    focus = $state<string | undefined>(),
-    error = $state(''),
-    attempt = $state(0);
-  $effect(() => {
-    const id = route.item;
-    void attempt;
-    untrack(() => {
-      item = null;
-      error = '';
-      artistName = '';
-      focus = undefined;
-      if (id) void open(id);
-    });
-  });
-  async function open(id: string) {
-    try {
-      let found = await loadItem(id);
-      if (route.item !== id) return;
-      if (found.kind === 'track' && found.parent_id) {
-        focus = found.id;
-        found = await loadItem(found.parent_id);
+  const opened = pageData({
+    key: () => route.item ?? null,
+    load: async (id) => {
+      let item = await loadItem(id),
+        focus: string | undefined;
+      if (item.kind === 'track' && item.parent_id) {
+        focus = item.id;
+        item = await loadItem(item.parent_id);
       }
-      if (found.kind === 'album' && found.parent_id)
-        artistName = (await loadItem(found.parent_id)).title;
-      if (route.item === id) item = found;
-    } catch (e) {
-      if (route.item === id) error = String(e);
-    }
-  }
+      const artistName =
+        item.kind === 'album' && item.parent_id
+          ? (await loadItem(item.parent_id)).title
+          : '';
+      return { item, focus, artistName };
+    },
+  });
+  const item = $derived(opened.current?.item);
+  const artistName = $derived(opened.current?.artistName ?? '');
   // The page this one was opened from, if it was opened inside the app.
   const opener = $derived.by(() => {
     void route;
@@ -127,9 +114,11 @@
       {play}
       {openArtist}
       {openAlbum}
-    />{:else if error}<Notice variant="error" role="alert"
-      >{error}<Button variant="ghost" size="sm" onclick={() => attempt++}
-        >Reload</Button
+    />{:else if opened.error}<Notice variant="error" role="alert"
+      >{opened.error}<Button
+        variant="ghost"
+        size="sm"
+        onclick={() => void opened.refresh()}>Reload</Button
       ></Notice
     >{:else if !item}<ContentSkeleton
       label="Loading details"
@@ -146,7 +135,7 @@
         {artistName}
         {admin}
         {play}
-        {focus}
+        focus={opened.current?.focus}
         openArtist={item.parent_id
           ? () => openArtist(item!.parent_id!)
           : undefined}

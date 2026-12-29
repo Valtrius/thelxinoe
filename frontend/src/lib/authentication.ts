@@ -18,13 +18,6 @@ export type TotpSetup = {
   period: number;
   algorithm: string;
 };
-/** Readable message for a failed request, including network failures. */
-export function errorMessage(caught: unknown) {
-  if (caught instanceof ApiError) return caught.message;
-  if (caught instanceof TypeError)
-    return "Couldn't reach the server. Check your connection and try again.";
-  return caught instanceof Error ? caught.message : String(caught);
-}
 /** Whether passkeys can be used from this page; browsers bind them to the server's hostname. */
 export function passkeysHere(options: AuthOptions | null) {
   return (

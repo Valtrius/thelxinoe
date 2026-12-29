@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { onDestroy, onMount } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
   import {
     ArrowRight,
@@ -9,7 +8,7 @@
   } from '@lucide/svelte';
   import { api } from './api';
   import { withVerification } from './authentication';
-  import { LatestRequest } from './latest-request';
+  import { pageData } from './page-data.svelte';
   import { formatClock } from './providers/utils';
   import SettingsCard from './ui/SettingsCard.svelte';
   import SettingRow from './ui/SettingRow.svelte';
@@ -94,9 +93,20 @@
   };
 
   const ids = $props.id();
-  const requests = new LatestRequest();
-  let overview = $state<Overview | null>(null),
-    error = $state(''),
+  const read = pageData({
+    load: async (_key, signal) => {
+      const value = await api<Overview>(
+        '/admin/jellyfin-import',
+        'GET',
+        undefined,
+        signal,
+      );
+      if (value.server && !value.last) void choose();
+      return value;
+    },
+  });
+  const overview = $derived(read.value);
+  let failure = $state(''),
     busy = $state(false),
     url = $state(''),
     apiKey = $state('');
@@ -110,6 +120,7 @@
     showMissing = $state(false);
   const excluded = new SvelteSet<string>();
 
+  const error = $derived(failure || read.error);
   const step = $derived(
     !overview
       ? 'loading'
@@ -206,24 +217,10 @@
       : [],
   );
 
-  async function load() {
-    const current = requests.begin();
-    try {
-      const value = await api<Overview>('/admin/jellyfin-import');
-      if (!current()) return;
-      overview = value;
-      if (value.server && !value.last) void choose();
-    } catch (caught) {
-      if (current()) error = String(caught);
-    }
-  }
-  onMount(() => void load());
-  onDestroy(() => requests.invalidate());
-
   // Jellyfin's accounts and counts are read again each time; choices already made stay.
   async function choose() {
     choosing = true;
-    error = '';
+    failure = '';
     try {
       const value = await api<{
         accounts: Account[];
@@ -238,16 +235,16 @@
       );
       accounts = value.accounts;
     } catch (caught) {
-      error = String(caught);
+      failure = String(caught);
     }
   }
   async function act(action: () => Promise<void>) {
     busy = true;
-    error = '';
+    failure = '';
     try {
       await action();
     } catch (caught) {
-      error = String(caught);
+      failure = String(caught);
     } finally {
       busy = false;
     }
@@ -359,7 +356,7 @@
           });
           if (!connected) return;
           apiKey = '';
-          await load();
+          await read.refresh();
         });
       }}
     >
@@ -420,7 +417,7 @@
             preview = null;
             accounts = null;
             choosing = false;
-            await load();
+            await read.refresh();
           })}>Forget</Button
       >
     {/snippet}
@@ -550,7 +547,7 @@
           !(wanted.watched || wanted.resume || wanted.favorites)}
         onclick={async () => {
           previewing = true;
-          error = '';
+          failure = '';
           try {
             const value = await api<Report>(
               '/admin/jellyfin-import/preview',
@@ -561,7 +558,7 @@
             showMissing = false;
             preview = value;
           } catch (caught) {
-            error = String(caught);
+            failure = String(caught);
           } finally {
             previewing = false;
           }
@@ -638,7 +635,7 @@
             preview = null;
             choosing = false;
             showMissing = false;
-            await load();
+            await read.refresh();
           })}>Import</Button
       >
     {/snippet}

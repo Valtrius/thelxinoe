@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { api, ApiError, type User } from './api';
-  import { errorMessage, withVerification } from './authentication';
+  import { api, ApiError, type User, errorMessage } from './api';
+  import { withVerification } from './authentication';
   import { formatTime } from './display.svelte';
   import Button from './ui/Button.svelte';
   import FormField from './ui/FormField.svelte';

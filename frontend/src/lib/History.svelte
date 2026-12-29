@@ -2,7 +2,7 @@
   import Notice from './ui/Notice.svelte';
   import SectionHeading from './ui/SectionHeading.svelte';
   import { Cog, UserX } from '@lucide/svelte';
-  import { onDestroy, untrack } from 'svelte';
+  import { untrack } from 'svelte';
   import { SvelteURLSearchParams } from 'svelte/reactivity';
   import { api, type User } from './api';
   import {
@@ -14,7 +14,7 @@
   } from './audit-events';
   import { dateFormat } from './intl';
   import { display } from './display.svelte';
-  import { LatestRequest } from './latest-request';
+  import { pageData } from './page-data.svelte';
   import { time } from './playback';
   import type { StatisticsPlatform, StatisticsRange } from './statistics/types';
   import Button from './ui/Button.svelte';
@@ -78,40 +78,40 @@
   let auditGroup = $state<AuditCategory | ''>('');
   let actors = $state<NonNullable<Result['actors']>>([]);
   let actions = $state<string[]>([]);
-  let result = $state<Result | null>(null),
-    error = $state(''),
-    busy = $state(false);
-  // The scope `result` was read for, which `scope` is ahead of during a read.
-  let appliedScope = $state('mine');
-  // The list `result` answers. A read of any other replaces the rows.
-  let shownList: string | undefined;
+  const history = pageData<Result & { scope: string }>({
+    key: () =>
+      JSON.stringify([
+        audit,
+        scope,
+        range,
+        platform,
+        auditUser,
+        auditAction,
+        auditGroup,
+      ]),
+    load: (_key, signal) => read(signal),
+    motion,
+  });
+  const result = $derived(history.value);
+  const appliedScope = $derived(result?.scope ?? 'mine');
+  let extending = $state(false);
+  const busy = $derived(history.loading || extending);
   const groups = $derived(auditActionGroups(actions));
   const days = $derived(
     audit ? auditDays(result?.items ?? [], display.timezone) : [],
   );
   const hasRows = $derived((result?.items.length ?? 0) > 0);
-  const requests = new LatestRequest();
-  let reading: AbortController | undefined;
-  onDestroy(() => {
-    requests.invalidate();
-    reading?.abort();
-  });
+  let away = false;
   $effect(() => {
-    void [audit, scope, range, platform, auditUser, auditAction, auditGroup];
-    if (active) untrack(() => void load());
+    if (active && away) untrack(() => void history.refresh());
+    away = !active;
   });
   function selectGroup(group: AuditCategory | '') {
     auditGroup = group;
     if (group && auditAction && auditCategory(auditAction) !== group)
       auditAction = '';
   }
-  async function load({ more = false } = {}) {
-    reading?.abort();
-    const { signal } = (reading = new AbortController());
-    const current = requests.begin();
-    const selectedScope: string = scope;
-    busy = true;
-    if (!more) motion.hold();
+  async function read(signal?: AbortSignal, before?: number | string) {
     const query = new SvelteURLSearchParams();
     if (!audit) {
       query.set('range', range);
@@ -129,55 +129,41 @@
           : '');
       if (filter) query.set('action', filter);
     }
-    const administrative =
-      !audit && user.role === 'admin' && selectedScope !== 'mine';
-    if (administrative && selectedScope !== 'all')
-      query.set('user', selectedScope);
+    const administrative = !audit && user.role === 'admin' && scope !== 'mine';
+    if (administrative && scope !== 'all') query.set('user', scope);
+    if (before) query.set('before', String(before));
     const path = audit
       ? '/admin/audit'
       : administrative
         ? '/admin/history'
         : '/me/history';
-    const list = `${path}?${query}`;
-    const replacing = list !== shownList;
-    if (more && result?.next_before)
-      query.set('before', String(result.next_before));
+    const applied: string = scope;
+    const response = await api<Result>(
+      `${path}?${query}`,
+      'GET',
+      undefined,
+      signal,
+    );
+    actors = response.actors ?? actors;
+    actions = response.actions ?? actions;
+    return { ...response, scope: applied };
+  }
+  async function loadOlder() {
+    const shown = history.value;
+    if (busy || !shown?.next_before) return;
+    extending = true;
+    // A read that started meanwhile replaces these rows.
+    const superseded = () => history.loading || history.value !== shown;
     try {
-      const response = await api<Result>(
-        `${path}?${query}`,
-        'GET',
-        undefined,
-        signal,
+      const older = await read(undefined, shown.next_before);
+      if (superseded()) return;
+      await motion.commit(() =>
+        history.set({ ...older, items: [...shown.items, ...older.items] }),
       );
-      if (current())
-        await motion.commit(
-          () => {
-            actors = response.actors ?? actors;
-            actions = response.actions ?? actions;
-            appliedScope = selectedScope;
-            shownList = list;
-            error = '';
-            result = more
-              ? {
-                  ...response,
-                  items: [...(result?.items ?? []), ...response.items],
-                }
-              : response;
-          },
-          { live: !replacing && !more },
-        );
-    } catch (e) {
-      if (current())
-        await motion.commit(() => {
-          // Rows that do not match the filters cannot stay on show.
-          if (replacing) {
-            result = null;
-            shownList = undefined;
-          }
-          error = String(e);
-        });
+    } catch (caught) {
+      if (!superseded()) history.error = String(caught);
     } finally {
-      if (current()) busy = false;
+      extending = false;
     }
   }
   function date(value?: number) {
@@ -391,7 +377,7 @@
         />
       </div>
     {/if}
-  {:else if !hasRows && !error}
+  {:else if !hasRows && !history.error}
     <p
       class={['text-muted', audit && `m-0 ${cardBlockClass} text-xs`]}
       role="status"
@@ -404,8 +390,10 @@
   {/if}
 {/snippet}
 
-{#if error}<Notice role="alert" variant="error" class={audit ? 'mb-0' : ''}
-    >{error}</Notice
+{#if history.error}<Notice
+    role="alert"
+    variant="error"
+    class={audit ? 'mb-0' : ''}>{history.error}</Notice
   >{/if}
 {#if audit}
   <SettingsCard
@@ -416,8 +404,8 @@
       <Button
         variant="secondary"
         size="form"
-        disabled={motion.stale}
-        onclick={() => void load()}>Refresh</Button
+        disabled={history.loading}
+        onclick={history.refresh}>Refresh</Button
       >
     {/snippet}
     {@render auditFilters()}
@@ -433,8 +421,7 @@
             size="form"
             class={quietDisabledClass}
             disabled={busy}
-            onclick={() => void load({ more: true })}
-            >Load older activity</Button
+            onclick={() => void loadOlder()}>Load older activity</Button
           >
         </div>
       {/if}
@@ -447,8 +434,8 @@
       <Button
         variant="secondary"
         size="form"
-        disabled={motion.stale}
-        onclick={() => void load()}>Refresh</Button
+        disabled={history.loading}
+        onclick={history.refresh}>Refresh</Button
       >
     </SectionHeading>
     <RowMotionBody {motion} loaded={!!result}>
@@ -544,8 +531,7 @@
             size="form"
             class={quietDisabledClass}
             disabled={busy}
-            onclick={() => void load({ more: true })}
-            >Load older activity</Button
+            onclick={() => void loadOlder()}>Load older activity</Button
           >
         </div>
       {/if}

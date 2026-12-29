@@ -3,9 +3,7 @@
   import { twMerge } from 'tailwind-merge';
   import { sources, completionDetails } from './helpers';
   import { statisticsPlatformMetrics } from './helpers';
-  import { LatestRequest } from '../latest-request';
-  import { RefreshTask } from '../refresh-task';
-  import { untrack } from 'svelte';
+  import { pageData } from '../page-data.svelte';
   import { SvelteURLSearchParams } from 'svelte/reactivity';
   import { CalendarDays, Clock3, Eye, RefreshCw, Timer } from '@lucide/svelte';
   import { api, type User } from '../api';
@@ -39,7 +37,6 @@
     }) => void;
   } = $props();
   let scope = $state('mine');
-  let users = $state<User[]>([]);
 
   const ranges: { value: StatisticsRange; label: string }[] = [
     { value: '7d', label: '7D' },
@@ -59,12 +56,6 @@
 
   let range = $state<StatisticsRange>('30d');
   let platform = $state<StatisticsPlatform>('all');
-  let overview = $state<StatisticsOverview | null>(null);
-  let error = $state<string | null>(null);
-  let loading = $state(true);
-  let refreshing = $state(false);
-  const requests = new LatestRequest();
-  let reads: RefreshTask;
   const channelListKey = $derived(`${range}:${platform}:${scope}:${user.id}`);
   $effect(() => {
     range = ranges.some((item) => item.value === filters.range)
@@ -78,6 +69,45 @@
   function publishFilters() {
     filtersChanged({ range, platform, scope });
   }
+
+  // Reconnecting reads the providers again; only a change in which are enabled
+  // changes the statistics.
+  const enabledProviders = $derived(
+    `${$providers.youtube}:${$providers.twitch}:${$providers.kick}`,
+  );
+  const statistics = pageData({
+    key: () =>
+      JSON.stringify([
+        range,
+        platform,
+        scope,
+        user.id,
+        user.role,
+        display.timezone,
+        enabledProviders,
+      ]),
+    load: (_key, signal) => {
+      const query = new SvelteURLSearchParams({ range, platform });
+      const administrative = user.role === 'admin' && scope !== 'mine';
+      if (administrative && scope !== 'all') query.set('user', scope);
+      return api<StatisticsOverview>(
+        `${administrative ? '/admin' : '/me'}/statistics?${query}`,
+        'GET',
+        undefined,
+        signal,
+      );
+    },
+    every: 30_000,
+  });
+  const people = pageData({
+    key: () => (user.role === 'admin' ? '/users' : null),
+    load: (path, signal) =>
+      api<{ items: User[] }>(path, 'GET', undefined, signal),
+    every: 30_000,
+  });
+  const users = $derived(people.value?.items ?? []);
+  const overview = $derived(statistics.current ?? null);
+  const loading = $derived(statistics.loading);
 
   const platformMetrics = $derived(statisticsPlatformMetrics(overview));
   const platformGraphSources = $derived(
@@ -124,77 +154,6 @@
     void $providers;
     if (!providerEnabled(platform)) platform = 'all';
   });
-  // Reconnecting reads the providers again; only a change in which are enabled
-  // changes the statistics.
-  const enabledProviders = $derived(
-    `${$providers.youtube}:${$providers.twitch}:${$providers.kick}`,
-  );
-  $effect(() => {
-    const selection = [
-      range,
-      platform,
-      scope,
-      user.id,
-      user.role,
-      display.timezone,
-      enabledProviders,
-    ];
-    void selection;
-    const task = new RefreshTask(() => loadOverview(overview !== null), 30_000);
-    reads = task;
-    untrack(() => {
-      overview = null;
-      loading = true;
-      task.start();
-    });
-    return () => {
-      task.stop();
-      requests.invalidate();
-    };
-  });
-
-  async function loadOverview(
-    background = false,
-    requestedRange = range,
-    requestedPlatform = platform,
-  ) {
-    const current = requests.begin();
-    if (background) refreshing = true;
-    else {
-      loading = true;
-      overview = null;
-    }
-    error = null;
-    try {
-      const query = new SvelteURLSearchParams({
-        range: requestedRange,
-        platform: requestedPlatform,
-      });
-      const administrative = user.role === 'admin' && scope !== 'mine';
-      if (administrative && scope !== 'all') query.set('user', scope);
-      const [loaded, listed] = await Promise.all([
-        api<StatisticsOverview>(
-          `${administrative ? '/admin' : '/me'}/statistics?${query}`,
-        ),
-        user.role === 'admin'
-          ? api<{ items: User[] }>('/users')
-          : Promise.resolve(null),
-      ]);
-      if (current()) {
-        overview = loaded;
-        users = listed?.items ?? [];
-      }
-    } catch (caught) {
-      if (current())
-        error = caught instanceof Error ? caught.message : String(caught);
-    } finally {
-      if (current()) {
-        loading = false;
-        refreshing = false;
-      }
-    }
-  }
-
   function contentSummary() {
     if (!overview) return { label: 'Media consumed', value: '—' };
     if (platform === 'twitch' || platform === 'kick') {
@@ -278,26 +237,26 @@
       variant="ghost"
       aria-label="Refresh statistics"
       title="Refresh statistics"
-      disabled={refreshing}
-      onclick={() => void reads.refresh()}
+      disabled={loading && !!overview}
+      onclick={() => void statistics.refresh()}
       ><RefreshCw
-        class={`size-4 ${refreshing ? 'animate-spin' : ''}`}
+        class={`size-4 ${loading && overview ? 'animate-spin' : ''}`}
       /></Button
     >
   </div>
 
-  {#if error}
+  {#if statistics.error}
     <section
       data-sidebar-resize="xy"
       class="panel border border-danger bg-surface p-4"
     >
       <p class={[eyebrowTextClass, 'm-0 text-danger']}>STATISTICS / ERROR</p>
       <div class="mt-2 flex flex-wrap items-center justify-between gap-3">
-        <p class="text-sm text-muted" role="alert">{error}</p>
+        <p class="text-sm text-muted" role="alert">{statistics.error}</p>
         <Button
           size="sm"
           variant="secondary"
-          onclick={() => void reads.refresh()}>Retry</Button
+          onclick={() => void statistics.refresh()}>Retry</Button
         >
       </div>
     </section>

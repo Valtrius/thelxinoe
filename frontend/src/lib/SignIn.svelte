@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy, untrack } from 'svelte';
-  import { api, ApiError, desktop, type User } from './api';
+  import { api, ApiError, desktop, type User, errorMessage } from './api';
   import {
     type AuthOptions,
     type LoginResponse,
@@ -9,7 +9,6 @@
     oidcSignIn,
     nativeBrowserSignIn,
     openAuthenticationBrowser,
-    errorMessage,
   } from './authentication';
   import FormField from './ui/FormField.svelte';
   import Button from './ui/Button.svelte';

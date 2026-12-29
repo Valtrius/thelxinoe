@@ -61,6 +61,13 @@ export class ApiError extends Error {
     return this.message;
   }
 }
+/** Readable message for a failed request, including network failures. */
+export function errorMessage(caught: unknown) {
+  if (caught instanceof ApiError) return caught.message;
+  if (caught instanceof TypeError)
+    return "Couldn't reach the server. Check your connection and try again.";
+  return caught instanceof Error ? caught.message : String(caught);
+}
 export function serverUrl(): string {
   return desktop ? desktopServer : '';
 }

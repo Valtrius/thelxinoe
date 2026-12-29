@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { onDestroy, onMount } from 'svelte';
   import { ArrowRight } from '@lucide/svelte';
   import { api } from '../api';
+  import { pageData } from '../page-data.svelte';
   import { inBackground } from '../page-readiness';
   import { showToast } from '../providers/toasts';
   import Button from '../ui/Button.svelte';
@@ -15,7 +15,6 @@
     scoped,
     type Album,
     type ArtistView,
-    type MusicService,
   } from './types';
   let {
     id,
@@ -25,30 +24,35 @@
     id: string;
     discography: () => void;
   } = $props();
-  let service = $state<MusicService | null>(null),
-    albums = $state<Album[]>([]),
-    busy = $state<string | null>(null),
+  let busy = $state<string | null>(null),
     sheet = $state<Album | null>(null);
-  let active = true;
-
   // The library page neither waits for it nor needs it: a missing Lidarr or MusicBrainz
   // only hides the row.
-  async function load() {
-    try {
-      const found = await inBackground(lidarr);
-      if (!active || !found?.ready) return;
+  const gaps = pageData({
+    key: () => id,
+    load: async (artist, signal) => {
+      const service = await lidarr();
+      if (!service?.ready) return null;
       const view = await inBackground(() =>
         api<ArtistView>(
-          scoped(`/acquisition/music/artists/${encodeURIComponent(id)}`, found),
+          scoped(
+            `/acquisition/music/artists/${encodeURIComponent(artist)}`,
+            service,
+          ),
+          'GET',
+          undefined,
+          signal,
         ),
       );
-      if (!active) return;
-      service = found;
-      albums = view.albums.filter((album) => !album.in_library);
-    } catch {
-      // Nothing to add to the page.
-    }
-  }
+      return {
+        service,
+        albums: view.albums.filter((album) => !album.in_library),
+      };
+    },
+    background: true,
+  });
+  const service = $derived(gaps.value?.service);
+  const albums = $derived(gaps.value?.albums ?? []);
   async function request(album: Album) {
     if (!service) return;
     busy = album.external_id;
@@ -69,8 +73,6 @@
       busy = null;
     }
   }
-  onMount(() => void load());
-  onDestroy(() => (active = false));
 </script>
 
 {#if service && albums.length}<MediaRow label="Not in your library"

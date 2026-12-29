@@ -1,8 +1,6 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
   import { Play, Shuffle } from '@lucide/svelte';
-  import { revisions } from '../server-events.svelte';
-  import { navigationCache } from '../navigation-cache';
+  import { pageData } from '../page-data.svelte';
   import { activity, byMedia } from '../activity';
   import {
     attention,
@@ -54,49 +52,21 @@
       ? artist.metadata.musicbrainz_artist_id
       : '',
   );
-  let albums = $state<MusicItem[] | null>(null),
-    error = $state(''),
-    newest = $state(true),
+  let newest = $state(true),
     starting = $state<'play' | 'shuffle' | null>(null);
-  const path = $derived(
-    catalogQuery({
-      parent: artist.id,
-      sort: 'year',
-      order: newest ? 'desc' : 'asc',
-      brief: 'true',
-    }),
-  );
-  function load() {
-    const current = path;
-    error = '';
-    navigationCache
-      .read(
-        'catalog',
-        current,
-        () => listAll(current),
-        (items) => {
-          if (path === current) albums = items;
-        },
-      )
-      .catch((e) => {
-        if (path === current) error = String(e);
-      });
-  }
-  $effect(() => {
-    void path;
-    untrack(load);
+  const discography = pageData({
+    key: () =>
+      catalogQuery({
+        parent: artist.id,
+        sort: 'year',
+        order: newest ? 'desc' : 'asc',
+        brief: 'true',
+      }),
+    load: (path) => listAll(path),
+    stale: 'catalog',
+    cache: 'catalog',
   });
-  let observedRevision: number | undefined;
-  $effect(() => {
-    const next = revisions.catalog;
-    untrack(() => {
-      if (observedRevision !== undefined && observedRevision !== next) {
-        navigationCache.invalidate('catalog');
-        load();
-      }
-      observedRevision = next;
-    });
-  });
+  const albums = $derived(discography.value);
   const tracks = $derived(
     albums?.reduce((sum, album) => sum + (album.track_count ?? 0), 0) ?? 0,
   );
@@ -217,7 +187,7 @@
               id={artist.id}
               kind="artist"
               title={artist.title}
-              changed={load}
+              changed={discography.refresh}
             />{/if}
         </div>
       </div>
@@ -245,7 +215,8 @@
           >{/each}
       </div>
     </div>
-    {#if error}<Notice variant="error" role="alert">{error}</Notice
+    {#if discography.error}<Notice variant="error" role="alert"
+        >{discography.error}</Notice
       >{:else if !albums}<MediaSkeleton
         label="Loading albums"
         shape="square"
