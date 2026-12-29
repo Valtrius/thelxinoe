@@ -39,10 +39,14 @@ impl Error {
             Failure::Unanswered | Failure::Unavailable | Failure::Contended
         )
     }
-    fn unanswered() -> Self {
+    fn unanswered(lost: Lost) -> Self {
         Self {
             failure: Failure::Unanswered,
-            message: "Thelxinoe can't reach its Docker controller; check that the controller container is running".into(),
+            message: match lost {
+                Lost::Unreachable => "Thelxinoe can't reach its Docker controller; check that the controller container is running",
+                Lost::Late => "The Docker controller took too long to answer; the system may be busy",
+            }
+            .into(),
         }
     }
     fn replied(status: StatusCode, text: &str) -> Self {
@@ -114,7 +118,7 @@ pub(crate) async fn docker(state: &AppState, path: &str) -> Result<Value> {
     exchange(state, &format!("docker/{path}"), None, EVIDENCE).await
 }
 const OPERATION: Duration = Duration::from_secs(900);
-const EVIDENCE: Duration = Duration::from_secs(12);
+const EVIDENCE: Duration = Duration::from_secs(30);
 const REPLY_LIMIT: usize = 16 * 1024 * 1024;
 
 async fn exchange(
@@ -129,9 +133,13 @@ async fn exchange(
     let scripted = None;
     let reply = match scripted {
         Some(reply) => reply,
-        None => socket(state, path, body, timeout).await,
+        None => match socket(state, path, body, timeout).await {
+            // A busy disk can hold Docker's answer back; asking for evidence again is harmless.
+            Err(Lost::Late) if timeout == EVIDENCE => socket(state, path, None, timeout).await,
+            reply => reply,
+        },
     };
-    let (status, bytes) = reply.ok_or_else(Error::unanswered)?;
+    let (status, bytes) = reply.map_err(Error::unanswered)?;
     if !status.is_success() {
         tracing::warn!(
             path,
@@ -148,8 +156,23 @@ async fn exchange(
         message: "The Docker controller returned an invalid response".into(),
     })
 }
-/// The status and body of one HTTP exchange, or nothing when no whole reply arrived.
-type Reply = Option<(StatusCode, Vec<u8>)>;
+/// Why no whole reply arrived.
+#[derive(Clone, Copy, Debug)]
+enum Lost {
+    Unreachable,
+    Late,
+}
+impl From<reqwest::Error> for Lost {
+    fn from(error: reqwest::Error) -> Self {
+        if error.is_timeout() {
+            Self::Late
+        } else {
+            Self::Unreachable
+        }
+    }
+}
+/// The status and body of one HTTP exchange.
+type Reply = std::result::Result<(StatusCode, Vec<u8>), Lost>;
 
 #[cfg(unix)]
 async fn socket(state: &AppState, path: &str, body: Option<Value>, timeout: Duration) -> Reply {
@@ -158,27 +181,26 @@ async fn socket(state: &AppState, path: &str, body: Option<Value>, timeout: Dura
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(timeout)
-        .build()
-        .ok()?;
+        .build()?;
     let url = format!("http://controller/{path}");
     let request = match body {
         Some(body) => client.post(url).json(&body),
         None => client.get(url),
     };
-    let mut response = request.send().await.ok()?;
+    let mut response = request.send().await?;
     let status = response.status();
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.ok()? {
+    while let Some(chunk) = response.chunk().await? {
         if bytes.len() + chunk.len() > REPLY_LIMIT {
-            return None;
+            return Err(Lost::Unreachable);
         }
         bytes.extend(chunk);
     }
-    Some((status, bytes))
+    Ok((status, bytes))
 }
 #[cfg(not(unix))]
 async fn socket(_: &AppState, _: &str, _: Option<Value>, _: Duration) -> Reply {
-    None
+    Err(Lost::Unreachable)
 }
 
 /// The controller of tests: replies scripted by path, and the bodies posted to it.
@@ -202,7 +224,11 @@ pub(crate) mod scripted {
     pub(super) fn reply(state: &AppState, path: &str, body: Option<&Value>) -> Option<Reply> {
         let stack = path.starts_with("stack");
         if stack && let Ok(failure) = FAILURE.try_with(|failure| *failure) {
-            return Some(failure.map(|(status, text)| (status, text.into())));
+            return Some(
+                failure
+                    .map(|(status, text)| (status, text.into()))
+                    .ok_or(Lost::Unreachable),
+            );
         }
         let path = path.strip_prefix("docker/").unwrap_or(path);
         let mut script = state.managers.docker.lock().unwrap();
@@ -212,16 +238,16 @@ pub(crate) mod scripted {
         let value = script.get(path)?;
         Some(
             if let Some([status, text]) = value["__refusal"].as_array().map(Vec::as_slice) {
-                Some((
+                Ok((
                     StatusCode::from_u16(status.as_u64().unwrap() as u16).unwrap(),
                     text.as_str().unwrap().into(),
                 ))
             } else if value["__lost"] == true {
-                None
+                Err(Lost::Unreachable)
             } else if value.is_null() && !stack {
-                Some((StatusCode::NOT_FOUND, Vec::new()))
+                Ok((StatusCode::NOT_FOUND, Vec::new()))
             } else {
-                Some((StatusCode::OK, value.to_string().into_bytes()))
+                Ok((StatusCode::OK, value.to_string().into_bytes()))
             },
         )
     }
