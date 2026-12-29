@@ -1,6 +1,7 @@
 mod backend;
 mod ipc;
 mod runtime;
+pub use runtime::FIXED_OPTIONS;
 
 use tauri::Manager;
 #[derive(Default)]

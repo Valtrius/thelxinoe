@@ -15,16 +15,14 @@ impl ToolManager {
                 "GitHub update checks are paused until {until}."
             )));
         }
-        // One request per provider; shared by manual and background checks.
-        if state
-            .last_checked
-            .as_deref()
-            .and_then(upstream::timestamp)
-            .is_some_and(|last| now.signed_duration_since(last).num_minutes() < 15)
+        if state.catalog_error.is_none()
+            && state
+                .last_checked
+                .as_deref()
+                .and_then(upstream::timestamp)
+                .is_some_and(|last| now.signed_duration_since(last).num_minutes() < 15)
         {
-            return state
-                .catalog_error
-                .map_or(Ok(()), |e| Err(AppError::validation(e)));
+            return Ok(());
         }
         let checked = now.to_rfc3339();
         let mut github = upstream::Github {
@@ -72,48 +70,37 @@ impl ToolManager {
         error.map_or(Ok(()), |e| Err(AppError::validation(e)))
     }
 
-    pub fn available_updates(&self) -> Vec<ToolUpdate> {
-        let state = self.state();
-        ToolId::ALL
+    pub(super) fn latest(&self, tool: ToolId) -> Option<String> {
+        self.state()
+            .catalog?
+            .packages
             .into_iter()
-            .filter_map(|id| {
-                let p = Self::preference(&state, id);
-                if p.source != ToolSource::Managed
-                    || id.plugin() && !p.enabled
-                    || p.pinned
-                    || p.update_policy != UpdatePolicy::Notify
-                {
-                    return None;
-                }
-                let active = state
-                    .installed
-                    .iter()
-                    .find(|i| Some(&i.package.id) == p.active.as_ref())?;
-                let package = state.catalog.as_ref()?.packages.iter().find(|v| {
-                    v.tool == id && upstream::update_available(v, &p, &state.installed)
-                })?;
-                Some(ToolUpdate {
-                    tool: id,
-                    package_id: package.id.clone(),
-                    version: package.version.clone(),
-                    current_version: active.package.version.clone(),
-                })
-            })
-            .collect()
+            .find(|p| p.tool == tool && p.recommended)
+            .map(|p| p.id)
     }
 
-    pub async fn update(&self, id: &str) -> AppResult<()> {
-        let _operation = self.operations.lock().await;
-        if !self
-            .available_updates()
-            .iter()
-            .any(|update| update.package_id == id)
+    /// Installs the current version of a tool and turns it on.
+    pub async fn install_latest(&self, tool: ToolId) -> AppResult<()> {
+        if self.latest(tool).is_none()
+            && let Err(error) = self.refresh_catalog().await
+            && self.latest(tool).is_none()
         {
-            return Err(AppError::validation(
-                "This update is no longer available under your current tool settings.",
-            ));
+            return Err(error);
         }
-        self.install_locked(id).await
+        let _operation = self.operations.lock().await;
+        let id = self
+            .latest(tool)
+            .ok_or_else(|| AppError::validation("No version is available to install."))?;
+        self.install_locked(&id).await?;
+        if tool.plugin() {
+            self.edit(|state| {
+                if let Some(preference) = state.tools.get_mut(&tool) {
+                    preference.enabled = true;
+                }
+                Ok(())
+            })?;
+        }
+        Ok(())
     }
 
     pub async fn auto_update(&self) {
@@ -147,6 +134,16 @@ impl ToolManager {
         }
     }
 
+    /// Plugins follow the managed MPV that loads them.
+    fn updates_itself(state: &Registry, id: ToolId) -> bool {
+        let tool = Self::preference(state, id);
+        let mpv = Self::preference(state, ToolId::Mpv);
+        tool.source == ToolSource::Managed
+            && (!id.plugin() || tool.enabled)
+            && mpv.source == ToolSource::Managed
+            && mpv.update_policy == UpdatePolicy::Automatic
+    }
+
     pub(super) async fn auto_update_tool(
         &self,
         id: ToolId,
@@ -159,10 +156,7 @@ impl ToolManager {
         if checked.is_none()
             || state.last_checked.as_deref() != checked
             || state.upstream_checked.get(&id).map(String::as_str) != checked
-            || p.source != ToolSource::Managed
-            || id.plugin() && !p.enabled
-            || p.pinned
-            || p.update_policy != UpdatePolicy::Automatic
+            || !Self::updates_itself(&state, id)
         {
             return Ok(());
         }
@@ -180,122 +174,33 @@ impl ToolManager {
 mod tests {
     use super::*;
     use crate::tools::test_support::fake_install;
-    #[tokio::test]
-    async fn notifications_cover_every_managed_tool_and_respect_update_selection() {
-        let directory = tempfile::tempdir().unwrap();
-        let manager = ToolManager::new(directory.path().to_path_buf(), None).unwrap();
-        for tool in ToolId::ALL {
-            let active = format!("{}-old", tool.key());
-            fake_install(&manager, tool, &active);
-            manager.activate(tool, &active).await.unwrap();
-            manager
-                .edit(|state| {
-                    state.tools.get_mut(&tool).unwrap().update_policy = UpdatePolicy::Notify;
-                    let mut package = providers::test_package(tool);
-                    package.id = format!("{}-new", tool.key());
-                    state
-                        .catalog
-                        .get_or_insert_with(Catalog::default)
-                        .packages
-                        .push(package);
-                    Ok(())
-                })
-                .unwrap();
-        }
-        assert_eq!(manager.available_updates().len(), ToolId::ALL.len());
-        let mut preference = manager.state().tools[&ToolId::Mpv].clone();
-        for policy in [UpdatePolicy::Automatic, UpdatePolicy::Manual] {
-            preference.update_policy = policy;
-            manager
-                .set_preference(ToolId::Mpv, preference.clone())
-                .await
-                .unwrap();
-            assert!(
-                !manager
-                    .available_updates()
-                    .iter()
-                    .any(|u| u.tool == ToolId::Mpv)
-            );
-            assert!(manager.update("mpv-new").await.is_err());
-        }
-        preference.update_policy = UpdatePolicy::Notify;
-        preference.pinned = true;
-        manager
-            .set_preference(ToolId::Mpv, preference.clone())
-            .await
-            .unwrap();
-        assert!(manager.update("mpv-new").await.is_err());
-        preference.pinned = false;
-        manager
-            .edit(|state| {
-                state
-                    .tools
-                    .get_mut(&ToolId::Mpv)
-                    .unwrap()
-                    .held_versions
-                    .push("mpv-new".into());
-                Ok(())
-            })
-            .unwrap();
-        manager
-            .set_preference(ToolId::Mpv, preference.clone())
-            .await
-            .unwrap();
-        assert!(
-            !manager
-                .available_updates()
-                .iter()
-                .any(|u| u.tool == ToolId::Mpv)
-        );
-        manager
-            .edit(|state| {
-                state
-                    .tools
-                    .get_mut(&ToolId::Mpv)
-                    .unwrap()
-                    .held_versions
-                    .clear();
-                Ok(())
-            })
-            .unwrap();
-        preference.source = ToolSource::System;
-        manager
-            .set_preference(ToolId::Mpv, preference.clone())
-            .await
-            .unwrap();
-        assert!(
-            !manager
-                .available_updates()
-                .iter()
-                .any(|u| u.tool == ToolId::Mpv)
-        );
-        assert!(manager.update("mpv-new").await.is_err());
-        preference.source = ToolSource::Managed;
-        manager
-            .set_preference(ToolId::Mpv, preference)
-            .await
-            .unwrap();
-        fake_install(&manager, ToolId::Mpv, "mpv-new");
-        manager.update("mpv-new").await.unwrap();
-        let state = manager.state();
-        assert_eq!(state.tools[&ToolId::Mpv].active.as_deref(), Some("mpv-new"));
-        assert_eq!(
-            state.tools[&ToolId::Mpv].previous.as_deref(),
-            Some("mpv-old")
-        );
-        assert!(
-            !manager
-                .available_updates()
-                .iter()
-                .any(|u| u.tool == ToolId::Mpv)
-        );
+    #[test]
+    fn plugins_follow_the_automatic_updates_of_a_managed_mpv() {
+        let managed = |policy, enabled| ToolPreference {
+            source: ToolSource::Managed,
+            update_policy: policy,
+            enabled,
+            ..Default::default()
+        };
+        let updates = |mpv: ToolPreference, plugin: ToolPreference| {
+            let state = Registry {
+                tools: BTreeMap::from([(ToolId::Mpv, mpv), (ToolId::Thumbfast, plugin)]),
+                ..Default::default()
+            };
+            ToolManager::updates_itself(&state, ToolId::Thumbfast)
+        };
+        use UpdatePolicy::{Automatic, Manual};
+        assert!(updates(managed(Automatic, false), managed(Manual, true)));
+        assert!(!updates(managed(Manual, false), managed(Automatic, true)));
+        assert!(!updates(managed(Automatic, false), managed(Manual, false)));
+        assert!(!updates(ToolPreference::default(), managed(Manual, true)));
     }
 
     #[tokio::test]
     async fn automatic_updates_recheck_queued_preference_changes() {
         use std::{future::Future, task::Poll};
 
-        for change in ["pin", "source", "policy", "rollback", "active"] {
+        for change in ["source", "policy", "rollback", "active"] {
             let directory = tempfile::tempdir().unwrap();
             let completed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
             let events = Arc::clone(&completed);
@@ -344,9 +249,8 @@ mod tests {
                 }
                 let mut p = manager.state().tools[&ToolId::Mpv].clone();
                 match change {
-                    "pin" => p.pinned = true,
                     "source" => p.source = ToolSource::System,
-                    "policy" => p.update_policy = UpdatePolicy::Notify,
+                    "policy" => p.update_policy = UpdatePolicy::Manual,
                     _ => unreachable!(),
                 }
                 manager.set_preference(ToolId::Mpv, p).await

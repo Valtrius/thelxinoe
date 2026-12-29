@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { Snippet } from 'svelte';
   import { TriangleAlert, X } from '@lucide/svelte';
   import Button from '../../../ui/Button.svelte';
   import { eyebrowTextClass as eyebrowClass } from '../../../ui/styles';
@@ -12,6 +13,7 @@
     eyebrow = 'CONFIRM / LOCAL DATA',
     busy = false,
     error = '',
+    children,
     onConfirm,
     onCancel,
   }: {
@@ -23,6 +25,7 @@
     eyebrow?: string;
     busy?: boolean;
     error?: string;
+    children?: Snippet;
     onConfirm: () => void;
     onCancel: () => void;
   } = $props();
@@ -64,6 +67,7 @@
           <p id={id + '-description'} class="mt-2 text-sm leading-6 text-muted">
             {message}
           </p>
+          {@render children?.()}
           {#if error}<p class="mt-3 text-sm text-danger" role="alert">
               {error}
             </p>{/if}
@@ -72,6 +76,7 @@
           size="icon"
           variant="ghost"
           aria-label="Close"
+          autofocus
           disabled={busy}
           onclick={onCancel}><X class="size-4" /></Button
         >

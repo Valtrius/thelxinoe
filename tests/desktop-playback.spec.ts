@@ -69,7 +69,7 @@ async function desktopFixture(page: Page) {
           bridge.commands.push(args as Bridge['commands'][number]);
           return;
         }
-        if (command === 'tools_get') return { tools: [], mpv: {} };
+        if (command === 'tools_get') return { tools: [], scripts: [] };
         if (command === 'plugin:app|version') return version;
         if (command === 'desktop_update_status') return null;
         if (command === 'plugin:event|listen') {

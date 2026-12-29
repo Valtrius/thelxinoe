@@ -15,8 +15,7 @@ export interface ToolPreference {
   customPath: string | null;
   active: string | null;
   previous: string | null;
-  pinned: boolean;
-  updatePolicy: 'automatic' | 'notify' | 'manual';
+  updatePolicy: 'automatic' | 'manual';
   channel: string;
   enabled: boolean;
   heldVersions: string[];
@@ -56,10 +55,11 @@ export interface ToolView {
   installed: InstalledPackage[];
   inUse: string[];
 }
-export interface MpvPreferences {
-  source: 'native' | 'managed' | 'directory';
-  directory: string | null;
+export interface MpvScript {
+  name: string;
+  enabled: boolean;
 }
+export type SetupConfiguration = 'keep' | 'new' | 'import';
 export interface ToolOperation {
   tool: ToolId | null;
   packageId: string | null;
@@ -70,23 +70,17 @@ export interface ToolOperation {
 }
 export interface ToolsSnapshot {
   tools: ToolView[];
-  mpv: MpvPreferences;
   operation: ToolOperation;
-  lastChecked: string | null;
   catalogError: string | null;
-  directory: string;
-}
-export interface ToolUpdate {
-  tool: ToolId;
-  packageId: string;
-  version: string;
-  currentVersion: string;
+  scripts: MpvScript[];
+  ownConfiguration: string | null;
+  savedConfiguration: boolean;
+  canUndoImport: boolean;
 }
 export interface ConfigDocument {
   name: string;
   text: string;
   revision: string;
-  hasBackup: boolean;
 }
 export interface MpvOption {
   name: string;
@@ -117,31 +111,29 @@ export const isPlugin = (id: ToolId) =>
 export const toolsApi = {
   get: () => call<ToolsSnapshot>('tools_get'),
   check: (tool: ToolId) => call<void>('tools_check', { tool }),
-  updates: () => call<ToolUpdate[]>('tools_updates'),
-  update: (packageId: string) => call<void>('tools_update', { packageId }),
   preference: (tool: ToolId, preference: ToolPreference) =>
     call<void>('tools_set_preference', { tool, preference }),
-  refresh: () => call<void>('tools_refresh'),
-  install: (packageId: string) => call<void>('tools_install', { packageId }),
+  install: (tool: ToolId) => call<void>('tools_install', { tool }),
   activate: (tool: ToolId, packageId: string) =>
     call<void>('tools_activate', { tool, packageId }),
   rollback: (tool: ToolId) => call<void>('tools_rollback', { tool }),
-  remove: (packageId: string) => call<void>('tools_remove', { packageId }),
   repair: (packageId: string) => call<void>('tools_repair', { packageId }),
-  mpvPreferences: (preferences: MpvPreferences) =>
-    call<void>('mpv_set_preferences', { preferences }),
+  setup: (configuration: SetupConfiguration, directory?: string) =>
+    call<void>('mpv_setup', { configuration, directory }),
   files: () => call<string[]>('mpv_config_files'),
   read: (name: string) => call<ConfigDocument>('mpv_config_read', { name }),
   save: (name: string, text: string, revision: string) =>
     call<ConfigDocument>('mpv_config_save', { name, text, revision }),
-  restore: (name: string, revision: string) =>
-    call<ConfigDocument>('mpv_config_restore', { name, revision }),
   importConfig: (directory: string) =>
     call<void>('mpv_config_import', { directory }),
-  importPlugin: (path: string) => call<void>('mpv_plugin_import', { path }),
-  openConfigurationDirectory: () =>
-    call<void>('mpv_open_configuration_directory'),
-  testConfiguration: (clean: boolean) =>
-    call<string>('mpv_test_configuration', { clean }),
+  undoImport: () => call<void>('mpv_config_undo_import'),
+  addScript: (path: string) => call<void>('mpv_script_add', { path }),
+  enableScript: (name: string, enabled: boolean) =>
+    call<void>('mpv_script_enable', { name, enabled }),
+  deleteScript: (name: string) => call<void>('mpv_script_delete', { name }),
+  deletePluginCopy: (tool: ToolId) =>
+    call<void>('mpv_plugin_copy_delete', { tool }),
+  openDirectory: (scripts: boolean) =>
+    call<void>('mpv_open_configuration_directory', { scripts }),
   schema: () => call<MpvSchema>('mpv_options'),
 };

@@ -3,6 +3,7 @@ import type { ToolPackage, ToolView } from './tools-api';
 import {
   availableToolUpdate,
   executableSelectionKey,
+  previousVersion,
 } from './tools-presentation';
 
 const current: ToolPackage = {
@@ -38,8 +39,7 @@ function tool(): ToolView {
       customPath: null,
       active: current.id,
       previous: null,
-      pinned: false,
-      updatePolicy: 'notify',
+      updatePolicy: 'manual',
       channel: 'stable',
       enabled: true,
       heldVersions: [],
@@ -61,7 +61,7 @@ function tool(): ToolView {
   };
 }
 
-describe('tool inventory summaries', () => {
+describe('tool versions', () => {
   it('respects held versions, release channel, and publication ordering', () => {
     const item = tool();
     expect(availableToolUpdate(item)).toBeDefined();
@@ -73,6 +73,17 @@ describe('tool inventory summaries', () => {
     expect(availableToolUpdate(item)).toBeUndefined();
     item.versions = [{ ...newer, publishedAt: '2025-12-01' }];
     expect(availableToolUpdate(item)).toBeUndefined();
+  });
+
+  it('tells going back from returning to the version left by a rollback', () => {
+    const item = tool();
+    expect(previousVersion(item)).toBeUndefined();
+    item.installed.push({ ...item.installed[0], package: newer });
+    item.preference.previous = newer.id;
+    expect(previousVersion(item)).toEqual({ item: newer, older: false });
+    item.preference.active = newer.id;
+    item.preference.previous = current.id;
+    expect(previousVersion(item)).toEqual({ item: current, older: true });
   });
 
   it('uses the selected managed executable path even before a diagnostic is cached', () => {

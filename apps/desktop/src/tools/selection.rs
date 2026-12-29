@@ -145,6 +145,9 @@ impl ToolManager {
                 ));
             }
             let changed = old.source != p.source || old.custom_path != p.custom_path;
+            if id == ToolId::Mpv && old.source != p.source {
+                s.mpv.source = MpvConfigSource::of(p.source);
+            }
             s.tools.insert(id, p);
             Ok(changed)
         })?;

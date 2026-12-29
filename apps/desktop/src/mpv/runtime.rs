@@ -405,6 +405,20 @@ async fn load(ipc: &mut Ipc, entry: &mut Prepared, title: &str, mode: &str) -> R
     Ok(())
 }
 /// How long one progress report may wait before the next one replaces it.
+/// Options Thelxinoe gives every player, which no configuration can change.
+pub const FIXED_OPTIONS: [(&str, &str); 11] = [
+    ("config", "yes"),
+    ("idle", "yes"),
+    ("keep-open", "no"),
+    ("save-position-on-quit", "no"),
+    ("write-filename-in-watch-later-config", "no"),
+    ("save-watch-history", "no"),
+    ("ytdl", "no"),
+    ("gapless-audio", "yes"),
+    ("prefetch-playlist", "yes"),
+    ("replaygain-clip", "no"),
+    ("msg-level", "all=no"),
+];
 const REPORT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Report progress during playback. A failed or stalled report is repeated by the next
 /// one, so a busy or restarting server never stops MPV; only a session the server no
@@ -493,19 +507,7 @@ async fn run(
         .args(&launch.mpv_args)
         .arg(format!("--scripts-append={}", segment_script.display()))
         .arg(format!("--scripts-append={}", quality_script.display()))
-        .args([
-            "--config=yes",
-            "--idle=yes",
-            "--keep-open=no",
-            "--save-position-on-quit=no",
-            "--write-filename-in-watch-later-config=no",
-            "--save-watch-history=no",
-            "--ytdl=no",
-            "--gapless-audio=yes",
-            "--prefetch-playlist=yes",
-            "--replaygain-clip=no",
-            "--msg-level=all=no",
-        ])
+        .args(FIXED_OPTIONS.map(|(name, value)| format!("--{name}={value}")))
         .arg(format!("--input-ipc-server={address}"))
         .args(if music {
             vec!["--vid=no", "--audio-display=no", "--force-window=no"]

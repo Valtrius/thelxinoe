@@ -31,8 +31,7 @@ function setup() {
           customPath: null,
           active: null,
           previous: null,
-          pinned: false,
-          updatePolicy: 'notify',
+          updatePolicy: 'automatic',
           channel: 'recommended',
           enabled: false,
           heldVersions: [],
@@ -51,7 +50,6 @@ function setup() {
         inUse: [],
       }),
     ),
-    mpv: { source: 'native', directory: null },
     operation: {
       tool: null,
       packageId: null,
@@ -60,9 +58,11 @@ function setup() {
       total: 0,
       error: null,
     },
-    lastChecked: null,
     catalogError: null,
-    directory: 'C:/example/tools',
+    scripts: [],
+    ownConfiguration: null,
+    savedConfiguration: false,
+    canUndoImport: false,
   };
   function save(id: ToolId, preference: ToolPreference) {
     const tool = snapshot.tools.find((item) => item.id === id)!;
@@ -82,10 +82,6 @@ function setup() {
       save(id, preference),
     ),
     check: vi.fn<(id: ToolId) => Promise<void>>().mockResolvedValue(undefined),
-    refresh: vi.fn(async () => {}),
-    mpvPreferences: vi.fn(async (preferences: ToolsSnapshot['mpv']) => {
-      snapshot.mpv = preferences;
-    }),
   };
   const state = createToolsState(api);
   return { state, snapshot, api, save };
@@ -160,8 +156,10 @@ describe('shared tools state', () => {
       customPath: 'C:/example/my-mpv.exe',
     });
     saving.resolve();
-    await Promise.all([automatic, custom]);
+    await automatic;
     expect(api.check).not.toHaveBeenCalled();
+    await custom;
+    expect(api.check).toHaveBeenCalledExactlyOnceWith('mpv');
     expect(get(state).snapshot?.tools[0].preference.source).toBe('custom');
   });
 
@@ -198,22 +196,6 @@ describe('shared tools state', () => {
     await Promise.all([automatic, explicit]);
     expect(api.check).toHaveBeenCalledTimes(1);
     expect(get(state).checking).toEqual([]);
-  });
-
-  it('saves configuration source choices without waiting for MPV detection', async () => {
-    const { state, api } = setup();
-    await state.refresh();
-    const checking = deferred<void>();
-    api.check.mockImplementationOnce(() => checking.promise);
-    const check = state.check('mpv');
-    await state.mpvPreferences({ source: 'managed', directory: null });
-    expect(get(state).snapshot?.mpv.source).toBe('managed');
-    expect(get(state).checking).toEqual(['mpv']);
-    await state.mpvPreferences({ source: 'native', directory: null });
-    expect(get(state).snapshot?.mpv.source).toBe('native');
-    expect(get(state).pending.configuration).toBeUndefined();
-    checking.resolve();
-    await check;
   });
 
   it('flushes an explicit configuration save even after its editor is unmounted', async () => {
@@ -267,7 +249,7 @@ describe('shared tools state', () => {
     await expect(changed).resolves.toBe(true);
     await expect(flushed).resolves.toBe(true);
     expect(get(state).pending.ffmpeg).toBe('Installing...');
-    expect(api.check).not.toHaveBeenCalled();
+    expect(api.check).toHaveBeenCalledExactlyOnceWith('mpv');
     download.resolve();
     await install;
   });
@@ -281,24 +263,24 @@ describe('shared tools state', () => {
       save(id, preference);
     });
     const policy = state.preference('mpv', { updatePolicy: 'manual' });
-    const pin = state.preference('mpv', { pinned: true });
+    const pin = state.preference('mpv', { enabled: true });
     await state.refresh();
     expect(get(state).snapshot?.tools[0].preference).toMatchObject({
       updatePolicy: 'manual',
-      pinned: true,
+      enabled: true,
     });
     first.resolve();
     await Promise.all([policy, pin]);
     expect(api.preference).toHaveBeenLastCalledWith(
       'mpv',
-      expect.objectContaining({ updatePolicy: 'manual', pinned: true }),
+      expect.objectContaining({ updatePolicy: 'manual', enabled: true }),
     );
     expect(get(state).snapshot?.tools[0].diagnostic?.detected).toBe(true);
     expect(get(state).pending.mpv).toBeUndefined();
   });
 
   it.each([
-    { pinned: true },
+    { enabled: true },
     { updatePolicy: 'manual' as const },
     { source: 'system' as const },
     { source: 'custom' as const, customPath: 'C:/example/my-mpv.exe' },
@@ -319,7 +301,7 @@ describe('shared tools state', () => {
       expect(get(state).snapshot?.tools[0].preference).toMatchObject(
         preference,
       );
-      if ('source' in preference && preference.source === 'system')
+      if ('source' in preference)
         expect(api.check).toHaveBeenCalledExactlyOnceWith('mpv');
       else expect(api.check).not.toHaveBeenCalled();
       download.resolve();
@@ -338,14 +320,14 @@ describe('shared tools state', () => {
       save(id, preference);
     });
     const install = state.run('mpv', () => download.promise, 'Installing...');
-    const first = state.preference('mpv', { pinned: true });
+    const first = state.preference('mpv', { enabled: true });
     const second = state.preference('mpv', { updatePolicy: 'manual' });
     await vi.waitFor(() => expect(api.preference).toHaveBeenCalledTimes(1));
     download.resolve();
     await install;
     expect(get(state).pending.mpv).toBe('Saving...');
     expect(get(state).snapshot?.tools[0].preference).toMatchObject({
-      pinned: true,
+      enabled: true,
       updatePolicy: 'manual',
     });
     let closed = false;
@@ -360,7 +342,7 @@ describe('shared tools state', () => {
     expect(api.preference).toHaveBeenLastCalledWith(
       'mpv',
       expect.objectContaining({
-        pinned: true,
+        enabled: true,
         updatePolicy: 'manual',
       }),
     );
@@ -373,14 +355,14 @@ describe('shared tools state', () => {
     const download = deferred<void>();
     const install = state.run('mpv', () => download.promise, 'Installing...');
     api.preference.mockRejectedValueOnce(new Error('Preference write failed'));
-    await expect(state.preference('mpv', { pinned: true })).resolves.toBe(
+    await expect(state.preference('mpv', { enabled: true })).resolves.toBe(
       false,
     );
-    expect(get(state).snapshot?.tools[0].preference.pinned).toBe(false);
+    expect(get(state).snapshot?.tools[0].preference.enabled).toBe(false);
     download.resolve();
     await install;
     expect(get(state).errors.mpv).toBe('Preference write failed');
-    await state.preference('mpv', { pinned: true });
+    await state.preference('mpv', { enabled: true });
     expect(get(state).errors.mpv).toBeFalsy();
   });
 
@@ -393,7 +375,7 @@ describe('shared tools state', () => {
       await saving.promise;
       save(id, preference);
     });
-    const first = state.preference('mpv', { pinned: true });
+    const first = state.preference('mpv', { enabled: true });
     const action = vi.fn(() => download.promise);
     const install = state.run('mpv', action, 'Installing...');
     await vi.waitFor(() => expect(api.preference).toHaveBeenCalledTimes(1));
@@ -419,7 +401,7 @@ describe('shared tools state', () => {
       save(id, preference);
     });
     const install = state.run('mpv', () => download.promise, 'Installing...');
-    const changed = state.preference('mpv', { pinned: true });
+    const changed = state.preference('mpv', { enabled: true });
     let settled = false;
     const waiting = state.settle('mpv').then((success) => {
       settled = success;
@@ -444,7 +426,11 @@ describe('shared tools state', () => {
           ? deno.promise
           : Promise.resolve(),
     );
-    const checks = state.checkAll();
+    const checks = Promise.all(
+      (['mpv', 'ytdlp', 'streamlink', 'ffmpeg', 'deno'] as const).map((id) =>
+        state.check(id),
+      ),
+    );
     expect(get(state).checking).toHaveLength(5);
     await vi.waitFor(() =>
       expect(get(state).checking).toEqual(['mpv', 'deno']),
@@ -464,10 +450,10 @@ describe('shared tools state', () => {
     const delayed = deferred<ToolsSnapshot>();
     api.get.mockImplementationOnce(() => delayed.promise);
     const reload = state.refresh();
-    const change = state.preference('mpv', { pinned: true });
+    const change = state.preference('mpv', { enabled: true });
     await vi.waitFor(() => expect(api.preference).toHaveBeenCalledTimes(1));
     delayed.resolve(old);
     await Promise.all([reload, change]);
-    expect(get(state).snapshot?.tools[0].preference.pinned).toBe(true);
+    expect(get(state).snapshot?.tools[0].preference.enabled).toBe(true);
   });
 });

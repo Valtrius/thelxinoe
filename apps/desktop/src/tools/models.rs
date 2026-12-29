@@ -42,7 +42,7 @@ pub enum ToolSource {
 pub enum UpdatePolicy {
     #[default]
     Automatic,
-    Notify,
+    #[serde(alias = "notify")]
     Manual,
 }
 
@@ -53,7 +53,6 @@ pub struct ToolPreference {
     pub custom_path: Option<String>,
     pub active: Option<String>,
     pub previous: Option<String>,
-    pub pinned: bool,
     pub update_policy: UpdatePolicy,
     pub channel: String,
     pub enabled: bool,
@@ -66,7 +65,6 @@ impl Default for ToolPreference {
             custom_path: None,
             active: None,
             previous: None,
-            pinned: false,
             update_policy: UpdatePolicy::Automatic,
             channel: "recommended".into(),
             enabled: false,
@@ -118,7 +116,18 @@ pub enum MpvConfigSource {
     #[default]
     Native,
     Managed,
+    /// Read from earlier builds only, which let any MPV use any configuration.
     Directory,
+}
+
+impl MpvConfigSource {
+    pub fn of(mpv: ToolSource) -> Self {
+        if mpv == ToolSource::Managed {
+            Self::Managed
+        } else {
+            Self::Native
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -168,22 +177,30 @@ pub struct ToolOperation {
     pub error: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ToolUpdate {
-    pub tool: ToolId,
-    pub package_id: String,
-    pub version: String,
-    pub current_version: String,
+pub enum SetupConfiguration {
+    Keep,
+    New,
+    Import,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MpvScript {
+    pub name: String,
+    pub enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolsSnapshot {
     pub tools: Vec<ToolView>,
-    pub mpv: MpvPreferences,
     pub operation: ToolOperation,
-    pub last_checked: Option<String>,
     pub catalog_error: Option<String>,
-    pub directory: String,
+    pub scripts: Vec<MpvScript>,
+    /// The folder MPV reads outside Thelxinoe, when it holds a configuration.
+    pub own_configuration: Option<String>,
+    pub saved_configuration: bool,
+    pub can_undo_import: bool,
 }

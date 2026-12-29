@@ -64,7 +64,7 @@ const desktopOnly: SettingsPageInfo[] = [
     id: 'mpv',
     label: 'MPV',
     icon: Clapperboard,
-    description: 'The MPV player, its desktop tools and their configuration.',
+    description: 'The MPV player, its plugins and its settings.',
   },
   {
     id: 'connection',

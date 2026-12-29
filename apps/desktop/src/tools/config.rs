@@ -3,9 +3,11 @@ use documents::*;
 mod probe;
 mod runtime;
 mod schema;
+mod scripts;
+mod setup;
 use super::{
     ToolManager, archive,
-    models::{MpvConfigSource, MpvPreferences, Registry, ToolId},
+    models::{MpvConfigSource, Registry, ToolId, ToolSource},
     pipe,
     process::ProcessJob,
 };
@@ -13,6 +15,7 @@ use crate::error::{AppError, AppResult};
 use probe::Probe;
 use serde::Serialize;
 use serde_json::{Value, json};
+pub(super) use setup::{ImportUndo, holds_configuration};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
@@ -32,7 +35,6 @@ pub struct ConfigDocument {
     pub name: String,
     pub text: String,
     pub revision: String,
-    pub has_backup: bool,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -43,7 +45,7 @@ pub struct MpvSchema {
 }
 
 impl ToolManager {
-    fn config_root(&self) -> PathBuf {
+    pub(super) fn config_root(&self) -> PathBuf {
         self.root.join("config").join("mpv")
     }
 
@@ -64,44 +66,13 @@ impl ToolManager {
             .collect()
     }
 
-    pub fn mpv_configuration_directory(&self) -> AppResult<PathBuf> {
-        let state = self.state();
-        match state.mpv.source {
-            MpvConfigSource::Managed => {
-                let path = self.config_root();
-                fs::create_dir_all(&path)?;
-                Ok(path)
-            }
-            MpvConfigSource::Directory => state
-                .mpv
-                .directory
-                .map(PathBuf::from)
-                .filter(|path| path.is_dir())
-                .ok_or_else(|| {
-                    AppError::validation("The selected configuration folder is missing.")
-                }),
-            MpvConfigSource::Native => Err(AppError::validation(
-                "MPV discovers its normal configuration. Select a folder to open it here.",
-            )),
+    /// Creates and returns the managed folder, or the one its scripts are in.
+    pub fn configuration_directory(&self, scripts: bool) -> AppResult<PathBuf> {
+        let mut path = self.config_root();
+        if scripts {
+            path.push("scripts");
         }
-    }
-
-    pub async fn set_mpv_preferences(&self, preferences: MpvPreferences) -> AppResult<()> {
-        let _guard = self.configuration.lock().await;
-        if preferences.source == MpvConfigSource::Directory
-            && preferences
-                .directory
-                .as_deref()
-                .is_none_or(|p| !Path::new(p).is_absolute() || !Path::new(p).is_dir())
-        {
-            return Err(AppError::validation(
-                "Choose an existing MPV configuration directory.",
-            ));
-        }
-        fs::create_dir_all(self.config_root())?;
-        self.edit(|s| {
-            s.mpv = preferences;
-            Ok(())
-        })
+        fs::create_dir_all(&path)?;
+        Ok(path)
     }
 }

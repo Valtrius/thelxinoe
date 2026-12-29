@@ -45,7 +45,7 @@ export const settingsPages = {
   DesktopUpdatePreferences: cached(
     () => import('./DesktopUpdatePreferences.svelte'),
   ),
-  MpvSettings: cached(() => import('./MpvSettings.svelte')),
+  MpvSettings: cached(() => import('./mpv/MpvSettings.svelte')),
   AuditSettings: cached(() => import('./AuditSettings.svelte')),
   UserPreferences: cached(() => import('./UserPreferences.svelte')),
   AuthSettings: cached(() => import('./AuthSettings.svelte')),

@@ -60,6 +60,7 @@ pub struct ToolManager {
     cleanup_requested: Arc<Notify>,
     closing: AtomicBool,
     client: reqwest::Client,
+    import_undo: Mutex<Option<config::ImportUndo>>,
     on_progress: Option<ProgressListener>,
     _lock: File,
 }
@@ -143,6 +144,7 @@ impl ToolManager {
             cleanup_requested: Arc::new(Notify::new()),
             closing: AtomicBool::new(false),
             client,
+            import_undo: Mutex::default(),
             on_progress,
             _lock: lock,
         };

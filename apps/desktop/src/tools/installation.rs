@@ -20,17 +20,16 @@ pub(super) fn select_package(
             p.held_versions.push(active.clone());
         }
         p.previous = p.active.replace(id.into());
+        p.held_versions.retain(|held| held != id);
     }
+    let taken_over = p.source != ToolSource::Managed;
     p.source = ToolSource::Managed;
     if first {
         p.enabled = tool.plugin();
-        // A commit-tracked plugin has no reviewed releases: its updates are offered, never
-        // installed automatically.
-        p.update_policy = if providers::provider(tool).uses_commits() {
-            UpdatePolicy::Notify
-        } else {
-            UpdatePolicy::Automatic
-        };
+        p.update_policy = UpdatePolicy::Automatic;
+    }
+    if tool == ToolId::Mpv && taken_over {
+        s.mpv.source = MpvConfigSource::Managed;
     }
     Ok(())
 }
@@ -57,11 +56,6 @@ pub(super) fn record_installation(
 }
 
 impl ToolManager {
-    pub async fn install(&self, id: &str) -> AppResult<()> {
-        let _operation = self.operations.lock().await;
-        self.install_locked(id).await
-    }
-
     pub(super) async fn install_locked(&self, id: &str) -> AppResult<()> {
         let state = self.state();
         let package = state
@@ -153,6 +147,7 @@ impl ToolManager {
         {
             {
                 let _selection = self.selection.lock().unwrap_or_else(|e| e.into_inner());
+                self.prepare_plugin_config(&package)?;
                 let activated = self.edit(|state| {
                     if state.tools.get(&package.tool) != expected.as_ref() {
                         return Ok(false);
@@ -402,40 +397,6 @@ impl ToolManager {
         Ok(())
     }
 
-    pub async fn remove(&self, id: &str) -> AppResult<()> {
-        let _guard = self.operations.lock().await;
-        let _selection = self.selection.lock().unwrap_or_else(|e| e.into_inner());
-        let state = self.state();
-        if state
-            .tools
-            .values()
-            .any(|p| p.active.as_deref() == Some(id) || p.previous.as_deref() == Some(id))
-        {
-            return Err(AppError::validation(
-                "The active and rollback versions are retained.",
-            ));
-        }
-        let leases = self.leases.lock().unwrap_or_else(|e| e.into_inner());
-        if leases.contains_key(id) {
-            return Err(AppError::validation(
-                "A player or download still uses this version.",
-            ));
-        }
-        let installed = state
-            .installed
-            .iter()
-            .find(|i| i.package.id == id)
-            .ok_or_else(|| AppError::validation("Package is not installed."))?;
-        let path = self.root.join(&installed.directory);
-        if path.exists() {
-            self.remove_owned(&path)?;
-        }
-        self.edit(|s| {
-            s.installed.retain(|i| i.package.id != id);
-            Ok(())
-        })
-    }
-
     pub async fn repair(&self, id: &str) -> AppResult<()> {
         let _guard = self.operations.lock().await;
         if self
@@ -530,7 +491,6 @@ mod tests {
                             let p = state.tools.get_mut(&tool).unwrap();
                             p.source = source;
                             p.previous = Some(inactive.clone());
-                            p.pinned = true;
                             p.enabled = false;
                             p.update_policy = UpdatePolicy::Manual;
                             p.held_versions = vec![inactive.clone()];
@@ -584,7 +544,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rollback_holds_failed_update_and_retains_in_use_versions() {
+    async fn rollback_holds_the_failed_update_until_it_is_chosen_again() {
         let directory = tempfile::tempdir().unwrap();
         let manager = ToolManager::new(directory.path().to_path_buf(), None).unwrap();
         for id in ["first", "second", "third"] {
@@ -596,33 +556,17 @@ mod tests {
         let preference = manager.state().tools[&ToolId::Uosc].clone();
         assert_eq!(preference.active.as_deref(), Some("first"));
         assert!(preference.held_versions.contains(&"second".into()));
-        assert!(manager.remove("first").await.is_err());
-        assert!(manager.remove("second").await.is_err());
-        manager.leases.lock().unwrap().insert("third".into(), 1);
-        assert!(manager.remove("third").await.is_err());
-        manager.leases.lock().unwrap().clear();
-        manager.remove("third").await.unwrap();
+        manager.activate(ToolId::Uosc, "second").await.unwrap();
+        let preference = manager.state().tools[&ToolId::Uosc].clone();
+        assert_eq!(preference.active.as_deref(), Some("second"));
+        assert!(preference.held_versions.is_empty());
+        manager.rollback(ToolId::Uosc).await.unwrap();
         drop(manager);
         let manager = ToolManager::new(directory.path().to_path_buf(), None).unwrap();
         assert_eq!(
             manager.state().tools[&ToolId::Uosc].active.as_deref(),
             Some("first")
         );
-    }
-
-    #[tokio::test]
-    async fn commit_tracked_plugins_offer_their_updates_by_default() {
-        let directory = tempfile::tempdir().unwrap();
-        let manager = ToolManager::new(directory.path().to_path_buf(), None).unwrap();
-        for (tool, policy) in [
-            (ToolId::Thumbfast, UpdatePolicy::Notify),
-            (ToolId::SubSelect, UpdatePolicy::Notify),
-            (ToolId::Uosc, UpdatePolicy::Automatic),
-        ] {
-            fake_install(&manager, tool, tool.key());
-            manager.activate(tool, tool.key()).await.unwrap();
-            assert_eq!(manager.state().tools[&tool].update_policy, policy);
-        }
     }
 
     #[tokio::test]
@@ -678,7 +622,7 @@ mod tests {
                 .unwrap();
             println!("Installing {} {}", id.key(), package.version);
             manager
-                .install(&package.id)
+                .install_latest(id)
                 .await
                 .unwrap_or_else(|e| panic!("{}: {} {:?}", id.key(), e.message, e.technical));
         }
@@ -686,13 +630,6 @@ mod tests {
         assert!(schema.options.len() > 300);
         assert!(schema.options.iter().any(|v| v["name"] == "volume"));
         println!("MPV exposes {} options", schema.options.len());
-        manager
-            .set_mpv_preferences(MpvPreferences {
-                source: MpvConfigSource::Managed,
-                directory: None,
-            })
-            .await
-            .unwrap();
         let doc = manager.config_document("mpv.conf").unwrap();
         let saved = manager
             .save_config_document("mpv.conf", "# qualification\nvolume=42\n", &doc.revision)
