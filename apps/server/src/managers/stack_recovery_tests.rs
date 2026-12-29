@@ -20,7 +20,7 @@ async fn removal_requires_confirmation_from_controller_and_erases_configuration(
         let response = call(&state, &route, "POST", json!({"action":"remove"}), &cookie).await;
         assert_eq!(response.0, StatusCode::CONFLICT);
         assert!(
-            super::super::storage::service("integration".into(), &state.db)
+            media_service::storage::load(&state.db, "integration".into())
                 .await
                 .unwrap()
                 .is_some()
@@ -273,13 +273,10 @@ async fn retirement_preserves_history_and_releases_the_kind_for_a_new_installati
         })
         .await
         .unwrap();
-    let retained = super::super::storage::register_with_actor_read_manager_services(
-        "radarr".into(),
-        &state.db,
-    )
-    .await
-    .unwrap()
-    .unwrap();
+    let retained = media_service::storage::registered(&state.db, Kind::Radarr)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(retained, "integration");
     let provision: String = state
         .db
@@ -288,49 +285,37 @@ async fn retirement_preserves_history_and_releases_the_kind_for_a_new_installati
         })
         .await
         .unwrap();
-    let register = |setup: Option<String>| super::super::Register {
-        name: "Replacement".into(),
-        kind: "radarr".into(),
-        container_id: "replacement".into(),
-        port: 7878,
-        api_key: "unused".into(),
-        url_base: "/services/radarr".into(),
-        allow_unverified: false,
-        container_name: "replacement".into(),
-        setup,
-    };
-    let registration = |setup: Option<String>| super::super::Registration {
-        key: retained.clone(),
-        credential: vec![1],
-        media_source: "/media".into(),
-        version: "2".into(),
-        engine: "engine".into(),
-        evidence: json!({}),
-        verified: true,
-        setup,
+    let register = |setup: Option<String>| {
+        media_service::storage::register(
+            &state.db,
+            retained.clone(),
+            media_service::Registration {
+                name: "Replacement".into(),
+                kind: Kind::Radarr,
+                container: "replacement".into(),
+                port: 7878,
+                credentials: Credentials::key("unused"),
+                url_base: "/services/radarr".into(),
+                native_url: String::new(),
+                allow_unverified: false,
+                setup,
+            },
+            media_service::Endpoint {
+                container_name: "replacement".into(),
+                media_source: "/media".into(),
+                version: "2".into(),
+                engine: "engine".into(),
+                evidence: json!({}),
+                running: true,
+            },
+            vec![1],
+            "alice".into(),
+        )
     };
     // A plain connection can't claim the kind while its install is being set up.
-    assert!(
-        !super::super::storage::register_with_actor_write_stack_provisions(
-            &state.db,
-            registration(None),
-            register(None),
-            "alice".into()
-        )
-        .await
-        .unwrap()
-    );
-    assert!(
-        super::super::storage::register_with_actor_write_stack_provisions(
-            &state.db,
-            registration(Some(provision.clone())),
-            register(Some(provision)),
-            "alice".into()
-        )
-        .await
-        .unwrap()
-    );
-    let reconnected = super::super::storage::service("integration".into(), &state.db)
+    assert!(!register(None).await.unwrap());
+    assert!(register(Some(provision)).await.unwrap());
+    let reconnected = media_service::storage::load(&state.db, "integration".into())
         .await
         .unwrap()
         .unwrap();

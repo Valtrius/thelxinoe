@@ -130,7 +130,7 @@ async fn removal_confirms_the_movie_and_excludes_it_once() {
         crate::test_support::own(db)?;
         Ok(())
     }).await.unwrap();
-    let s = service(&state, "radarr").await.unwrap();
+    let s = load_manager(&state, "radarr").await.unwrap();
     let c = Connection {
         grant: ownership::Grant {
             scope: ownership::Scope::Operational,
@@ -142,8 +142,8 @@ async fn removal_confirms_the_movie_and_excludes_it_once() {
             &state,
             format!("http://127.0.0.1:{port}"),
             String::new(),
-            "fixture-key".into(),
-            "radarr".into(),
+            Credentials::key("fixture-key"),
+            Kind::Radarr,
         )
     };
     assert_eq!(

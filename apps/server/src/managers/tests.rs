@@ -865,13 +865,19 @@ async fn owned_nzbget_without_a_control_password_gets_a_generated_one() {
         setting(&config.lock().unwrap(), "ControlUsername"),
         "valtrius"
     );
-    let stored = support::load(&state, "nzbget").await.unwrap().credentials;
+    let stored = media_service::load(&state, "nzbget")
+        .await
+        .unwrap()
+        .credentials(&state)
+        .unwrap();
     assert_eq!(
         (stored.username.as_str(), stored.secret.as_str()),
         ("valtrius", password.as_str())
     );
     assert_eq!(
-        support::ensure_password(&state, "nzbget").await.unwrap()["changed"],
+        media_service::ensure_password(&state, "nzbget")
+            .await
+            .unwrap()["changed"],
         false
     );
     assert_eq!(
@@ -1149,4 +1155,27 @@ async fn connecting_an_initialized_seerr_checks_its_api_key() {
     .await;
     assert_eq!(right.0, StatusCode::OK, "{}", right.2);
     server.abort();
+}
+
+#[tokio::test]
+async fn manager_and_support_routes_only_serve_their_own_services() {
+    let (_temp, state, cookie) = fixture().await;
+    state.db.write("test.fixture", |db| {
+        db.execute("UPDATE users SET role='admin' WHERE id='alice'", [])?;
+        db.execute("INSERT INTO manager_services(id,name,kind,container_id,port,generation,credential,media_source,version,checked_at) VALUES ('radarr','Radarr','radarr','one',7878,'g',X'00','','1',1)", [])?;
+        db.execute("INSERT INTO support_services(id,name,kind,container_id,port,generation,credential,media_source,version,checked_at) VALUES ('prowlarr','Prowlarr','prowlarr','two',9696,'g',X'00','','1',1)", [])?;
+        crate::test_support::own(db)?;
+        Ok(())
+    }).await.unwrap();
+    for route in ["managers/prowlarr/options", "support/radarr"] {
+        let (status, _, body) = call(
+            &state,
+            &format!("/api/v1/admin/{route}"),
+            "GET",
+            json!({}),
+            &cookie,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{route}: {body}");
+    }
 }

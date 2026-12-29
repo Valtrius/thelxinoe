@@ -550,7 +550,7 @@ async fn refresh(
         }
         let current = next.services.get(&kind).cloned();
         let polled = async {
-            let s = service(state, &id).await?;
+            let s = load_manager(state, &id).await?;
             let c = Connection::open(state, &s).await?;
             poll(&c, current.as_deref(), tracker, force).await
         }
@@ -2007,7 +2007,7 @@ async fn download(
     name: &str,
     local: &str,
 ) -> Result<bool> {
-    let s = service(state, service_id).await?;
+    let s = load_manager(state, service_id).await?;
     let c = Connection::open(state, &s).await?;
     let Some(bytes) = super::metadata::fetch_image(state, &c, local).await? else {
         return Ok(false);

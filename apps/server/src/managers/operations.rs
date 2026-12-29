@@ -124,7 +124,7 @@ fn selected_entities(files: &[Target]) -> std::collections::BTreeMap<&str, Vec<i
 async fn complete_manager_scope(state: &AppState, files: &[Target]) -> Result<()> {
     let mut inventories = std::collections::BTreeMap::new();
     for (key, entities) in selected_entities(files) {
-        let s = service(state, key).await?;
+        let s = load_manager(state, key).await?;
         let inventory = bindings::inventory(state, &s, Some(&entities)).await;
         inventories.insert(
             s.id,
@@ -214,63 +214,14 @@ pub(super) async fn protected_or_active(
     }
     Ok(())
 }
-/// Refuse while a manager runs commands, or has downloads that would import into `selected`:
-/// the movies or series about to change, or everything it holds when `None`. A stuck download
-/// of something else can't affect them. A manager that ignores the filter counts its whole
-/// queue, which only refuses more.
-async fn manager_idle(c: &Connection<'_>, selected: Option<&[i64]>) -> Result<()> {
-    let commands = c.get("command").await?;
-    if commands
-        .as_array()
-        .ok_or_else(unavailable)?
-        .iter()
-        .any(|v| matches!(v["status"].as_str(), Some("queued" | "started")))
-    {
-        return Err(ApiError::conflict(
-            "Manager is busy; retry after its active commands finish",
-        ));
-    }
-    let filter = match (c.kind.as_str(), selected) {
-        ("radarr", Some(ids)) => Some(("movieIds", ids)),
-        ("sonarr", Some(ids)) => Some(("seriesIds", ids)),
-        _ => None,
-    };
-    let mut query = vec![(
-        "pageSize",
-        if selected.is_some() { "1" } else { "1000" }.to_owned(),
-    )];
-    if let Some((name, ids)) = filter {
-        query.extend(ids.iter().map(|id| (name, id.to_string())));
-    }
-    let queue = c.call(reqwest::Method::GET, "queue", &query, None).await?;
-    let busy = match (queue["totalRecords"].as_u64(), queue["records"].as_array()) {
-        (Some(0), _) => false,
-        // A download the manager can't import waits for someone and outlasts a restart
-        // unchanged, so it must not hold a restart or an update back forever.
-        (Some(total), Some(records)) if selected.is_none() && records.len() as u64 == total => {
-            records.iter().any(|record| {
-                !matches!(
-                    record["trackedDownloadState"].as_str(),
-                    Some("importBlocked" | "importFailed")
-                )
-            })
-        }
-        _ => true,
-    };
-    if busy {
-        return Err(ApiError::conflict(if filter.is_some() {
-            "Manager has a download queued for this title"
-        } else {
-            "Manager download queue is not empty"
-        }));
-    }
-    Ok(())
-}
 /// Every manager of a selection must be idle for what is selected.
 async fn managers_idle(state: &AppState, files: &[Target]) -> Result<()> {
     for (key, entities) in selected_entities(files) {
-        let s = service(state, key).await?;
-        manager_idle(&Connection::open(state, &s).await?, Some(&entities)).await?;
+        let s = load_manager(state, key).await?;
+        Connection::open(state, &s)
+            .await?
+            .ensure_idle_for(&entities)
+            .await?;
     }
     Ok(())
 }
@@ -285,7 +236,7 @@ async fn wait_until_idle(c: &Connection<'_>, selected: &[i64]) -> Result<()> {
     let mut refusal = None;
     let waiting = async {
         loop {
-            match manager_idle(c, Some(selected)).await {
+            match c.ensure_idle_for(selected).await {
                 Ok(()) => return Ok::<(), ApiError>(()),
                 Err(error) => refusal = Some(error),
             }
@@ -360,7 +311,7 @@ async fn unmonitor_seasons(state: &AppState, files: &[Target]) -> Result<()> {
             .extend(&claim.members);
     }
     for ((key, entity, external), episodes) in selected {
-        let s = service(state, key).await?;
+        let s = load_manager(state, key).await?;
         let c = Connection::open(state, &s).await?;
         wait_until_idle(&c, &[entity]).await?;
         set_seasons_monitored(&c, entity, external, &episodes, false).await?;
@@ -385,7 +336,7 @@ async fn mutate(
         // The wait comes first because it could outdate the checks after it.
         let manager = match file.claims.first() {
             Some(claim) => {
-                let s = service(state, &claim.service_id).await?;
+                let s = load_manager(state, &claim.service_id).await?;
                 if s.generation != claim.service_generation {
                     return Err(ApiError::conflict("Manager configuration changed"));
                 }
@@ -514,7 +465,7 @@ async fn finish_movies(
         if !finished.insert((&claim.service_id, claim.entity_id)) {
             continue;
         }
-        let s = service(state, &claim.service_id).await?;
+        let s = load_manager(state, &claim.service_id).await?;
         if s.generation != claim.service_generation {
             return Err(ApiError::conflict("Manager configuration changed"));
         }
@@ -598,7 +549,7 @@ pub(super) async fn execute_locked(
     let _lease = state.media_operations.read().await;
     let mut services = Vec::new();
     for claim in current.iter().flat_map(|file| &file.claims) {
-        services.push(service(state, &claim.service_id).await?.kind);
+        services.push(load_manager(state, &claim.service_id).await?.kind);
     }
     if options.any()
         && (action != "delete"
@@ -618,7 +569,12 @@ pub(super) async fn execute_locked(
     let _managers = state
         .managers
         .guard
-        .services(&services.iter().map(String::as_str).collect::<Vec<_>>())
+        .services(
+            &services
+                .iter()
+                .map(|kind| kind.as_str())
+                .collect::<Vec<_>>(),
+        )
         .await;
     if targets(state, &media).await? != current {
         return Err(stale_selection());
@@ -699,11 +655,4 @@ async fn list(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<
     security::require(&state, &headers, Capability::ManageServer).await?;
     let rows = storage::list(&state.db).await?;
     Ok(Json(json!({"items":rows})))
-}
-
-/// Read-only: Connected services may be checked before a transfer stops them.
-pub(super) async fn ensure_idle(state: &AppState, key: &str) -> Result<()> {
-    let s = connected(state, key).await?;
-    let c = Connection::open(state, &s).await?;
-    manager_idle(&c, None).await
 }

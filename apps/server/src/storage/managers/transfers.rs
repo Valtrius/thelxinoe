@@ -254,14 +254,14 @@ pub(super) async fn commit(db: &Database, commit: Commit) -> anyhow::Result<()> 
             return Ok(());
         }
         anyhow::ensure!(state == "running", "The transfer isn't ready for its ownership commit");
-        let service = if commit.kind == "recyclarr" {
-            tx.execute("DELETE FROM recyclarr_connections WHERE id=?1", [&commit.service])?;
-            None
-        } else {
-            let table = if matches!(commit.kind.as_str(), "radarr" | "sonarr" | "lidarr") { "manager_services" } else { "support_services" };
+        let service = if let Some(kind) = Kind::of(&commit.kind) {
+            let table = kind.table();
             anyhow::ensure!(tx.execute(&format!("UPDATE {table} SET container_id=?2,container_name=?3,port=?4,url_base=?5,generation=?6,access_revision=?7,operational=0,verified=1,error=NULL,checked_at=?8,media_source=?9,evidence=?10 WHERE id=?1"),
                 params![commit.service, commit.replacement, commit.container_name, commit.port, commit.url_base, thelxinoe_core::id(), thelxinoe_core::id(), now(), commit.media_source, commit.evidence.to_string()])? == 1, "The connection disappeared before ownership commit");
             Some(commit.service.clone())
+        } else {
+            tx.execute("DELETE FROM recyclarr_connections WHERE id=?1", [&commit.service])?;
+            None
         };
         let native: String = tx.query_row("SELECT COALESCE((SELECT native_url FROM support_services WHERE id=?1),'')", [&commit.service], |r| r.get(0))?;
         tx.execute("INSERT INTO stack_provisions(id,kind,actor_id,host_port,credential,state,container_id,service_id,origin,hold,transfer_id,native_url,created_at,updated_at) VALUES (?1,?2,?3,?4,?5,'complete',?6,?7,'transferred','transfer',?1,?8,?9,?9)",
@@ -327,9 +327,8 @@ pub(super) async fn complete(db: &Database, id: String) -> anyhow::Result<()> {
         }
         anyhow::ensure!(matches!(state.as_str(), "committed" | "failed"), "Only a committed transfer can complete");
         anyhow::ensure!(tx.execute("UPDATE stack_provisions SET hold=NULL,error=NULL,updated_at=?2 WHERE transfer_id=?1 AND hold='transfer'", params![id, now()])? == 1, "The transfer's ownership record changed");
-        if kind != "recyclarr" {
-            let table = if matches!(kind.as_str(), "radarr" | "sonarr" | "lidarr") { "manager_services" } else { "support_services" };
-            anyhow::ensure!(tx.execute(&format!("UPDATE {table} SET operational=1 WHERE id=?1"), [&service])? == 1, "The transferred connection changed");
+        if let Some(kind) = Kind::of(&kind) {
+            anyhow::ensure!(tx.execute(&format!("UPDATE {} SET operational=1 WHERE id=?1", kind.table()), [&service])? == 1, "The transferred connection changed");
         }
         tx.execute("UPDATE service_transfers SET state='complete',step='complete',error=NULL,completed_at=?2,updated_at=?2 WHERE id=?1", params![id, now()])?;
         tx.execute("INSERT INTO audit(actor_id,action,target,created_at) VALUES (NULL,'transfer.complete',?1,?2)", params![id, now()])?;
@@ -366,13 +365,13 @@ pub(super) async fn return_original(db: &Database, original: Original) -> anyhow
             return Ok(false);
         }
         tx.execute("DELETE FROM stack_provisions WHERE transfer_id=?1", [&original.id])?;
-        if original.kind == "recyclarr" {
-            tx.execute("INSERT INTO recyclarr_connections(id,container_id,container_name,engine,access_revision,checked_at,error) VALUES (?1,?2,?3,?4,?5,0,'Returned to the original after a failed transfer') ON CONFLICT(id) DO NOTHING",
-                params![original.service, original.container, original.container_name, original.engine, thelxinoe_core::id()])?;
-        } else {
-            let table = if matches!(original.kind.as_str(), "radarr" | "sonarr" | "lidarr") { "manager_services" } else { "support_services" };
+        if let Some(kind) = Kind::of(&original.kind) {
+            let table = kind.table();
             tx.execute(&format!("UPDATE {table} SET container_id=?2,container_name=?3,port=?4,url_base=?5,generation=?6,access_revision=?7,media_source=?8,evidence=?9,operational=0,verified=0,checked_at=0,error='Returned to the original after a failed transfer; test the connection' WHERE id=?1"),
                 params![original.service, original.container, original.container_name, original.port, original.url_base, thelxinoe_core::id(), thelxinoe_core::id(), original.media_source, original.evidence.to_string()])?;
+        } else {
+            tx.execute("INSERT INTO recyclarr_connections(id,container_id,container_name,engine,access_revision,checked_at,error) VALUES (?1,?2,?3,?4,?5,0,'Returned to the original after a failed transfer') ON CONFLICT(id) DO NOTHING",
+                params![original.service, original.container, original.container_name, original.engine, thelxinoe_core::id()])?;
         }
         tx.execute("UPDATE service_transfers SET state='returned',progress='{}',recovery=CASE WHEN json_extract(recovery,'$.command') IS NULL THEN recovery ELSE json_set(recovery,'$.command.outcome','applied','$.command.finished_at',?2) END,completed_at=?2,updated_at=?2 WHERE id=?1", params![original.id, now()])?;
         tx.execute("INSERT INTO audit(actor_id,action,target,created_at) VALUES (?1,'transfer.return-original',?2,?3)", params![original.actor, original.id, now()])?;
@@ -485,8 +484,8 @@ pub(super) async fn forget(db: &Database, service: String, actor: String) -> any
         if blocked {
             return Ok(false);
         }
-        match kind.as_str() {
-            "radarr" | "sonarr" | "lidarr" => {
+        match Kind::of(&kind) {
+            Some(kind) if kind.is_manager() => {
                 tx.execute("DELETE FROM settings WHERE key='manager.retention.'||?1", [&service])?;
                 let referenced: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM acquisition_requests WHERE service_id=?1) OR EXISTS(SELECT 1 FROM manager_bindings WHERE service_id=?1) OR EXISTS(SELECT 1 FROM recyclarr_targets WHERE service_id=?1)", [&service], |r| r.get(0))?;
                 if referenced {
@@ -496,10 +495,10 @@ pub(super) async fn forget(db: &Database, service: String, actor: String) -> any
                     tx.execute("DELETE FROM manager_services WHERE id=?1", [&service])?;
                 }
             }
-            "recyclarr" => {
+            None => {
                 tx.execute("DELETE FROM recyclarr_connections WHERE id=?1", [&service])?;
             }
-            _ => {
+            Some(_) => {
                 tx.execute("DELETE FROM seerr_request_states WHERE service_id=?1", [&service])?;
                 tx.execute("DELETE FROM support_services WHERE id=?1", [&service])?;
             }
@@ -645,12 +644,8 @@ fn rebind(tx: &rusqlite::Transaction<'_>, id: &str, container: &str) -> anyhow::
         None => recovery["superseded"] = json!([superseded]),
     }
     tx.execute("UPDATE stack_provisions SET container_id=?2,updated_at=?3 WHERE transfer_id=?1 AND hold IS NOT NULL", params![id, container, now()])?;
-    if kind != "recyclarr" {
-        let table = if matches!(kind.as_str(), "radarr" | "sonarr" | "lidarr") {
-            "manager_services"
-        } else {
-            "support_services"
-        };
+    if let Some(kind) = Kind::of(&kind) {
+        let table = kind.table();
         tx.execute(&format!("UPDATE {table} SET container_id=?2,generation=?3,access_revision=?4,operational=0 WHERE id=?1"), params![service, container, thelxinoe_core::id(), thelxinoe_core::id()])?;
     }
     tx.execute("UPDATE service_transfers SET replacement_id=?2,setup='[]',checks='[]',recovery=?3,updated_at=?4 WHERE id=?1", params![id, container, recovery.to_string(), now()])?;

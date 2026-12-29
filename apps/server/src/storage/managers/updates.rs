@@ -150,15 +150,12 @@ pub(super) async fn reconnect(
             [&provision],
             |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
         )?;
-        let table = if ["radarr", "sonarr", "lidarr"].contains(&kind.as_str()) {
-            "manager_services"
-        } else {
-            "support_services"
-        };
-        tx.execute(
-            &format!("UPDATE {table} SET container_id=?1 WHERE id=?2"),
-            params![container, service],
-        )?;
+        if let Some(kind) = Kind::of(&kind) {
+            tx.execute(
+                &format!("UPDATE {} SET container_id=?1 WHERE id=?2", kind.table()),
+                params![container, service],
+            )?;
+        }
         tx.execute(
             "UPDATE stack_provisions SET container_id=?1 WHERE id=?2",
             params![container, provision],

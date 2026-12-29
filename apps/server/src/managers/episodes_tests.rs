@@ -139,7 +139,7 @@ async fn searches_monitor_first_and_send_sonarr_one_command() {
         crate::test_support::own(db)?;
         Ok(())
     }).await.unwrap();
-    let s = service(&state, "sonarr").await.unwrap();
+    let s = load_manager(&state, "sonarr").await.unwrap();
     let connection = Connection {
         grant: ownership::Grant {
             scope: ownership::Scope::Operational,
@@ -151,8 +151,8 @@ async fn searches_monitor_first_and_send_sonarr_one_command() {
             &state,
             format!("http://{address}"),
             String::new(),
-            "fixture-key".into(),
-            "sonarr".into(),
+            Credentials::key("fixture-key"),
+            Kind::Sonarr,
         )
     };
     let series = series();

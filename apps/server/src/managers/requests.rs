@@ -87,7 +87,7 @@ async fn search(
     if input.term.trim().len() < 2 || input.term.len() > 200 {
         return Err(ApiError::bad("Enter between 2 and 200 characters"));
     }
-    let s = service(&state, &input.service_id).await?;
+    let s = load_manager(&state, &input.service_id).await?;
     let c = Connection::open(&state, &s).await?;
     let remote = c
         .call(
@@ -103,7 +103,7 @@ async fn search(
         _ => "album",
     };
     let term = input.term.trim().to_owned();
-    let kind = s.kind.clone();
+    let kind = s.kind;
     let local = storage::search(&state.db, domain, term).await?;
     let remote = remote.as_array().ok_or_else(unavailable)?.iter().take(50);
     let rows = if kind == "lidarr" {
@@ -186,7 +186,7 @@ async fn request(
     Json(input): Json<Request>,
 ) -> Result<Json<Value>> {
     let p = security::principal(&state, &headers).await?;
-    let s = service(&state, &input.service_id).await?;
+    let s = load_manager(&state, &input.service_id).await?;
     let _: Defaults = serde_json::from_value(s.defaults.clone())
         .map_err(|_| ApiError::bad("Administrator must choose acquisition defaults first"))?;
     let c = Connection::open(&state, &s).await?;
@@ -435,7 +435,7 @@ async fn perform(state: &AppState, key: &str, wait: bool) -> Result<bool> {
     if !matches!(row.state, RequestState::Approved | RequestState::Adding) {
         return Err(ApiError::conflict("Request is not approved"));
     }
-    let s = service(state, &row.service_id).await?;
+    let s = load_manager(state, &row.service_id).await?;
     if s.generation != row.service_generation {
         return Err(ApiError::conflict(
             "Manager configuration changed; approve this request again",

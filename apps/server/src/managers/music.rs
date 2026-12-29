@@ -497,7 +497,7 @@ struct Scope {
 }
 
 async fn lidarr(state: &AppState, id: &str) -> Result<Service> {
-    let s = service(state, id).await?;
+    let s = load_manager(state, id).await?;
     if s.kind != "lidarr" {
         return Err(ApiError::bad("Choose a Lidarr service"));
     }
@@ -1256,7 +1256,7 @@ async fn artist_image(
         if let Some(url) = recall(&state.managers.music, &format!("poster:{id}"), DAY) {
             return Ok(url.as_str().map(str::to_owned));
         }
-        let Some(s) = service_for_kind(&state, "lidarr").await? else {
+        let Some(s) = manager_of(&state, "lidarr").await? else {
             return Ok(None);
         };
         let c = Connection::open(&state, &s).await?;

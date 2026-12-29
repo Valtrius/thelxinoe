@@ -74,7 +74,7 @@ fn build(
 }
 
 async fn template(c: &Connection<'_>) -> Result<Value> {
-    if !matches!(c.kind.as_str(), "radarr" | "sonarr" | "lidarr") {
+    if !c.kind.is_manager() {
         return Err(ApiError::bad(
             "Custom profiles require Radarr, Sonarr or Lidarr",
         ));
@@ -121,7 +121,7 @@ async fn schema(
     Path(id): Path<String>,
 ) -> Result<Json<Value>> {
     security::require(&state, &headers, Capability::ManageServer).await?;
-    let service = service(&state, &id).await?;
+    let service = load_manager(&state, &id).await?;
     if recyclarr::owns(&state, &id).await? {
         return Err(ApiError::conflict("Configure guide profiles in Recyclarr"));
     }
@@ -149,10 +149,10 @@ async fn create(
     if recyclarr::owns(&state, &id).await? {
         return Err(ApiError::conflict("Configure guide profiles in Recyclarr"));
     }
-    let kind = service(&state, &id).await?.kind;
+    let kind = load_manager(&state, &id).await?.kind;
     let _guard = state.managers.guard.service(&kind).await;
     // Everything local is checked under the guard before the service changes upstream.
-    let service = service(&state, &id).await?;
+    let service = load_manager(&state, &id).await?;
     let mut defaults: Defaults = serde_json::from_value(service.defaults.clone())
         .map_err(|_| ApiError::conflict("Save this service's acquisition defaults first"))?;
     let c = Connection::open(&state, &service).await?;

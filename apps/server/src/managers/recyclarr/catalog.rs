@@ -28,7 +28,7 @@ pub(super) async fn select(
     Json(input): Json<Selection>,
 ) -> Result<Json<Value>> {
     let actor = security::require(&state, &headers, Capability::ManageServer).await?;
-    let s = service(&state, &key).await?;
+    let s = load_manager(&state, &key).await?;
     if current_configuration(&state, &provision(&state).await?).await?["mode"] == "customized" {
         return Err(ApiError::conflict(
             "Edit guide profiles in Recyclarr YAML while using a customized configuration",

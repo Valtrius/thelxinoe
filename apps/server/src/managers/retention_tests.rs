@@ -371,7 +371,7 @@ async fn reacquisition_restores_exact_episode_ids_and_preserves_foreign_exclusio
             db.execute("INSERT INTO retention_exclusions VALUES ('sonarr','42',5,?1)",[owned])?;
             Ok(())
         }).await.unwrap();
-        let s = service(&state, "sonarr").await.unwrap();
+        let s = load_manager(&state, "sonarr").await.unwrap();
         let connection = Connection {
             grant: ownership::Grant {
                 scope: ownership::Scope::Operational,
@@ -383,8 +383,8 @@ async fn reacquisition_restores_exact_episode_ids_and_preserves_foreign_exclusio
                 &state,
                 format!("http://{address}"),
                 String::new(),
-                "fixture-key".into(),
-                "sonarr".into(),
+                Credentials::key("fixture-key"),
+                Kind::Sonarr,
             )
         };
         reacquire(&state, &s, &connection, "42", 9).await.unwrap();
@@ -449,7 +449,7 @@ async fn a_movie_added_back_to_radarr_is_reacquired_under_its_new_id() {
         db.execute("INSERT INTO retention_exclusions VALUES ('radarr','603',7,1)",[])?;
         Ok(())
     }).await.unwrap();
-    let s = service(&state, "radarr").await.unwrap();
+    let s = load_manager(&state, "radarr").await.unwrap();
     let connection = Connection {
         grant: ownership::Grant {
             scope: ownership::Scope::Operational,
@@ -461,8 +461,8 @@ async fn a_movie_added_back_to_radarr_is_reacquired_under_its_new_id() {
             &state,
             format!("http://{address}"),
             String::new(),
-            "fixture-key".into(),
-            "radarr".into(),
+            Credentials::key("fixture-key"),
+            Kind::Radarr,
         )
     };
     reacquire(&state, &s, &connection, "603", 2).await.unwrap();
@@ -1076,7 +1076,7 @@ async fn only_a_download_of_the_same_movie_holds_its_deletion() {
     assert!(file.exists());
     *upstream.queued.lock().unwrap() = vec![2];
     assert!(
-        operations::ensure_idle(&state, "radarr").await.is_err(),
+        media_service::ensure_idle(&state, "radarr").await.is_err(),
         "Stopping a manager still waits for its whole queue"
     );
     delete_locked(&state, &candidate, None, true).await.unwrap();
@@ -1090,11 +1090,11 @@ async fn a_download_the_manager_cannot_import_holds_its_deletion_but_no_restart(
     let (_temp, state, upstream, file, candidate, server) = scheduled_movie().await;
     make_due(&state).await;
     upstream.stuck.lock().unwrap().push(1);
-    operations::ensure_idle(&state, "radarr").await.unwrap();
+    media_service::ensure_idle(&state, "radarr").await.unwrap();
     assert!(delete_locked(&state, &candidate, None, true).await.is_err());
     assert!(file.exists());
     upstream.queued.lock().unwrap().push(2);
-    assert!(operations::ensure_idle(&state, "radarr").await.is_err());
+    assert!(media_service::ensure_idle(&state, "radarr").await.is_err());
     server.abort();
 }
 

@@ -189,7 +189,10 @@ async fn connected_service_can_be_repaired_without_changing_defaults_or_applicat
     )
     .await;
     assert_eq!(profile.0, StatusCode::CONFLICT, "{}", profile.2);
-    assert_eq!(service(&state, &key).await.unwrap().defaults, json!({}));
+    assert_eq!(
+        load_manager(&state, &key).await.unwrap().defaults,
+        json!({})
+    );
     assert_eq!(writes.load(Ordering::SeqCst), 0);
     upstream.abort();
 }
@@ -692,6 +695,6 @@ async fn recreated_container_is_followed_only_with_the_same_name_mounts_and_api_
         "{}",
         test.2
     );
-    assert_eq!(service(&state, &key).await.unwrap().container, changed);
+    assert_eq!(load_manager(&state, &key).await.unwrap().container, changed);
     upstream.abort();
 }

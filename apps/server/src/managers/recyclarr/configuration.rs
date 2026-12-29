@@ -82,7 +82,7 @@ pub(super) async fn configuration_context(state: &AppState, key: &str) -> Result
     let targets = storage::targets(&state.db, key.into()).await?;
     let mut result = Vec::new();
     for target in targets {
-        let service = service(state, &target.service_id).await?;
+        let service = load_manager(state, &target.service_id).await?;
         result.push(
             json!({"service_id":service.id,"kind":service.kind,"container_id":service.container,
             "port":service.port,"url_base":service.url_base,"generation":service.generation,
@@ -226,8 +226,11 @@ pub(super) async fn change_configuration(
                 continue;
             }
             if !secrets.contains_key(&id) {
-                let service = service(&state, &id).await?;
-                secrets.insert(id.clone(), Connection::open(&state, &service).await?.key);
+                let service = load_manager(&state, &id).await?;
+                secrets.insert(
+                    id.clone(),
+                    Connection::open(&state, &service).await?.credentials.secret,
+                );
             }
             target["secret"] = json!(secrets[&id]);
         }

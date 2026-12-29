@@ -37,33 +37,15 @@ async fn destination(state: &AppState, id: &str) -> Result<Destination> {
         .ok_or_else(ApiError::not_found)
 }
 
-async fn connection<'a>(
-    state: &'a AppState,
-    s: &Destination,
-) -> Result<(Connection<'a>, Option<support::Credentials>)> {
-    if matches!(s.kind.as_str(), "prowlarr" | "bazarr" | "nzbget") {
-        let mut service = support::load(state, &s.id).await?;
-        if service.container != s.container || service.access_revision != s.access_revision {
-            return Err(ApiError::conflict(
-                "Service changed; open it again from Thelxinoe",
-            ));
-        }
-        service.url_base = s.url_base.clone();
-        let connection = support::connect(state, &service).await?;
-        Ok((
-            connection,
-            (s.kind == "nzbget").then_some(service.credentials),
-        ))
-    } else {
-        let mut service = service(state, &s.id).await?;
-        if service.container != s.container || service.access_revision != s.access_revision {
-            return Err(ApiError::conflict(
-                "Service changed; open it again from Thelxinoe",
-            ));
-        }
-        service.url_base = s.url_base.clone();
-        Ok((Connection::open(state, &service).await?, None))
+async fn connection<'a>(state: &'a AppState, s: &Destination) -> Result<Connection<'a>> {
+    let mut service = media_service::load(state, &s.id).await?;
+    if service.container != s.container || service.access_revision != s.access_revision {
+        return Err(ApiError::conflict(
+            "Service changed; open it again from Thelxinoe",
+        ));
     }
+    service.url_base = s.url_base.clone();
+    Connection::open(state, &service).await
 }
 
 pub(super) fn supported(kind: &str) -> bool {
@@ -103,6 +85,18 @@ pub(super) fn native_urls(
 ) -> anyhow::Result<std::collections::HashMap<String, String>> {
     storage::native_urls(db)
 }
+pub(super) fn valid_native_url(value: &str) -> bool {
+    value.is_empty()
+        || value.len() <= 2000
+            && url::Url::parse(value).is_ok_and(|u| {
+                matches!(u.scheme(), "http" | "https")
+                    && u.host_str().is_some()
+                    && u.username().is_empty()
+                    && u.password().is_none()
+                    && u.query().is_none()
+                    && u.fragment().is_none()
+            })
+}
 #[derive(Deserialize)]
 struct NativeUrl {
     url: String,
@@ -114,7 +108,7 @@ async fn native_url(
     Json(input): Json<NativeUrl>,
 ) -> Result<Json<Value>> {
     let actor = security::require(&state, &headers, Capability::ManageServer).await?;
-    if input.url.len() > 2000 || !support::native_url(&input.url) {
+    if !valid_native_url(&input.url) {
         return Err(ApiError::bad(
             "Enter an HTTP or HTTPS service address without credentials",
         ));
@@ -214,90 +208,6 @@ fn within(path: &str, base: &str) -> bool {
                 .is_some_and(|tail| tail.starts_with('/')))
 }
 
-fn check_reported_base(kind: &str, base: &str, status: &Value) -> Result<()> {
-    if matches!(kind, "radarr" | "sonarr" | "lidarr" | "prowlarr")
-        && !status["appName"]
-            .as_str()
-            .is_some_and(|name| name.eq_ignore_ascii_case(kind))
-    {
-        return Err(failures::identity(kind, &status["appName"]));
-    }
-    let reported = status["urlBase"].as_str().unwrap_or("");
-    if matches!(kind, "radarr" | "sonarr" | "lidarr" | "prowlarr") && reported != base {
-        return Err(url_base_mismatch(kind, reported, base));
-    }
-    Ok(())
-}
-
-fn url_base_mismatch(kind: &str, reported: &str, base: &str) -> ApiError {
-    let shown = |value: &str| {
-        if value.is_empty() {
-            "no URL Base".to_owned()
-        } else {
-            value.to_owned()
-        }
-    };
-    let service = failures::label(kind);
-    ApiError::conflict(format!(
-        "{service} uses {} but this connection uses {}; enter the URL Base from {service}'s Settings → General",
-        shown(reported),
-        shown(base)
-    ))
-}
-
-/// Confirm that `c` reaches the expected application, accepts its credentials and uses
-/// the connection's URL Base, and return the version it reports. Every check of a
-/// service's identity goes through here. NZBGet's JSON-RPC needs `credentials`; the
-/// other services authenticate with the connection's API key.
-pub(super) async fn verify_endpoint(
-    c: &Connection<'_>,
-    credentials: Option<&support::Credentials>,
-) -> Result<String> {
-    let version = match c.kind.as_str() {
-        "nzbget" => {
-            let credentials = credentials.ok_or_else(unavailable)?;
-            support::rpc(c, credentials, "version", json!([])).await?
-        }
-        "seerr" => {
-            let version = c.get("status").await?["version"].clone();
-            // Its status is public, and a Seerr still being set up has no administrator
-            // its API key could act as, so only an initialized one can prove the key.
-            if c.get("settings/public").await?["initialized"] == true {
-                c.get("settings/main").await?;
-            }
-            version
-        }
-        "bazarr" => {
-            let version = c.get("system/status").await?["data"]["bazarr_version"].clone();
-            if !version.as_str().is_some_and(|v| !v.is_empty()) {
-                return Err(failures::identity("bazarr", &Value::Null));
-            }
-            let settings = c.get("system/settings").await?;
-            let reported = settings["general"]["base_url"]
-                .as_str()
-                .map(|v| v.trim_end_matches('/'));
-            if reported != Some(c.url_base.as_str()) {
-                return Err(url_base_mismatch(
-                    "bazarr",
-                    reported.unwrap_or_default(),
-                    &c.url_base,
-                ));
-            }
-            version
-        }
-        _ => {
-            let status = c.get("system/status").await?;
-            check_reported_base(&c.kind, &c.url_base, &status)?;
-            status["version"].clone()
-        }
-    };
-    version
-        .as_str()
-        .filter(|v| !v.is_empty() && v.len() < 100)
-        .map(str::to_owned)
-        .ok_or_else(|| failures::identity(&c.kind, &Value::Null))
-}
-
 fn resource(s: &Destination, purpose: &str) -> String {
     format!(
         "service-{purpose}:{}:{}:{}",
@@ -378,10 +288,7 @@ fn check_origin(
 }
 
 async fn ready(state: &AppState, s: &Destination) -> Result<()> {
-    let (connection, credentials) = connection(state, s).await?;
-    verify_endpoint(&connection, credentials.as_ref())
-        .await
-        .map(|_| ())
+    connection(state, s).await?.verify().await.map(|_| ())
 }
 
 pub(crate) async fn fallback(State(state): State<AppState>, request: Request) -> Response {

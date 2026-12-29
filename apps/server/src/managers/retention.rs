@@ -279,7 +279,7 @@ pub(super) async fn exclude(state: &AppState, files: &[operations::Target]) -> R
         if !seen.insert((claim.service_id.clone(), claim.external_id.clone())) {
             continue;
         }
-        let s = service(state, &claim.service_id).await?;
+        let s = load_manager(state, &claim.service_id).await?;
         if s.kind != "radarr" {
             return Err(ApiError::conflict("Only Radarr movies are excluded"));
         }

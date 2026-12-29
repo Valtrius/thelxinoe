@@ -930,8 +930,8 @@ async fn polling_reads_queue_pages_and_only_changed_series_episodes() {
         &state,
         format!("http://{address}"),
         String::new(),
-        "fixture".into(),
-        "sonarr".into(),
+        Credentials::key("fixture"),
+        Kind::Sonarr,
     );
     let mut tracker = Tracker::default();
     let first = poll(&c, None, &mut tracker, false).await.unwrap();
@@ -961,8 +961,8 @@ async fn polling_reads_queue_pages_and_only_changed_series_episodes() {
         &state,
         format!("http://{address}"),
         String::new(),
-        "fixture".into(),
-        "sonarr".into(),
+        Credentials::key("fixture"),
+        Kind::Sonarr,
     );
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     let before = tracker.queue.clone();

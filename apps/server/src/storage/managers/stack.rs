@@ -20,13 +20,13 @@ pub(super) async fn install(
 pub(super) async fn action_read_service(
     db: &Database,
     c: String,
-) -> anyhow::Result<Option<(String, String)>> {
+) -> anyhow::Result<Option<String>> {
     db.read("managers.stack.action_read_service", move |db| {
         Ok(db
             .query_row(
-                "SELECT kind,id FROM manager_services WHERE container_id=?1 AND enabled=1 UNION ALL SELECT kind,id FROM support_services WHERE container_id=?1",
+                "SELECT id FROM manager_services WHERE container_id=?1 AND enabled=1 UNION ALL SELECT id FROM support_services WHERE container_id=?1",
                 [c],
-                |r| Ok((r.get(0)?,r.get(1)?)),
+                |r| r.get(0),
             )
             .optional()?)
     })
@@ -46,9 +46,8 @@ pub(super) async fn action_write_stack_provisions(
             |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
         anyhow::ensure!(state != "retiring", "Installation is being retired");
         let replaced = previous.as_deref() != Some(container.as_str());
-        if replaced && let Some(integration) = &integration {
-            let table = if matches!(kind.as_str(), "radarr"|"sonarr"|"lidarr") { "manager_services" } else { "support_services" };
-            tx.execute(&format!("UPDATE {table} SET container_id=?1,generation=?2,checked_at=0,operational=0,verified=0,error='Verifying replacement API' WHERE id=?3"), params![container,id(),integration])?;
+        if replaced && let (Some(kind), Some(integration)) = (Kind::of(&kind), &integration) {
+            tx.execute(&format!("UPDATE {} SET container_id=?1,generation=?2,checked_at=0,operational=0,verified=0,error='Verifying replacement API' WHERE id=?3", kind.table()), params![container,id(),integration])?;
         }
         tx.execute("UPDATE stack_provisions SET container_id=?1,updated_at=?2 WHERE id=?3", params![container,now(),key])?;
         if state == "blocked" || replaced {
@@ -91,10 +90,12 @@ pub(super) async fn retire(
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let integration: Option<(String,Option<String>)> = tx.query_row(
             "SELECT kind,service_id FROM stack_provisions WHERE id=?1 AND state='retiring'", [&key], |r|Ok((r.get(0)?,r.get(1)?))).optional()?;
-        if let Some((kind, Some(service))) = integration {
+        if let Some((kind, Some(service))) = integration
+            && let Some(kind) = Kind::of(&kind)
+        {
             let retain_missing = if remove { "false" } else { "true" };
             tx.execute("UPDATE settings SET value=json_set(value,'$.enabled',json('false'),'$.cleanup',json(CASE WHEN json_extract(value,'$.source')=?1 THEN 'false' ELSE 'true' END),'$.state',CASE WHEN json_extract(value,'$.source')=?1 THEN 'disconnected' ELSE 'disconnecting' END,'$.error',NULL,'$.next_attempt',0,'$.retain_missing',json(?2)) WHERE key LIKE 'services.connection.%' AND (json_extract(value,'$.source')=?1 OR json_extract(value,'$.target')=?1)",params![&service,retain_missing])?;
-            if matches!(kind.as_str(),"radarr"|"sonarr"|"lidarr") {
+            if kind.is_manager() {
                 // Keep historical requests but stop acquisition. Its media stays unresolved
                 // until the next reconciliation releases the retired service's claims.
                 tx.execute("UPDATE manager_services SET enabled=0,operational=0,error='Installation retired',checked_at=0 WHERE id=?1",[&service])?;
@@ -200,11 +201,11 @@ pub(super) async fn provision_read_manager_services(
 }
 
 pub(super) async fn provision_write_stack_provisions(
-    registered: Value,
+    service: String,
     key: String,
     db: &Database,
 ) -> anyhow::Result<()> {
-    db.write("managers.stack.provision_write_stack_provisions", move|db|{db.execute("UPDATE stack_provisions SET service_id=?1,state='connecting',error=NULL,updated_at=?2 WHERE id=?3 AND hold='setup'",params![registered["id"].as_str(),now(),key])?;Ok(())}).await
+    db.write("managers.stack.provision_write_stack_provisions", move|db|{db.execute("UPDATE stack_provisions SET service_id=?1,state='connecting',error=NULL,updated_at=?2 WHERE id=?3 AND hold='setup'",params![service,now(),key])?;Ok(())}).await
 }
 
 /// Setup completion and operational-hold release commit together.
@@ -214,11 +215,10 @@ pub(super) async fn complete_setup(db: &Database, key: String) -> anyhow::Result
         let (kind, service, container, origin): (String, Option<String>, Option<String>, String) = tx.query_row(
             "SELECT kind,service_id,container_id,origin FROM stack_provisions WHERE id=?1 AND state='connecting' AND hold='setup'",
             [&key], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
-        if let Some(service) = &service {
-            let table = if matches!(kind.as_str(), "radarr"|"sonarr"|"lidarr") { "manager_services" } else { "support_services" };
-            anyhow::ensure!(tx.execute(&format!("UPDATE {table} SET operational=1,verified=1,error=NULL WHERE id=?1 AND container_id IS ?2"), params![service, container])? == 1, "Service changed during setup");
+        if let (Some(kind), Some(service)) = (Kind::of(&kind), &service) {
+            anyhow::ensure!(tx.execute(&format!("UPDATE {} SET operational=1,verified=1,error=NULL WHERE id=?1 AND container_id IS ?2", kind.table()), params![service, container])? == 1, "Service changed during setup");
         } else {
-            anyhow::ensure!(kind == "recyclarr", "Setup has no registered service");
+            anyhow::ensure!(Kind::of(&kind).is_none(), "Setup has no registered service");
         }
         tx.execute("UPDATE stack_provisions SET state='complete',hold=NULL,error=NULL,updated_at=?1 WHERE id=?2", params![now(), key])?;
         tx.execute("INSERT INTO audit(actor_id,action,target,created_at) VALUES (NULL,?1,?2,?3)", params![if origin == "installed" {"stack.setup.complete"} else {"stack.reverified"}, key, now()])?;

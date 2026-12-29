@@ -97,7 +97,7 @@ async fn search(
     let (path, _) =
         search_kind(&query.kind).ok_or_else(|| ApiError::bad("Unsupported media type"))?;
     let mut items = Vec::new();
-    if let Some(service) = service_for_kind(&state, manager).await? {
+    if let Some(service) = manager_of(&state, manager).await? {
         let connection = Connection::open(&state, &service).await?;
         let rows = connection
             .call(
@@ -158,7 +158,7 @@ async fn match_item(
     if !matches!(kind.as_str(), "movie" | "show" | "artist" | "album") {
         return Err(ApiError::bad("Match a movie, show, artist or album"));
     }
-    let service = service(&state, &input.service_id).await?;
+    let service = load_manager(&state, &input.service_id).await?;
     if input.service_generation != service.generation
         || manager_kind(&kind) != Some(service.kind.as_str())
         || !valid_external_id(&kind, &input.external_id)
@@ -484,7 +484,7 @@ pub(super) async fn fetch_image(
         .managers
         .http
         .get(format!("{}{}", connection.base, local))
-        .header("X-Api-Key", &connection.key)
+        .header("X-Api-Key", &connection.credentials.secret)
         .send()
         .await?;
     if !response.status().is_success() {
@@ -829,7 +829,7 @@ pub(crate) async fn run(state: &AppState, payload: &Value) -> anyhow::Result<()>
             .await?
             .context("Find a metadata match before refreshing this item")?
     };
-    let service = service(state, &binding.service_id)
+    let service = load_manager(state, &binding.service_id)
         .await
         .map_err(|error| anyhow::anyhow!(error.2))?;
     if let Some(expected) = payload["service_generation"].as_str() {

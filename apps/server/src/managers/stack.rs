@@ -65,9 +65,10 @@ async fn login(
     if kind != "nzbget" {
         return Err(ApiError::not_found());
     }
-    let service = support::load(&state, &integration).await?;
+    let service = media_service::load(&state, &integration).await?;
+    let credentials = service.credentials(&state)?;
     Ok(Json(
-        json!({"username":service.credentials.username,"password":service.credentials.secret}),
+        json!({"username":credentials.username,"password":credentials.secret}),
     ))
 }
 #[derive(Deserialize)]
@@ -83,22 +84,11 @@ async fn install(
     Json(input): Json<Install>,
 ) -> Result<Json<Value>> {
     let p = security::require(&state, &headers, Capability::ManageServer).await?;
-    if !support::native_url(&input.native_url)
-        || input.native_url.len() > 2000
+    if !access::valid_native_url(&input.native_url)
         || (input.kind != "recyclarr" && !input.host_port.is_some_and(|p| p >= 1024))
         || (input.kind == "recyclarr"
             && (input.host_port.is_some() || !input.native_url.is_empty()))
-        || !matches!(
-            input.kind.as_str(),
-            "radarr"
-                | "sonarr"
-                | "lidarr"
-                | "bazarr"
-                | "prowlarr"
-                | "nzbget"
-                | "seerr"
-                | "recyclarr"
-        )
+        || (input.kind != "recyclarr" && Kind::of(&input.kind).is_none())
     {
         return Err(ApiError::bad("Choose a supported service and local port"));
     }
@@ -254,14 +244,10 @@ async fn action(
             .as_str()
             .unwrap_or_default()
             .to_owned();
-        let (kind, service) = storage::action_read_service(&state.db, c)
+        let service = storage::action_read_service(&state.db, c)
             .await?
             .ok_or_else(|| ApiError::conflict("Finish setting up the service API first"))?;
-        if matches!(kind.as_str(), "radarr" | "sonarr" | "lidarr") {
-            operations::ensure_idle(&state, &service).await?;
-        } else {
-            support::ensure_idle(&state, &service).await?;
-        }
+        media_service::ensure_idle(&state, &service).await?;
     }
     let result = controller::send(
         &state,
@@ -344,12 +330,6 @@ pub(crate) async fn provision(state: &AppState, job: &thelxinoe_jobs::Job) -> an
     Ok(())
 }
 
-#[derive(Deserialize, Serialize)]
-pub(super) struct ProvisionCredentials {
-    #[serde(flatten)]
-    pub(super) credentials: support::Credentials,
-}
-
 async fn setup(state: &AppState, key: &str, row: &storage::Provision) -> Result<()> {
     let secret_input = if let Some(encrypted) = &row.credential {
         String::from_utf8(
@@ -361,12 +341,10 @@ async fn setup(state: &AppState, key: &str, row: &storage::Provision) -> Result<
     } else {
         String::new()
     };
-    let credentials = serde_json::from_str::<ProvisionCredentials>(&secret_input)
-        .map(|stored| stored.credentials)
-        .unwrap_or(support::Credentials {
-            username: "thelxinoe".into(),
-            secret: secret_input,
-        });
+    let credentials = serde_json::from_str::<Credentials>(&secret_input).unwrap_or(Credentials {
+        username: "thelxinoe".into(),
+        secret: secret_input,
+    });
     let templates = controller::read(state, "/templates").await?;
     let template = templates["items"]
         .as_array()
@@ -417,6 +395,7 @@ async fn setup(state: &AppState, key: &str, row: &storage::Provision) -> Result<
         super::recyclarr::installed(state, key, &row.actor).await?;
         return Ok(());
     }
+    let kind = Kind::of(&row.kind).ok_or_else(unavailable)?;
     let service_name = match &row.service {
         Some(integration) => {
             storage::provision_read_manager_services(integration.clone(), &state.db).await?
@@ -428,49 +407,34 @@ async fn setup(state: &AppState, key: &str, row: &storage::Provision) -> Result<
     let mut registered = None;
     for _ in 0..60 {
         // Thelxinoe generated or preserved these credentials and started the container itself.
-        let registration = if matches!(row.kind.as_str(), "radarr" | "sonarr" | "lidarr") {
-            super::register_with_actor(
-                state.clone(),
-                super::Register {
-                    name: service_name.clone(),
-                    kind: row.kind.clone(),
-                    container_id: container.clone(),
-                    port,
-                    api_key: credentials.secret.clone(),
-                    url_base: thelxinoe_core::service_url_base(&row.kind).into(),
-                    allow_unverified: false,
-                    container_name: String::new(),
-                    setup: Some(key.to_owned()),
-                },
-                row.actor.clone(),
-            )
-            .await
-        } else {
-            support::provision(
-                state.clone(),
-                row.actor.clone(),
-                key,
-                json!({"name":service_name,"kind":row.kind,"container_id":container,"port":port,
-                    "credentials":{"username":credentials.username,"secret":credentials.secret},
-                    "native_url":row.native_url,"url_base":thelxinoe_core::service_url_base(&row.kind)}),
-            )
-            .await
-        };
+        let registration = media_service::register(
+            state,
+            media_service::Registration {
+                name: service_name.clone(),
+                kind,
+                container: container.clone(),
+                port,
+                credentials: credentials.clone(),
+                url_base: thelxinoe_core::service_url_base(&kind).into(),
+                native_url: row.native_url.clone(),
+                allow_unverified: false,
+                setup: Some(key.to_owned()),
+            },
+            row.actor.clone(),
+        )
+        .await;
         match registration {
-            Ok(Json(value)) => {
-                registered = Some(value);
+            Ok(id) => {
+                registered = Some(id);
                 break;
             }
             Err(error) => last = Some(error),
         }
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
     }
-    let registered = registered.ok_or_else(|| last.unwrap_or_else(unavailable))?;
-    let integration = registered["id"]
-        .as_str()
-        .ok_or_else(unavailable)?
-        .to_owned();
-    storage::provision_write_stack_provisions(registered, key.to_owned(), &state.db).await?;
+    let integration = registered.ok_or_else(|| last.unwrap_or_else(unavailable))?;
+    storage::provision_write_stack_provisions(integration.clone(), key.to_owned(), &state.db)
+        .await?;
     let authority = ownership::Authority {
         service: integration.clone(),
         scope: ownership::Scope::Setup {
@@ -478,18 +442,17 @@ async fn setup(state: &AppState, key: &str, row: &storage::Provision) -> Result<
         },
     };
     let origin = row.origin.clone();
-    let kind = row.kind.clone();
     ownership::with_authority(authority, async move {
-        if origin == "installed" && matches!(kind.as_str(), "radarr" | "sonarr" | "lidarr") {
+        if origin == "installed" && kind.is_manager() {
             let _guard = state.managers.guard.service(&kind).await;
             let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(90);
             loop {
                 let setup = async {
-                    super::prepare_library(state, &super::service(state, &integration).await?)
+                    super::prepare_library(state, &load_manager(state, &integration).await?)
                         .await?;
                     super::quality::ensure_defaults(
                         state,
-                        &super::service(state, &integration).await?,
+                        &load_manager(state, &integration).await?,
                     )
                     .await
                 }
@@ -506,20 +469,14 @@ async fn setup(state: &AppState, key: &str, row: &storage::Provision) -> Result<
                 }
             }
         }
-        if kind == "seerr" && origin == "installed" {
+        if kind == Kind::Seerr && origin == "installed" {
             super::seerr::initialize(state, &integration).await?;
-        } else if kind == "prowlarr" {
+        } else if kind == Kind::Prowlarr {
             super::indexers::ensure_hosts(state, &integration).await?;
         }
         // Required check: authenticated API readiness of this exact container.
-        if matches!(kind.as_str(), "radarr" | "sonarr" | "lidarr") {
-            let s = super::service(state, &integration).await?;
-            access::verify_endpoint(&Connection::open(state, &s).await?, None).await?;
-        } else {
-            let s = support::load(state, &integration).await?;
-            access::verify_endpoint(&support::connect(state, &s).await?, Some(&s.credentials))
-                .await?;
-        }
+        let s = media_service::load(state, &integration).await?;
+        Connection::open(state, &s).await?.verify().await?;
         Ok(())
     })
     .await

@@ -2,29 +2,9 @@
 use super::*;
 use axum::http::StatusCode;
 
+/// The name of a stored kind, which may be Recyclarr's.
 pub(super) fn label(kind: &str) -> &'static str {
-    match kind {
-        "radarr" => "Radarr",
-        "sonarr" => "Sonarr",
-        "lidarr" => "Lidarr",
-        "prowlarr" => "Prowlarr",
-        "bazarr" => "Bazarr",
-        "nzbget" => "NZBGet",
-        "seerr" => "Seerr",
-        _ => "The service",
-    }
-}
-fn default_port(kind: &str) -> Option<u16> {
-    Some(match kind {
-        "radarr" => 7878,
-        "sonarr" => 8989,
-        "lidarr" => 8686,
-        "prowlarr" => 9696,
-        "bazarr" => 6767,
-        "nzbget" => 6789,
-        "seerr" => 5055,
-        _ => return None,
-    })
+    Kind::of(kind).map_or("The service", Kind::label)
 }
 pub(super) fn container_missing() -> ApiError {
     ApiError(
@@ -44,8 +24,8 @@ pub(super) fn stopped(name: &str) -> ApiError {
     )
 }
 /// A service API request that never produced an HTTP response.
-pub(super) fn unreachable(kind: &str, base: &str, error: &reqwest::Error) -> ApiError {
-    let service = label(kind);
+pub(super) fn unreachable(kind: Kind, base: &str, error: &reqwest::Error) -> ApiError {
+    let service = kind.label();
     let target = base.trim_start_matches("http://");
     let host = target.rsplit_once(':').map_or(target, |(host, _)| host);
     let cause = std::iter::successors(Some(error as &dyn std::error::Error), |e| e.source())
@@ -68,22 +48,18 @@ pub(super) fn unreachable(kind: &str, base: &str, error: &reqwest::Error) -> Api
             "Thelxinoe can't resolve {host} on the shared Docker network. Docker's default bridge network doesn't resolve container names; connect both containers to a user-defined network"
         )
     } else if error.is_connect() {
-        match default_port(kind) {
-            Some(port) => format!(
-                "Nothing is answering at {target}. Check the internal port ({service} uses {port} by default) and that {service} has finished starting"
-            ),
-            None => format!(
-                "Nothing is answering at {target}. Check the internal port and that the service has finished starting"
-            ),
-        }
+        format!(
+            "Nothing is answering at {target}. Check the internal port ({service} uses {} by default) and that {service} has finished starting",
+            kind.default_port()
+        )
     } else {
         format!("The connection to {service} at {target} failed before it answered")
     };
     ApiError(StatusCode::CONFLICT, "dependency_unavailable", message)
 }
 /// A service answered, but refused a request sent to `endpoint`.
-pub(super) fn rejected(kind: &str, endpoint: &str, status: reqwest::StatusCode) -> ApiError {
-    let service = label(kind);
+pub(super) fn rejected(kind: Kind, endpoint: &str, status: reqwest::StatusCode) -> ApiError {
+    let service = kind.label();
     let code = status.as_u16();
     ApiError::conflict(match code {
         401 | 403 if kind == "nzbget" => format!(
@@ -93,7 +69,7 @@ pub(super) fn rejected(kind: &str, endpoint: &str, status: reqwest::StatusCode) 
             "{service} rejected the API key (HTTP {code}). Copy the current key from {service}'s Settings → General"
         ),
         404 if endpoint.ends_with("/status") => {
-            if access::supported(kind) && kind != "nzbget" {
+            if access::supported(&kind) && kind != "nzbget" {
                 format!(
                     "No {service} API answered at {endpoint}. Check that this is the {service} container and that the URL Base matches {service}'s Settings → General → URL Base"
                 )
@@ -107,8 +83,8 @@ pub(super) fn rejected(kind: &str, endpoint: &str, status: reqwest::StatusCode) 
     })
 }
 /// The container answered a status probe as a different application.
-pub(super) fn identity(kind: &str, reported: &Value) -> ApiError {
-    let service = label(kind);
+pub(super) fn identity(kind: Kind, reported: &Value) -> ApiError {
+    let service = kind.label();
     ApiError::conflict(
         match reported
             .as_str()
@@ -218,14 +194,14 @@ mod tests {
     #[test]
     fn responses_explain_keys_url_bases_and_identities() {
         let unauthorized = rejected(
-            "radarr",
+            Kind::Radarr,
             "/api/v3/system/status",
             reqwest::StatusCode::UNAUTHORIZED,
         );
         assert!(unauthorized.2.contains("Radarr rejected the API key"));
         assert!(
             rejected(
-                "sonarr",
+                Kind::Sonarr,
                 "/sonarr/api/v3/system/status",
                 reqwest::StatusCode::NOT_FOUND
             )
@@ -233,25 +209,34 @@ mod tests {
             .contains("URL Base")
         );
         assert!(
-            rejected("seerr", "/api/v1/status", reqwest::StatusCode::NOT_FOUND)
-                .2
-                .contains("internal port")
+            rejected(
+                Kind::Seerr,
+                "/api/v1/status",
+                reqwest::StatusCode::NOT_FOUND
+            )
+            .2
+            .contains("internal port")
         );
         assert_eq!(
-            rejected("radarr", "/api/v3/movie/4", reqwest::StatusCode::NOT_FOUND).2,
+            rejected(
+                Kind::Radarr,
+                "/api/v3/movie/4",
+                reqwest::StatusCode::NOT_FOUND
+            )
+            .2,
             "Radarr rejected the request (HTTP 404)"
         );
         assert!(
-            rejected("nzbget", "/jsonrpc", reqwest::StatusCode::UNAUTHORIZED)
+            rejected(Kind::Nzbget, "/jsonrpc", reqwest::StatusCode::UNAUTHORIZED)
                 .2
                 .contains("username or password")
         );
         assert_eq!(
-            identity("prowlarr", &json!("Radarr")).2,
+            identity(Kind::Prowlarr, &json!("Radarr")).2,
             "The selected container answered as Radarr, not Prowlarr"
         );
         assert_eq!(
-            identity("bazarr", &Value::Null).2,
+            identity(Kind::Bazarr, &Value::Null).2,
             "The selected container didn't answer like Bazarr"
         );
     }
