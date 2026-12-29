@@ -243,7 +243,10 @@ impl Gate {
         {
             return false;
         }
-        support::api_evidence(&self.state, &current.container, current.port, &current.kind)
+        let Some(kind) = Kind::of(&current.kind) else {
+            return false;
+        };
+        media_service::route(&self.state, kind, &current.container, current.port)
             .await
             .is_ok_and(|(_, source)| source == current.media_source)
     }
@@ -297,7 +300,7 @@ pub(super) async fn forward(
             "Service uploads are limited to 1 GiB".into(),
         ));
     }
-    let (connection, credentials) = connection(&state, &s).await?;
+    let connection = connection(&state, &s).await?;
     let private = connection.base;
     let path_and_query = request
         .uri()
@@ -345,7 +348,8 @@ pub(super) async fn forward(
         .request(parts.method, &target)
         .headers(headers)
         .body(reqwest::Body::wrap_stream(stream));
-    if let Some(credentials) = credentials {
+    if s.kind == "nzbget" {
+        let credentials = connection.credentials;
         // Always replace browser credentials with those of the saved connection.
         sending = sending.basic_auth(credentials.username, Some(credentials.secret));
     }

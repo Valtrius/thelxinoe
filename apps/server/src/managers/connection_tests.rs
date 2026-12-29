@@ -466,7 +466,7 @@ async fn prowlarr_advertises_the_peer_route_on_three_networks_with_url_bases() {
             })
             .await
             .unwrap();
-        let target = service(&state, "radarr").await.unwrap();
+        let target = load_manager(&state, "radarr").await.unwrap();
         let rows = mock.rows.lock().await;
         let values = &rows[0]["fields"];
         assert!(

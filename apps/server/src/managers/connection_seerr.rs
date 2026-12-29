@@ -60,7 +60,7 @@ pub(super) async fn apply(
             "Finish Seerr setup before connecting its media managers",
         ));
     }
-    let service = service(state, &target.id).await?;
+    let service = load_manager(state, &target.id).await?;
     let defaults = serde_json::from_value::<Defaults>(service.defaults).map_err(|_| {
         Failure::conflict(
             "Choose an existing root folder and request profile for this manager first",
@@ -109,7 +109,7 @@ pub(super) async fn apply(
             // Seerr returns stored API keys, which identify the manager exactly.
             r["apiKey"]
                 .as_str()
-                .is_some_and(|key| !key.is_empty() && key == manager.key)
+                .is_some_and(|key| !key.is_empty() && key == manager.credentials.secret)
                 || r["hostname"].as_str().is_some_and(|host| {
                     let port = r["port"].as_u64().and_then(|p| u16::try_from(p).ok());
                     reach.reaches(host, port)
@@ -142,7 +142,7 @@ pub(super) async fn apply(
             "Seerr connection settings changed; review those changes before retrying",
         ));
     }
-    let revision = digest(&json!([manager.key]));
+    let revision = digest(&json!([manager.credentials.secret]));
     let rotate = link.credential_revision.as_deref() != Some(&revision);
     let is4k = seerr::is_uhd(&profile["items"]);
     let is_default = previous
@@ -163,7 +163,7 @@ pub(super) async fn apply(
         wanted[key] = value.clone();
     }
     if previous.is_none() || rotate {
-        wanted["apiKey"] = json!(manager.key);
+        wanted["apiKey"] = json!(manager.credentials.secret);
     }
     let hash = digest(&evidence(&wanted));
     if previous

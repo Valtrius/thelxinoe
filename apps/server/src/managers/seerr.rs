@@ -36,8 +36,8 @@ async fn connection(state: &AppState) -> Result<(String, Connection<'_>)> {
             "Seerr is not connected. An administrator can install it in Settings → Media services.",
         )
     })?;
-    let service = support::load(state, &id).await?;
-    Ok((id, support::connect(state, &service).await?))
+    let service = media_service::load(state, &id).await?;
+    Ok((id, Connection::open(state, &service).await?))
 }
 
 async fn call(
@@ -61,7 +61,7 @@ async fn call(
         .managers
         .http
         .request(method, url)
-        .header("X-Api-Key", &c.key);
+        .header("X-Api-Key", &c.credentials.secret);
     if let Some(user) = user {
         request = request.header("X-Api-User", user.to_string());
     }
@@ -446,7 +446,7 @@ struct ProfileQuery {
     media_id: i64,
 }
 async fn request_manager(state: &AppState, kind: &str) -> Result<Service> {
-    super::service_for_kind(state, kind).await?.ok_or_else(|| {
+    super::manager_of(state, kind).await?.ok_or_else(|| {
         ApiError::conflict(format!(
             "Connect {kind} in Media services before requesting this media"
         ))
@@ -722,8 +722,8 @@ async fn bootstrap_endpoint(
 /// transferred. Runs only under that service's setup or transfer authority.
 pub(super) async fn initialize(state: &AppState, service: &str) -> Result<()> {
     let service = service.to_owned();
-    let remote = support::load(state, &service).await?;
-    let c = support::connect(state, &remote).await?;
+    let remote = media_service::load(state, &service).await?;
+    let c = Connection::open(state, &remote).await?;
     let _guard = state.managers.guard.service("seerr").await;
     if c.get("auth/me").await.is_err() {
         let token = thelxinoe_auth::token();
@@ -771,8 +771,8 @@ pub(super) async fn administrator(
     service: &str,
     principal: &Principal,
 ) -> Result<i64> {
-    let remote = support::load(state, service).await?;
-    let c = support::connect(state, &remote).await?;
+    let remote = media_service::load(state, service).await?;
+    let c = Connection::open(state, &remote).await?;
     let id = user_locked(&c, principal).await?;
     let read = call(
         &c,

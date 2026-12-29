@@ -57,12 +57,11 @@ pub(super) async fn ensure_hosts(state: &AppState, id: &str) -> Result<()> {
     Ok(())
 }
 async fn connect<'a>(state: &'a AppState, id: &str) -> Result<Connection<'a>> {
-    let service = support::load(state, id).await?;
-    let c = support::connect(state, &service).await?;
-    if c.kind != "prowlarr" {
+    let service = media_service::load(state, id).await?;
+    if service.kind != Kind::Prowlarr {
         return Err(ApiError::not_found());
     }
-    Ok(c)
+    Connection::open(state, &service).await
 }
 async fn schema(
     State(state): State<AppState>,
@@ -228,7 +227,7 @@ async fn submit(
             c.url_base,
             if test { "indexer/test" } else { "indexer" }
         ))
-        .header("X-Api-Key", &c.key)
+        .header("X-Api-Key", &c.credentials.secret)
         .json(&body)
         .send()
         .await

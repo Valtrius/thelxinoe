@@ -127,7 +127,7 @@ async fn search(
     let series = super::status::series(&state, &id).await?;
     let command = command(&series, &input)?;
     let _guard = state.managers.guard.service("sonarr").await;
-    let s = service(&state, &series.service).await?;
+    let s = load_manager(&state, &series.service).await?;
     run(
         &Connection::open(&state, &s).await?,
         &series,
@@ -158,7 +158,7 @@ async fn monitor(
     let series = super::status::series(&state, &id).await?;
     let ids = episodes(&series, &input.episodes)?;
     let _guard = state.managers.guard.service("sonarr").await;
-    let s = service(&state, &series.service).await?;
+    let s = load_manager(&state, &series.service).await?;
     Connection::open(&state, &s)
         .await?
         .call(
@@ -189,7 +189,7 @@ async fn episode(
     security::require(&state, &headers, Capability::ManageServer).await?;
     let series = super::status::series(&state, &id).await?;
     episodes(&series, &[episode])?;
-    let s = service(&state, &series.service).await?;
+    let s = load_manager(&state, &series.service).await?;
     let current = Connection::open(&state, &s)
         .await?
         .get(&format!("episode/{episode}"))
@@ -257,7 +257,7 @@ async fn releases(
     security::require(&state, &headers, Capability::ManageServer).await?;
     let series = super::status::series(&state, &id).await?;
     let query = release_query(&series, &target)?;
-    let s = service(&state, &series.service).await?;
+    let s = load_manager(&state, &series.service).await?;
     // Indexer searches can outlast one ordinary request, so the list is read like a
     // whole library.
     let rows = Connection::open(&state, &s)
@@ -288,7 +288,7 @@ async fn grab(
     }
     let series = super::status::series(&state, &id).await?;
     let _guard = state.managers.guard.service("sonarr").await;
-    let s = service(&state, &series.service).await?;
+    let s = load_manager(&state, &series.service).await?;
     // No automatic retry: an interrupted grab can have reached the download client.
     Connection::open(&state, &s)
         .await?

@@ -17,7 +17,7 @@ const RECENT_SECONDS: i64 = 30;
 
 pub(super) struct ServiceInventory {
     pub generation: String,
-    pub kind: String,
+    pub kind: Kind,
     pub claims: Result<BTreeMap<(i64, i64), Claim>>,
 }
 pub(super) struct ManagerInventory {
@@ -27,7 +27,7 @@ pub(super) struct ManagerInventory {
     files: BTreeMap<String, (String, String)>,
 }
 impl ServiceInventory {
-    pub fn from_claims(generation: String, kind: String, result: Result<Vec<Claim>>) -> Self {
+    pub fn from_claims(generation: String, kind: Kind, result: Result<Vec<Claim>>) -> Self {
         let claims = result.and_then(|claims| {
             let mut indexed = BTreeMap::new();
             for claim in claims {
@@ -65,7 +65,7 @@ pub(super) async fn observe(
     let keys = storage::reconcile_read_manager_services(&state.db, kinds).await?;
     let mut services = BTreeMap::new();
     for key in keys {
-        let s = service(state, &key).await?;
+        let s = load_manager(state, &key).await?;
         let result = inventory(state, &s, None).await;
         services.insert(
             key,
@@ -93,7 +93,7 @@ pub(super) async fn reconcile_observation(
         ));
     }
     for (key, inventory) in &observed.services {
-        if service(state, key).await?.generation != inventory.generation {
+        if load_manager(state, key).await?.generation != inventory.generation {
             return Err(ApiError::conflict(
                 "Manager configuration changed during inventory acquisition",
             ));
@@ -137,7 +137,7 @@ async fn retention_permission(
 ) -> Result<Json<Value>> {
     let actor = security::require(&state, &headers, Capability::ManageServer).await?;
     let _lease = state.media_operations.write().await;
-    let service = service(&state, &key).await?;
+    let service = load_manager(&state, &key).await?;
     let _guard = state.managers.guard.service(&service.kind).await;
     storage::retention_permission(&state.db, key, input.enabled, actor.user.id).await?;
     Ok(Json(json!({"saved":true})))

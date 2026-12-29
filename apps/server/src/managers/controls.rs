@@ -18,7 +18,7 @@ async fn target(state: &AppState, key: String) -> Result<(Service, Value, String
     let row = storage::target(&state.db, key)
         .await?
         .ok_or_else(ApiError::not_found)?;
-    let s = service(state, &row.0).await?;
+    let s = load_manager(state, &row.0).await?;
     let id = row
         .1
         .ok_or_else(|| ApiError::conflict("Request has not reached the manager yet"))?;
@@ -229,8 +229,8 @@ mod tests {
             &state,
             format!("http://{address}"),
             String::new(),
-            "fixture".into(),
-            "sonarr".into(),
+            Credentials::key("fixture"),
+            Kind::Sonarr,
         );
         let series = json!({"id":7,"seasons":[{"seasonNumber":0},{"seasonNumber":3}]});
         assert!(

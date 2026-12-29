@@ -39,7 +39,7 @@ async fn remove_movie(
         operations::protected_or_active(&state, media, &[]).await?;
     }
     let _guard = state.managers.guard.service("radarr").await;
-    let s = service(&state, &movie.service).await?;
+    let s = load_manager(&state, &movie.service).await?;
     let c = Connection::open(&state, &s).await?;
     let options = RadarrOptions {
         remove: true,

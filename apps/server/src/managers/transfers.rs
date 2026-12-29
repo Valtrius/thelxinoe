@@ -305,18 +305,14 @@ async fn test(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Json<Value>> {
-    security::require(&state, &headers, Capability::ManageServer).await?;
+    let actor = security::require(&state, &headers, Capability::ManageServer).await?;
     let record = storage::connected(&state.db, id.clone())
         .await?
         .ok_or_else(ApiError::not_found)?;
-    match record.kind.as_str() {
-        "radarr" | "sonarr" | "lidarr" => Ok(Json(super::test_manager(&state, &id).await?)),
-        "recyclarr" => {
-            let actor = security::require(&state, &headers, Capability::ManageServer).await?;
-            validate_recyclarr(&state, &record.container, Some(actor.user.id)).await
-        }
-        _ => Ok(Json(support::test(&state, &id).await?)),
+    if record.kind == "recyclarr" {
+        return validate_recyclarr(&state, &record.container, Some(actor.user.id)).await;
     }
+    Ok(Json(media_service::test(&state, &id).await?))
 }
 
 async fn forget(
@@ -416,27 +412,21 @@ async fn review(
     let _guard = state.managers.guard.service(&record.kind).await;
     let mut blockers: Vec<String> = Vec::new();
     // Read-only API evidence: identity, version and activity, before anything stops.
-    let api = match record.kind.as_str() {
-        "recyclarr" => json!({}),
-        "radarr" | "sonarr" | "lidarr" => match super::test_manager(&state, &service).await {
+    let api = match Kind::of(&record.kind) {
+        None => json!({}),
+        Some(kind) => match media_service::test(&state, &service).await {
             Ok(value) => {
-                if let Err(error) = operations::ensure_idle(&state, &service).await {
-                    blockers.push(format!("{} is busy: {}. Wait for active imports, downloads or commands to finish, then review again", failures::label(&record.kind), error.2));
-                }
-                value
-            }
-            Err(error) => {
-                blockers.push(format!(
-                    "{}. Start the original and test its connection, then review again",
-                    error.2
-                ));
-                json!({})
-            }
-        },
-        _ => match support::test(&state, &service).await {
-            Ok(value) => {
-                if let Err(error) = support::ensure_idle(&state, &service).await {
-                    blockers.push(format!("{} is busy: {}. Wait until it is idle, with no queued downloads or running jobs, then review again", failures::label(&record.kind), error.2));
+                if let Err(error) = media_service::ensure_idle(&state, &service).await {
+                    blockers.push(format!(
+                        "{} is busy: {}. {}, then review again",
+                        kind.label(),
+                        error.2,
+                        if kind.is_manager() {
+                            "Wait for active imports, downloads or commands to finish"
+                        } else {
+                            "Wait until it is idle, with no queued downloads or running jobs"
+                        }
+                    ));
                 }
                 value
             }
@@ -530,7 +520,7 @@ async fn recyclarr_targets(
         let s = connected(state, manager["id"].as_str().ok_or_else(unavailable)?).await?;
         let c = Connection::open(state, &s).await?;
         // The same instance: Recyclarr's saved key authenticates against the Owned manager.
-        if imported["secret"] != digest(&json!(c.key)) {
+        if imported["secret"] != digest(&json!(c.credentials.secret)) {
             blockers.push(format!(
                 "Recyclarr's {} API key doesn't match the Owned {}; it targets a different instance",
                 failures::label(kind),
@@ -1098,12 +1088,9 @@ async fn drive(state: &AppState, t: &storage::Row) -> Result<bool> {
                 }
             }
             // Recheck activity immediately before the original stops.
-            let busy = match t.kind.as_str() {
-                "recyclarr" => Ok(()),
-                "radarr" | "sonarr" | "lidarr" => {
-                    operations::ensure_idle(state, &t.service_id).await
-                }
-                _ => support::ensure_idle(state, &t.service_id).await,
+            let busy = match Kind::of(&t.kind) {
+                Some(_) => media_service::ensure_idle(state, &t.service_id).await,
+                None => Ok(()),
             };
             if let Err(error) = busy {
                 return wait(
@@ -1224,52 +1211,21 @@ async fn commit(state: &AppState, t: &storage::Row) -> Result<()> {
     // Transfer-scoped, read-only identity check of the exact replacement before commit.
     // The reviewed replacement's own storage mapping becomes the recorded layout.
     let mut media_source = String::new();
-    let credential = match t.kind.as_str() {
-        "recyclarr" => None,
-        "radarr" | "sonarr" | "lidarr" => {
-            let s = connected(state, &t.service_id).await?;
-            let key = String::from_utf8(
-                state
-                    .secrets
-                    .decrypt(&format!("manager:{}", s.id), &s.credential)?,
-            )
-            .map_err(|_| unavailable())?;
-            let (base, media) = evidence(state, &replacement, port).await?;
+    let credential = match Kind::of(&t.kind) {
+        None => None,
+        Some(kind) => {
+            let credentials = connected(state, &t.service_id).await?.credentials(state)?;
+            let (base, media) = media_service::route(state, kind, &replacement, port).await?;
             media_source = media;
-            let c =
-                Connection::validation(state, base, url_base.clone(), key.clone(), t.kind.clone());
-            let status = c.get("system/status").await?;
-            if !status["appName"]
-                .as_str()
-                .is_some_and(|n| n.eq_ignore_ascii_case(&t.kind))
-            {
-                return Err(failures::identity(&t.kind, &status["appName"]));
-            }
+            let stored = serde_json::to_vec(&credentials).map_err(|_| unavailable())?;
+            Connection::validation(state, base, url_base.clone(), credentials, kind)
+                .identify()
+                .await?;
             Some(
                 state
                     .secrets
-                    .encrypt(&format!("provision:{}", t.id), key.as_bytes())?,
+                    .encrypt(&format!("provision:{}", t.id), &stored)?,
             )
-        }
-        _ => {
-            let s = support::load_connected(state, &t.service_id).await?;
-            let (base, media) = support::api_evidence(state, &replacement, port, &t.kind).await?;
-            media_source = media;
-            let c = Connection::validation(
-                state,
-                base,
-                url_base.clone(),
-                s.credentials.secret.clone(),
-                t.kind.clone(),
-            );
-            support::version(&c, &s.credentials).await?;
-            let stored = super::stack::ProvisionCredentials {
-                credentials: s.credentials.clone(),
-            };
-            Some(state.secrets.encrypt(
-                &format!("provision:{}", t.id),
-                &serde_json::to_vec(&stored).map_err(|_| unavailable())?,
-            )?)
         }
     };
     storage::commit(
@@ -1756,18 +1712,11 @@ pub(crate) async fn connected_health(state: &AppState) -> anyhow::Result<()> {
         {
             continue;
         }
-        let _ = match kind {
-            "radarr" | "sonarr" | "lidarr" => super::test_manager(state, id).await.map(|_| ()),
-            "recyclarr" => {
-                let container = connection["container_id"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_owned();
-                validate_recyclarr(state, &container, None)
-                    .await
-                    .map(|_| ())
-            }
-            _ => support::test(state, id).await.map(|_| ()),
+        let _ = if kind == "recyclarr" {
+            let container = connection["container_id"].as_str().unwrap_or_default();
+            validate_recyclarr(state, container, None).await.map(|_| ())
+        } else {
+            media_service::test(state, id).await.map(|_| ())
         };
     }
     Ok(())

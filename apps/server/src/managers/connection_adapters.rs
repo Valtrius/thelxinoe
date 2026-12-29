@@ -33,25 +33,9 @@ async fn open<'a>(state: &'a AppState, endpoint: &Endpoint) -> Attempt<(Endpoint
             endpoint.name
         )));
     }
-    let c = if matches!(endpoint.kind.as_str(), "radarr" | "sonarr" | "lidarr") {
-        let manager = service(state, &endpoint.id).await?;
-        let c = Connection::open(state, &manager).await?;
-        let status = c.get("system/status").await?;
-        if !status["appName"]
-            .as_str()
-            .is_some_and(|name| name.eq_ignore_ascii_case(&endpoint.kind))
-        {
-            return Err(Failure::conflict(
-                failures::identity(&endpoint.kind, &status["appName"]).2,
-            ));
-        }
-        c
-    } else {
-        let support = support::load(state, &endpoint.id).await?;
-        let c = support::connect(state, &support).await?;
-        support::version(&c, &support.credentials).await?;
-        c
-    };
+    let service = media_service::load(state, &endpoint.id).await?;
+    let c = Connection::open(state, &service).await?;
+    c.identify().await?;
     Ok((endpoint, c))
 }
 
@@ -211,9 +195,9 @@ async fn addresses(state: &AppState, source: &Endpoint, target: &Endpoint) -> At
                     network: network["id"].as_str().unwrap().to_owned(),
                     // Docker DNS resolves this name on a network shared by the
                     // caller. Prowlarr's Host allowlist also survives IP changes.
-                    source_host: support::docker_host(&a)?.to_owned(),
+                    source_host: media_service::docker_host(&a)?.to_owned(),
                     target: if thelxinoe_core::service_gateway_auth(&target.kind) {
-                        support::docker_host(&b)?.to_owned()
+                        media_service::docker_host(&b)?.to_owned()
                     } else {
                         target_address
                     },
@@ -246,7 +230,7 @@ pub(super) async fn apply(
     }
     let target =
         target.ok_or_else(|| Failure::unavailable("Target service is no longer connected"))?;
-    let (target, target_connection) = open(state, target).await?;
+    let (target, mut target_connection) = open(state, target).await?;
     let target = &target;
     let route = addresses(state, source, target).await?;
     tracing::debug!(network = %route.network, source = %source.id, target = %target.id, "Selected service peer route");
@@ -289,31 +273,24 @@ pub(super) async fn apply(
             target.kind.clone(),
             json!({
             "prowlarrUrl":format!("http://{}:{}{}",route.source_host,source.port,c.url_base),
-            "baseUrl":format!("http://{target_address}:{}{}",target.port,target_connection.url_base),"apiKey":target_connection.key}),
+            "baseUrl":format!("http://{target_address}:{}{}",target.port,target_connection.url_base),"apiKey":target_connection.credentials.secret}),
         )
     } else {
-        let download = support::load(state, &target.id).await?;
         let category = format!("thelxinoe-{}-{}", source.kind, &link.id[..12]);
-        ensure_category(
-            state,
-            target,
-            &target_connection,
-            &download.credentials,
-            &category,
-        )
-        .await?;
+        target_connection.ensure_category(&category).await?;
+        let login = &target_connection.credentials;
         // NZBGet disables authentication with an empty control password;
         // Arr requires either both credentials or neither.
-        let username = if download.credentials.secret.is_empty() {
+        let username = if login.secret.is_empty() {
             ""
         } else {
-            download.credentials.username.as_str()
+            login.username.as_str()
         };
         (
             "downloadclient",
             "Nzbget".into(),
             json!({"host":target_address,"port":target.port,
-            "useSsl":false,"username":username,"password":download.credentials.secret,
+            "useSsl":false,"username":username,"password":login.secret,
             "movieCategory":category,"tvCategory":category,"musicCategory":category,"category":category}),
         )
     };
@@ -390,64 +367,6 @@ async fn refuse_unmanaged(
             )
         }));
     }
-    Ok(())
-}
-
-async fn ensure_category(
-    state: &AppState,
-    target: &Endpoint,
-    c: &Connection<'_>,
-    credentials: &support::Credentials,
-    name: &str,
-) -> Attempt<()> {
-    let mutex = lock(state, &format!("nzbget-config:{}", target.id));
-    let _guard = mutex.lock().await;
-    let mut config = support::rpc(c, credentials, "loadconfig", json!([])).await?;
-    let rows = config
-        .as_array_mut()
-        .ok_or_else(|| Failure::unavailable("NZBGet configuration is unavailable"))?;
-    if rows.iter().any(|r| {
-        r["Name"]
-            .as_str()
-            .is_some_and(|n| n.starts_with("Category") && n.ends_with(".Name"))
-            && r["Value"] == name
-    }) {
-        return Ok(());
-    }
-    // Allocate beyond every existing category field; never rewrite numbered
-    // slots or custom category destinations belonging to the administrator.
-    let slot = rows
-        .iter()
-        .filter_map(|r| r["Name"].as_str())
-        .filter_map(|n| {
-            n.strip_prefix("Category")?
-                .split_once('.')?
-                .0
-                .parse::<u32>()
-                .ok()
-        })
-        .max()
-        .unwrap_or(0)
-        .checked_add(1)
-        .ok_or_else(|| Failure::conflict("NZBGet category limit reached"))?;
-    rows.push(json!({"Name":format!("Category{slot}.Name"),"Value":name}));
-    if support::rpc(c, credentials, "saveconfig", json!([config])).await? != true {
-        return Err(Failure::unavailable(
-            "NZBGet did not save the connection category",
-        ));
-    }
-    support::rpc(c, credentials, "reload", json!([])).await?;
-    let ready = async {
-        loop {
-            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-            if support::version(c, credentials).await.is_ok() {
-                return;
-            }
-        }
-    };
-    tokio::time::timeout(std::time::Duration::from_secs(40), ready)
-        .await
-        .map_err(|_| Failure::unavailable("NZBGet is restarting; the connection will retry"))?;
     Ok(())
 }
 
@@ -727,7 +646,7 @@ async fn bazarr(
     if let Some((target_connection, address)) = target_connection {
         wanted["ip"] = json!(address);
         wanted["port"] = json!(target.unwrap().port);
-        wanted["apikey"] = json!(target_connection.key);
+        wanted["apikey"] = json!(target_connection.credentials.secret);
         wanted["ssl"] = json!(false);
         wanted["base_url"] = json!(target_connection.url_base);
     }
@@ -757,7 +676,7 @@ async fn bazarr(
             .managers
             .http
             .post(format!("{}{}/api/system/settings", c.base, c.url_base))
-            .header("X-API-KEY", &c.key)
+            .header("X-API-KEY", &c.credentials.secret)
             .form(&form)
             .send()
             .await

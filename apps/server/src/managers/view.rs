@@ -16,8 +16,6 @@ async fn services(State(state): State<AppState>, headers: HeaderMap) -> Result<J
     Ok(Json(listing(&state).await))
 }
 
-const MANAGERS: [&str; 3] = ["radarr", "sonarr", "lidarr"];
-
 /// Each part that could not be read is named in `errors`; the rest still shows.
 pub(super) async fn listing(state: &AppState) -> Value {
     let (managers, support, containers, stack, stages, connections, updates) = tokio::join!(
@@ -59,12 +57,12 @@ pub(super) async fn listing(state: &AppState) -> Value {
     let items = transfers::KINDS
         .iter()
         .map(|kind| {
+            let manager = Kind::of(kind).is_some_and(Kind::is_manager);
             let kind = json!(kind);
             let mut service = find(&stages["items"], "kind", &kind);
             if service.is_null() {
                 service = json!({ "kind": kind });
             }
-            let manager = MANAGERS.iter().any(|m| kind == *m);
             service["integration"] = if manager {
                 find(&managers["items"], "kind", &kind)
             } else {

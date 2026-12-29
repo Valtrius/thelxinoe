@@ -121,7 +121,7 @@ pub(in crate::managers) async fn capture_update(state: &AppState, key: &str) -> 
         {
             continue;
         }
-        let service = service(state, &target.service_id).await?;
+        let service = load_manager(state, &target.service_id).await?;
         snapshots.insert(
             service.id.clone(),
             snapshot(&Connection::open(state, &service).await?).await?,
@@ -179,10 +179,10 @@ pub(crate) async fn run_job(state: &AppState, job: &thelxinoe_jobs::Job) -> anyh
         for target in &targets {
             let catalog=&catalogs[&target.kind];
             if !customized && !catalog["items"].as_array().into_iter().flatten().any(|p|p["trash_id"]==target.trash_id) { return Err(ApiError::conflict("Selected guide disappeared; choose another guide")); }
-            let s=service(state,&target.service_id).await?;
+            let s=load_manager(state,&target.service_id).await?;
             let c=Connection::open(state,&s).await?;
             if !before.contains_key(&s.id) { before.insert(s.id.clone(),snapshot(&c).await?); }
-            remote.push(json!({"service_id":s.id,"kind":s.kind,"container_id":s.container,"port":s.port,"url_base":s.url_base,"generation":s.generation,"trash_id":target.trash_id,"revision":target.revision,"profile_id":target.profile_id,"quality_sizes":target.quality_sizes,"reset_scores":target.reset_scores,"groups":target.groups,"overrides":target.overrides,"secret":c.key}));
+            remote.push(json!({"service_id":s.id,"kind":s.kind,"container_id":s.container,"port":s.port,"url_base":s.url_base,"generation":s.generation,"trash_id":target.trash_id,"revision":target.revision,"profile_id":target.profile_id,"quality_sizes":target.quality_sizes,"reset_scores":target.reset_scores,"groups":target.groups,"overrides":target.overrides,"secret":c.credentials.secret}));
         }
         let catalog=catalogs.values().next().ok_or_else(unavailable)?;
         if job.payload["configuration_revision"].as_str().is_some_and(|revision|configuration["revision"]!=revision) {
@@ -204,7 +204,7 @@ pub(crate) async fn run_job(state: &AppState, job: &thelxinoe_jobs::Job) -> anyh
             return Err(ApiError::conflict("Recyclarr reported errors; inspect the run output before retrying"));
         }
         let mut after=serde_json::Map::new();
-        for target in &targets { if !after.contains_key(&target.service_id) { after.insert(target.service_id.clone(),snapshot(&Connection::open(state,&service(state,&target.service_id).await?).await?).await?); } }
+        for target in &targets { if !after.contains_key(&target.service_id) { after.insert(target.service_id.clone(),snapshot(&Connection::open(state,&load_manager(state,&target.service_id).await?).await?).await?); } }
         evidence["after"]=json!(after);
         if kind == OutcomeKind::Previewed {
             if evidence["before"]!=evidence["after"] { return Err(ApiError::conflict("Preview unexpectedly changed Arr settings")); }

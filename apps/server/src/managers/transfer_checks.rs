@@ -197,7 +197,7 @@ async fn apply(state: &AppState, t: &storage::Row, action: &str) -> Result<Value
             super::indexers::ensure_hosts(state, &t.service_id).await?;
             Ok(json!({"applied":true}))
         }
-        "nzbget.credentials" => super::support::ensure_password(state, &t.service_id).await,
+        "nzbget.credentials" => media_service::ensure_password(state, &t.service_id).await,
         "recyclarr.schedule" => {
             let targets = t.review["recyclarr_targets"].clone();
             storage::recyclarr_schedule(
@@ -497,20 +497,20 @@ async fn support_checks(
     checks: &mut [Value],
 ) {
     let result = async {
-        let s = support::load_connected(state, &t.service_id).await?;
-        let c = support::connect(state, &s).await?;
-        let version = support::version(&c, &s.credentials).await?;
+        let s = connected(state, &t.service_id).await?;
+        let c = Connection::open(state, &s).await?;
+        let version = c.identify().await?;
         set(checks, "api_ready", "passed", Value::Null, json!({"version":version,"container":s.container}));
         match t.kind.as_str() {
             "nzbget" => {
-                let status = support::rpc(&c, &s.credentials, "status", json!([])).await?;
-                let queue = support::rpc(&c, &s.credentials, "listgroups", json!([0])).await?;
+                let status = c.rpc("status", json!([])).await?;
+                let queue = c.rpc("listgroups", json!([0])).await?;
                 let idle = status["PostJobCount"].as_u64() == Some(0) && queue.as_array().is_some_and(Vec::is_empty);
                 set(checks, "queue_idle", if idle {"passed"} else {"failed"}, if idle {Value::Null} else {json!("NZBGet has queued or post-processing downloads")},
                     json!({"queued":queue.as_array().map(Vec::len),"post_jobs":status["PostJobCount"]}));
                 // Hidden duplicate records can outnumber visible history by millions.
-                let history = support::rpc(&c, &s.credentials, "history", json!([false])).await?;
-                let config = support::rpc(&c, &s.credentials, "config", json!([])).await?;
+                let history = c.rpc("history", json!([false])).await?;
+                let config = c.rpc("config", json!([])).await?;
                 let categories: Vec<Value> = config.as_array().into_iter().flatten()
                     .filter(|r| r["Name"].as_str().is_some_and(|n| n.starts_with("Category")))
                     .map(|r| r["Name"].clone()).collect();

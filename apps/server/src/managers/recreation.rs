@@ -5,27 +5,13 @@
 //! name, the exact mount evidence and the same service API identity and credentials.
 use super::*;
 
-pub(super) struct Recorded {
-    pub(super) kind: String,
-    pub(super) container: String,
-    pub(super) container_name: String,
-    pub(super) port: u16,
-    pub(super) url_base: String,
-    pub(super) media_source: String,
-    pub(super) credential: Vec<u8>,
-    /// Owned services keep the identity their controller records.
-    pub(super) owned: bool,
-}
-
 /// Return the container that now serves `id`, after `missing` disappeared from Docker.
 pub(super) async fn follow(state: &AppState, id: &str, missing: &str) -> Result<String> {
-    let record = storage::recorded(id.to_owned(), &state.db)
-        .await?
-        .ok_or_else(ApiError::not_found)?;
-    let service = failures::label(&record.kind);
-    if record.container != missing {
+    let s = connected(state, id).await?;
+    let service = s.kind.label();
+    if s.container != missing {
         // Another request already followed the recreated container.
-        return Ok(record.container);
+        return Ok(s.container);
     }
     let lost = |detail: &str| {
         ApiError(
@@ -34,10 +20,11 @@ pub(super) async fn follow(state: &AppState, id: &str, missing: &str) -> Result<
             format!("{service}'s container no longer exists. {detail}"),
         )
     };
-    if record.owned {
+    // Owned services keep the identity their controller records.
+    if storage::provisioned(&state.db, &s).await? {
         return Err(lost("Review it in Media services."));
     }
-    let name = record.container_name.as_str();
+    let name = s.container_name.as_str();
     if name.is_empty() {
         return Err(lost("Choose its current container in Edit connection."));
     }
@@ -60,13 +47,8 @@ pub(super) async fn follow(state: &AppState, id: &str, missing: &str) -> Result<
             "No container is named {name} anymore; if it was recreated under another name, choose it in Edit connection."
         )));
     };
-    let manager = matches!(record.kind.as_str(), "radarr" | "sonarr" | "lidarr");
-    let (base, evidence) = if manager {
-        evidence(state, &recreated, record.port).await?
-    } else {
-        support::api_evidence(state, &recreated, record.port, &record.kind).await?
-    };
-    if evidence != record.media_source {
+    let (base, media_source) = media_service::route(state, s.kind, &recreated, s.port).await?;
+    if media_source != s.media_source {
         return Err(ApiError::conflict(format!(
             "{service}'s container was recreated as {name} with different storage mounts. Review the new layout in Edit connection before Thelxinoe uses it."
         )));
@@ -79,24 +61,15 @@ pub(super) async fn follow(state: &AppState, id: &str, missing: &str) -> Result<
         ));
     }
     // The stored credential proves the recreated container serves the same application state.
-    let scope = format!("{}:{id}", if manager { "manager" } else { "support" });
-    let plaintext = state.secrets.decrypt(&scope, &record.credential)?;
-    let credentials = if manager {
-        support::Credentials {
-            username: String::new(),
-            secret: String::from_utf8(plaintext).map_err(|_| unavailable())?,
-        }
-    } else {
-        serde_json::from_slice(&plaintext).map_err(|_| unavailable())?
-    };
-    let c = Connection::validation(
+    Connection::validation(
         state,
         base,
-        record.url_base.clone(),
-        credentials.secret.clone(),
-        record.kind.clone(),
-    );
-    access::verify_endpoint(&c, Some(&credentials)).await?;
+        s.url_base.clone(),
+        s.credentials(state)?,
+        s.kind,
+    )
+    .verify()
+    .await?;
     if !storage::follow(
         &state.db,
         id.to_owned(),
@@ -105,8 +78,8 @@ pub(super) async fn follow(state: &AppState, id: &str, missing: &str) -> Result<
     )
     .await?
     {
-        return match storage::recorded(id.to_owned(), &state.db).await? {
-            Some(current) if current.container != missing => Ok(current.container),
+        return match connected(state, id).await {
+            Ok(current) if current.container != missing => Ok(current.container),
             _ => Err(lost(
                 "Its recreated container already belongs to another service's connection; choose its container in Edit connection.",
             )),

@@ -156,11 +156,7 @@ async fn idle(state: &AppState, provision: &str) -> Result<()> {
             "Stop the Recyclarr job definition before updating",
         ));
     }
-    if ["radarr", "sonarr", "lidarr"].contains(&kind.as_str()) {
-        operations::ensure_idle(state, &service).await
-    } else {
-        support::ensure_idle(state, &service).await
-    }
+    media_service::ensure_idle(state, &service).await
 }
 
 pub(crate) async fn run_job(state: &AppState, job: &thelxinoe_jobs::Job) -> anyhow::Result<bool> {
