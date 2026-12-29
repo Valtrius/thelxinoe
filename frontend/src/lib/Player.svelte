@@ -22,6 +22,8 @@
     X,
   } from '@lucide/svelte';
   import SegmentSkip from './SegmentSkip.svelte';
+  import CenterPlaybackIcon from './CenterPlaybackIcon.svelte';
+  import PausedIndicator from './PausedIndicator.svelte';
   import PlayerOption from './PlayerOption.svelte';
   import StyledSubtitles from './StyledSubtitles.svelte';
   import { chapterAt, chapterMarks, chapterTitle } from './chapters';
@@ -664,16 +666,16 @@
         size="icon"
         variant="player"
         data-sidebar-resize="xy-pos"
-        class={`center-playback aspect-square size-auto h-full max-h-16 rounded-full bg-background/45 transition-opacity duration-(--animation-duration) ease-[ease] motion-reduce:transition-none [&_svg]:size-1/2 ${controlsShown ? 'pointer-events-auto' : 'opacity-0'}`}
+        class={`center-playback aspect-square size-auto h-full max-h-16 transition-opacity duration-(--animation-duration) ease-[ease] motion-reduce:transition-none [&_svg]:size-3/4 ${controlsShown ? 'pointer-events-auto' : 'opacity-0'}`}
         aria-hidden="true"
         tabindex={-1}
         onclick={toggle}
       >
-        {#if engine.paused}<Play fill="currentColor" />{:else}<Pause
-            fill="currentColor"
-          />{/if}
+        <CenterPlaybackIcon icon={engine.paused ? 'play' : 'pause'} />
       </Button>
     </div>
+  {:else if !touchDevice.current && active}
+    <PausedIndicator paused={engine.paused} />
   {/if}
 
   {#if active?.file_id && active.generation}
