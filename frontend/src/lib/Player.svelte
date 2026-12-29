@@ -22,6 +22,7 @@
     X,
   } from '@lucide/svelte';
   import SegmentSkip from './SegmentSkip.svelte';
+  import PausedIndicator from './PausedIndicator.svelte';
   import PlayerOption from './PlayerOption.svelte';
   import StyledSubtitles from './StyledSubtitles.svelte';
   import { chapterAt, chapterMarks, chapterTitle } from './chapters';
@@ -674,6 +675,8 @@
           />{/if}
       </Button>
     </div>
+  {:else if !touchDevice.current && active}
+    <PausedIndicator paused={engine.paused} />
   {/if}
 
   {#if active?.file_id && active.generation}
