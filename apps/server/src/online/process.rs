@@ -4,6 +4,7 @@ use process_wrap::tokio::*;
 use std::{ffi::OsString, path::Path, process::Stdio, sync::Mutex, time::Duration};
 use tokio::{
     io::{AsyncRead, AsyncReadExt},
+    sync::watch,
     time::Instant,
 };
 
@@ -161,6 +162,7 @@ async fn collect_progress(
 pub(super) struct Activity {
     last: Mutex<Instant>,
     idle: Duration,
+    paused: watch::Sender<bool>,
 }
 
 impl Activity {
@@ -168,6 +170,7 @@ impl Activity {
         Self {
             last: Mutex::new(Instant::now()),
             idle,
+            paused: watch::Sender::new(false),
         }
     }
 
@@ -175,11 +178,37 @@ impl Activity {
         *self.last.lock().unwrap() = Instant::now();
     }
 
+    /// Pauses the tool and what it started, or lets them continue. A paused tool isn't stalled.
+    pub(super) fn pause(&self, paused: bool) {
+        self.paused.send_if_modified(|current| {
+            let changed = *current != paused;
+            if changed {
+                self.record();
+                *current = paused;
+            }
+            changed
+        });
+    }
+
+    /// Pauses the process group of `leader` as asked, for as long as it is polled.
+    async fn follow(&self, leader: Option<u32>) {
+        let mut asked = self.paused.subscribe();
+        let mut paused = false;
+        while asked.wait_for(|asked| *asked != paused).await.is_ok() {
+            paused = !paused;
+            if let Some(leader) = leader {
+                thelxinoe_playback::background::pause_group(leader, paused);
+            }
+        }
+    }
+
     /// Resolves once nothing was recorded for `idle`.
     async fn stalled(&self) {
+        let mut paused = self.paused.subscribe();
         loop {
+            let _ = paused.wait_for(|paused| !paused).await;
             let deadline = *self.last.lock().unwrap() + self.idle;
-            if Instant::now() >= deadline {
+            if !*self.paused.borrow() && Instant::now() >= deadline {
                 return;
             }
             tokio::time::sleep_until(deadline).await;
@@ -225,6 +254,7 @@ pub(super) async fn run_progress(
     let stdout = child.stdout().take().context("Missing tool stdout")?;
     let stderr = child.stderr().take().context("Missing tool stderr")?;
     activity.record();
+    let leader = child.id();
     let result = tokio::time::timeout(timeout, async {
         tokio::select! {
             result = async {
@@ -234,6 +264,7 @@ pub(super) async fn run_progress(
                     collect(Active(stderr, activity), 256 * 1024),
                 )
             } => result,
+            () = activity.follow(leader) => unreachable!("The activity outlives its tool"),
             () = activity.stalled() => Err(anyhow::anyhow!("Online tool stopped making progress")),
         }
     })
@@ -468,6 +499,44 @@ mod tests {
             }
         };
         assert!(output.unwrap().success);
+    }
+    // yt-dlp starts FFmpeg itself, so a pause covers descendants too, and may outlast the
+    // time a tool can go without activity.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_paused_tool_and_its_descendants_continue_later() {
+        let written = tempfile::NamedTempFile::new().unwrap();
+        let script = format!(
+            "(for i in 1 2 3 4 5 6 7 8; do /bin/sleep 0.25; echo >> '{}'; done) & wait",
+            written.path().display()
+        );
+        let length = || written.path().metadata().unwrap().len();
+        let activity = Activity::new(Duration::from_secs(4));
+        let args = ["-c".into(), script.into()];
+        let run = run_progress(
+            tempfile::tempdir().unwrap(),
+            Path::new("/bin/sh"),
+            &args,
+            &activity,
+            Duration::from_secs(60),
+            1024,
+            None,
+        );
+        let steer = async {
+            while length() == 0 {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            activity.pause(true);
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let paused = length();
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            assert_eq!(length(), paused);
+            assert!(paused < 8);
+            activity.pause(false);
+        };
+        let (output, ()) = tokio::join!(run, steer);
+        assert!(output.unwrap().success);
+        assert_eq!(length(), 8);
     }
     #[cfg(unix)]
     #[tokio::test]

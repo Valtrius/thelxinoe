@@ -14,7 +14,10 @@ use std::{
     process::Stdio,
     time::Duration,
 };
-use thelxinoe_playback::Source;
+use thelxinoe_playback::{
+    Source,
+    background::{self, Disk},
+};
 use tokio::{
     io::AsyncReadExt,
     sync::{Mutex, Semaphore},
@@ -141,16 +144,7 @@ async fn extract(
         filter.push_str(&thelxinoe_playback::tone_map_filter(video));
     }
     filter.push_str(",format=rgb24");
-    #[cfg(unix)]
-    let mut command = {
-        let mut c = tokio::process::Command::new("nice");
-        c.args(["-n", "15"]).arg(&tools.ffmpeg.path);
-        c
-    };
-    #[cfg(not(unix))]
-    let mut command = tokio::process::Command::new(&tools.ffmpeg.path);
-    #[cfg(windows)]
-    command.creation_flags(0x08000000);
+    let mut command = background::command(&tools.ffmpeg.path, Disk::Low);
     command
         .args([
             "-nostdin",

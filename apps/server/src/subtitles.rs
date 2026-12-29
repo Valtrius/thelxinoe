@@ -10,24 +10,43 @@ mod storage;
 #[path = "subtitles_tests.rs"]
 mod tests;
 
-use crate::AppState;
+use crate::{
+    AppState,
+    work_queue::{Rank, Turn},
+};
 use anyhow::Context;
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
     process::Stdio,
-    sync::LazyLock,
+    sync::{LazyLock, Mutex},
     time::Duration,
 };
 use thelxinoe_core::resource_locks::ResourceLocks;
-use thelxinoe_playback::{Source, Track};
-use tokio::sync::Semaphore;
+use thelxinoe_playback::{Source, Track, background::Disk};
 
-/// Whole media files read at once: subtitle extractions, by requests and the worker, and
-/// trickplay sheets.
-pub(crate) static READS: Semaphore = Semaphore::const_new(2);
 /// One extraction per file version.
 static LOCKS: LazyLock<ResourceLocks> = LazyLock::new(ResourceLocks::default);
+/// The extractions requests wait for, by directory.
+static WANTED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+struct Wanted(PathBuf);
+impl Wanted {
+    fn new(dir: PathBuf) -> Self {
+        WANTED.lock().unwrap().push(dir.clone());
+        Self(dir)
+    }
+}
+impl Drop for Wanted {
+    fn drop(&mut self) {
+        let mut wanted = WANTED.lock().unwrap();
+        if let Some(at) = wanted.iter().position(|dir| *dir == self.0) {
+            wanted.swap_remove(at);
+        }
+    }
+}
+fn wanted(dir: &Path) -> bool {
+    WANTED.lock().unwrap().iter().any(|wanted| wanted == dir)
+}
 const COMPLETE: &str = "complete";
 const FAILED: &str = "failed";
 const PARTIAL: &str = ".partial-";
@@ -61,9 +80,10 @@ fn output(track: &Track) -> (String, &'static str) {
         _ => (format!("{index}.srt"), "srt"),
     }
 }
-/// A file read at no less than 4 MiB/s, plus a minute.
-fn limit(size: u64) -> Duration {
-    Duration::from_secs(60 + size / (4 * 1024 * 1024))
+/// A file read at no less than 4 MiB/s, or 1 MiB/s when other processes go first, plus a minute.
+fn limit(size: u64, background: bool) -> Duration {
+    let rate = if background { 1 } else { 4 };
+    Duration::from_secs(60 + size / (rate * 1024 * 1024))
 }
 
 /// The cached copy of an embedded text track of `source`. The first request for a file version
@@ -78,7 +98,10 @@ pub(crate) async fn track(
     let task = {
         let state = state.clone();
         let source = source.clone();
-        tokio::spawn(async move { ensure(&state, &source, false).await })
+        tokio::spawn(async move {
+            let _wanted = Wanted::new(entry(&state, &source));
+            ensure(&state, &source, None).await
+        })
     };
     let dir = task
         .await??
@@ -198,11 +221,12 @@ async fn settled(dir: &Path) -> Option<bool> {
 }
 
 /// The directory of this file version's extracted tracks, extracting them first when needed.
-/// A background extraction yields to playback: it stops, keeps nothing and returns `None`.
+/// The worker brings its `turn`: its extraction pauses for playback and work that goes first,
+/// and returns `None`, keeping nothing, when a request wants the same tracks.
 async fn ensure(
     state: &AppState,
     source: &Source,
-    background: bool,
+    turn: Option<&Turn>,
 ) -> anyhow::Result<Option<PathBuf>> {
     let dir = entry(state, source);
     let key = dir.to_string_lossy().into_owned();
@@ -212,7 +236,15 @@ async fn ensure(
         Some(false) => anyhow::bail!("The last extraction of this file failed less than a day ago"),
         None => {}
     }
-    let _pass = READS.acquire().await?;
+    let background = turn.is_some();
+    let joined;
+    let turn = if let Some(turn) = turn {
+        turn
+    } else {
+        joined = state.work.join(Rank::Viewer);
+        joined.first().await;
+        &joined
+    };
     let tools = state.tools.runtime.media()?;
     let root = root(state);
     tokio::fs::create_dir_all(&root).await?;
@@ -221,7 +253,17 @@ async fn ensure(
         "Insufficient subtitle cache space"
     );
     let partial = tempfile::Builder::new().prefix(PARTIAL).tempdir_in(&root)?;
-    match extract(state, source, &tools, partial.path(), background).await {
+    match extract(
+        state,
+        source,
+        &tools,
+        partial.path(),
+        &dir,
+        turn,
+        background,
+    )
+    .await
+    {
         Ok(true) => {}
         Ok(false) => return Ok(None),
         Err(error) => {
@@ -247,13 +289,15 @@ async fn ensure(
     Ok(Some(dir))
 }
 
-/// Reads the file once and writes each of its text tracks to `dir`. Returns false when it
-/// stopped for playback.
+/// Reads the file once and writes each of its text tracks to `partial`. Returns false when it
+/// stopped for a request of the same tracks.
 async fn extract(
     state: &AppState,
     source: &Source,
     tools: &thelxinoe_tools::MediaTools,
+    partial: &Path,
     dir: &Path,
+    turn: &Turn,
     background: bool,
 ) -> anyhow::Result<bool> {
     let tracks = source
@@ -268,16 +312,8 @@ async fn extract(
     );
     source.validate().await?;
     tools.ffmpeg.verify_unchanged().await?;
-    #[cfg(unix)]
-    let mut command = {
-        let mut c = tokio::process::Command::new("nice");
-        c.args(["-n", "15"]).arg(&tools.ffmpeg.path);
-        c
-    };
-    #[cfg(not(unix))]
-    let mut command = tokio::process::Command::new(&tools.ffmpeg.path);
-    #[cfg(windows)]
-    command.creation_flags(0x08000000);
+    let disk = if background { Disk::Idle } else { Disk::Low };
+    let mut command = thelxinoe_playback::background::command(&tools.ffmpeg.path, disk);
     command
         .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-i"])
         .arg(&source.path);
@@ -286,7 +322,7 @@ async fn extract(
         command
             .args(["-map", &format!("0:{}", track.index.unwrap_or_default())])
             .args(["-c:s", encoder, "-f", encoder])
-            .arg(dir.join(file));
+            .arg(partial.join(file));
     }
     command
         .stdin(Stdio::null())
@@ -294,20 +330,32 @@ async fn extract(
         .stderr(Stdio::null())
         .kill_on_drop(true);
     let mut child = command.spawn()?;
-    let deadline = tokio::time::sleep(limit(source.size));
+    let deadline = tokio::time::sleep(limit(source.size, background));
     tokio::pin!(deadline);
-    let mut check = tokio::time::interval(Duration::from_secs(2));
+    let mut check = tokio::time::interval(Duration::from_secs(1));
+    let mut paused = None;
     loop {
         tokio::select! {
             status = child.wait() => {
                 anyhow::ensure!(status?.success(), "FFmpeg could not extract the subtitles");
                 break;
             }
-            _ = &mut deadline => anyhow::bail!("Subtitle extraction timed out"),
-            _ = check.tick(), if background => {
-                if !crate::playback::idle(state).await? {
+            _ = &mut deadline, if paused.is_none() => anyhow::bail!("Subtitle extraction timed out"),
+            _ = check.tick() => {
+                if background && wanted(dir) {
                     return Ok(false);
                 }
+                let go = turn.is_first() && (!background || crate::playback::idle(state).await?);
+                match paused {
+                    None if !go => paused = Some(tokio::time::Instant::now()),
+                    Some(since) if go => {
+                        let end = deadline.deadline() + since.elapsed();
+                        deadline.as_mut().reset(end);
+                        paused = None;
+                    }
+                    _ => continue,
+                }
+                thelxinoe_playback::background::pause(&child, !go);
             }
         }
     }
@@ -343,7 +391,13 @@ async fn next(state: &AppState) -> anyhow::Result<bool> {
             // Changed since it was listed; the next turn lists it again.
             _ => return Ok(true),
         };
-        return match ensure(state, &source, true).await {
+        let turn = state.work.join(Rank::Library);
+        turn.first().await;
+        // Something may have started while it waited.
+        if !crate::playback::idle(state).await? {
+            return Ok(true);
+        }
+        return match ensure(state, &source, Some(&turn)).await {
             Ok(_) => Ok(true),
             Err(error) => {
                 tracing::warn!(%file, "Subtitle extraction failed: {error:#}");

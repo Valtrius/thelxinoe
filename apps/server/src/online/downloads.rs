@@ -10,6 +10,7 @@ use crate::{
     AppState,
     error::{ApiError, Result},
     security,
+    work_queue::{Rank, Turn},
 };
 use anyhow::ensure;
 use axum::{
@@ -486,10 +487,18 @@ async fn fetch(
 ) -> std::result::Result<(), Failure> {
     let (progress_tx, mut progress_rx) = tokio::sync::mpsc::channel(16);
     let activity = process::Activity::new(STALLED);
+    #[cfg(unix)]
+    let (program, args) = {
+        let mut nice = vec!["-n".into(), "15".into(), yt_dlp.into()];
+        nice.extend_from_slice(args);
+        (std::path::Path::new("nice"), nice)
+    };
+    #[cfg(not(unix))]
+    let (program, args) = (yt_dlp, args);
     let execution = process::run_progress(
         state.tools.temporary()?,
-        yt_dlp,
-        args,
+        program,
+        &args,
         &activity,
         Duration::MAX,
         1024 * 1024,
@@ -497,6 +506,8 @@ async fn fetch(
     );
     tokio::pin!(execution);
     let mut interval = tokio::time::interval(Duration::from_secs(2));
+    // Taken once yt-dlp starts putting the streams together.
+    let mut turn: Option<Turn> = None;
     // The download's files, with their sizes and change times, as last seen.
     let mut files = Vec::new();
     let output = loop {
@@ -506,12 +517,17 @@ async fn fetch(
                 let id=video.to_owned(); let version=generation.to_owned();
                 let changed=match parse_progress(&line) {
                     Some(Progress::Download(progress))=>storage::save_progress(&state.db, id, version, progress).await?,
-                    Some(Progress::Processing)=>storage::save_processing(&state.db, id, version).await?,
+                    Some(Progress::Processing)=>{
+                        let turn=turn.get_or_insert_with(||state.work.join(Rank::YouTube));
+                        activity.pause(!turn.is_first());
+                        storage::save_processing(&state.db, id, version).await?
+                    }
                     None=>0,
                 };
                 if changed==1 {publish_progress(state, video).await?;}
             }
             _=interval.tick()=> {
+                if let Some(turn)=&turn {activity.pause(!turn.is_first());}
                 let video=video.to_owned();
                 let generation=generation.to_owned();
                 let interested=storage::has_interest(&state.db, video, generation).await?;

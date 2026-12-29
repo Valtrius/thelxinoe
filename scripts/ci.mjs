@@ -263,6 +263,16 @@ async function media() {
     try {
       run('docker', [...playback.args, 'up', '-d', '--wait'], { env });
       populateMedia(playback.args);
+      // Background work sets its disk priority within the container's restrictions.
+      docker(
+        ...playback.args,
+        'exec',
+        '-T',
+        'server',
+        'sh',
+        '-c',
+        'test "$(ionice -c 3 ionice)" = idle',
+      );
       for (const script of [
         'test-playback.mjs',
         'test-playback-tracks.mjs',

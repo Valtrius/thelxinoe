@@ -49,6 +49,7 @@ pub mod user_media;
 pub mod validation;
 #[path = "storage/watching.rs"]
 mod watching;
+mod work_queue;
 pub use jellyfin::discovery::run as run_discovery;
 pub use online::downloads::run as run_downloads;
 pub use online::run as run_online;
@@ -104,6 +105,7 @@ pub struct AppState {
     pub dummy_hash: Arc<String>,
     pub playback: Arc<thelxinoe_playback::Pipelines>,
     pub(crate) device_preparations: Arc<device_copies::Preparations>,
+    pub(crate) work: work_queue::WorkQueue,
     pub(crate) transcoding: Arc<tokio::sync::RwLock<transcoding::Policy>>,
     pub tools: Arc<tools::Manager>,
     pub subtitle_slots: Arc<tokio::sync::Semaphore>,
@@ -151,6 +153,7 @@ impl AppState {
             server_id: Arc::new(server_id),
             event_epoch: Arc::new(thelxinoe_core::id()),
             playback: Arc::new(playback),
+            work: work_queue::WorkQueue::default(),
             device_preparations: Arc::new(device_copies::Preparations::open(&config.cache)?),
             tools,
             transcoding: Arc::new(tokio::sync::RwLock::new(transcoding)),

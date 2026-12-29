@@ -265,7 +265,15 @@ async fn an_interrupted_video_keeps_its_sheets_and_continues() {
     watch(&state, long).await;
     assert!(!step(&state, long).await.unwrap());
     assert_eq!(resume(&dir).await.sheets, [100, 100]);
-    sql(&state, "DELETE FROM playback_sessions").await;
+    // Whoever stopped a video may start another, or resume it.
+    sql(&state, "UPDATE playback_sessions SET state='stopped'").await;
+    assert!(next(&state).await.unwrap());
+    assert_eq!(resume(&dir).await.sheets, [100, 100]);
+    sql(
+        &state,
+        "UPDATE playback_sessions SET updated_at=unixepoch()-121",
+    )
+    .await;
     assert_eq!(info(&state, &long.id, &long.generation).await, None);
     assert!(next(&state).await.unwrap());
     let three = info(&state, &long.id, &long.generation).await.unwrap();

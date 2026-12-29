@@ -12,6 +12,7 @@ mod tests;
 use crate::{
     AppState,
     error::{ApiError, Result},
+    work_queue::Rank,
 };
 use anyhow::Context;
 use axum::{
@@ -30,7 +31,10 @@ use std::{
     time::Duration,
 };
 use thelxinoe_core::Principal;
-use thelxinoe_playback::Source;
+use thelxinoe_playback::{
+    Source,
+    background::{self, Disk},
+};
 use tokio::io::AsyncBufReadExt;
 
 /// Jellyfin's defaults: thumbnails 320 pixels wide, one every 10 seconds, in sheets of 10×10.
@@ -397,7 +401,8 @@ fn limit(source: &Source) -> Duration {
 }
 
 /// Writes sheet `index` of `source` to the window files in `dir`, from keyframes only, and
-/// returns how many thumbnails it holds. Returns `None` when it stopped for playback; library
+/// returns how many thumbnails it holds. Returns `None` when it stopped for playback or work that
+/// goes first; library
 /// work waits for the next window, so scans can't stop every window of a long file.
 async fn render(
     state: &AppState,
@@ -412,17 +417,9 @@ async fn render(
         .as_i64()
         .ok_or_else(|| Unusable("Video stream has no index".into()))?;
     source.validate().await?;
-    let _read = crate::subtitles::READS.acquire().await?;
-    #[cfg(unix)]
-    let mut command = {
-        let mut c = tokio::process::Command::new("nice");
-        c.args(["-n", "15"]).arg(&tools.ffmpeg.path);
-        c
-    };
-    #[cfg(not(unix))]
-    let mut command = tokio::process::Command::new(&tools.ffmpeg.path);
-    #[cfg(windows)]
-    command.creation_flags(0x08000000);
+    let turn = state.work.join(Rank::Library);
+    turn.first().await;
+    let mut command = background::command(&tools.ffmpeg.path, Disk::Idle);
     command
         .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y"])
         // Only keyframes are decoded, by one thread, from the window's start.
@@ -492,7 +489,7 @@ async fn render(
                 break Some((false, "FFmpeg took too long to take the thumbnails"));
             }
             _ = check.tick() => {
-                if crate::playback::playing(state).await? {
+                if !turn.is_first() || crate::playback::playing(state).await? {
                     return Ok(None);
                 }
             }

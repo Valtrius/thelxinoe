@@ -2,9 +2,22 @@
 mod storage;
 
 use super::*;
-use crate::playback::idle;
+use crate::{playback::idle, work_queue::Rank};
 use std::{process::Stdio, time::Duration};
-use thelxinoe_playback::Source;
+use thelxinoe_playback::{
+    Source,
+    background::{self, Disk},
+};
+
+/// The analysis stopped, to be started again later.
+#[derive(Debug)]
+struct Yielded;
+impl std::fmt::Display for Yielded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Analysis yielded to playback or other work")
+    }
+}
+impl std::error::Error for Yielded {}
 
 pub async fn run(state: AppState) -> anyhow::Result<()> {
     storage::run_write_segment_analysis(&state.db).await?;
@@ -19,7 +32,8 @@ pub async fn run(state: AppState) -> anyhow::Result<()> {
                         .emit(None, "segments.changed", json!({"media_id":media}))
                         .await?;
                     let outcome = analyze(&state, &media, &file, &generation, cfg).await;
-                    let interrupted = !idle(&state).await?;
+                    let interrupted = outcome.as_ref().is_err_and(|error| error.is::<Yielded>())
+                        || !idle(&state).await?;
                     let message = outcome.err().map(|e| e.to_string());
                     let event_media = media.clone();
                     storage::finish_analysis(
@@ -47,18 +61,14 @@ async fn extract(
     length: f64,
     tools: &thelxinoe_tools::MediaTools,
 ) -> anyhow::Result<Vec<u32>> {
+    let turn = state.work.join(Rank::Library);
+    turn.first().await;
+    if !idle(state).await? {
+        return Err(Yielded.into());
+    }
     src.validate().await?;
     tools.ffmpeg.verify_unchanged().await?;
-    #[cfg(unix)]
-    let mut command = {
-        let mut c = tokio::process::Command::new("nice");
-        c.args(["-n", "15"]).arg(&tools.ffmpeg.path);
-        c
-    };
-    #[cfg(not(unix))]
-    let mut command = tokio::process::Command::new(&tools.ffmpeg.path);
-    #[cfg(windows)]
-    command.creation_flags(0x08000000);
+    let mut command = background::command(&tools.ffmpeg.path, Disk::Idle);
     command
         .args([
             "-nostdin",
@@ -105,7 +115,7 @@ async fn extract(
         tokio::select! {
             output=&mut process=>{let output=output?;anyhow::ensure!(output.status.success(),"Audio fingerprint extraction failed");anyhow::ensure!(output.stdout.len()<=40000,"Fingerprint exceeded its bound");src.validate().await?;return Ok(fingerprint::decode(&output.stdout));},
             _=&mut deadline=>anyhow::bail!("Audio analysis timed out"),
-            _=check.tick()=>{anyhow::ensure!(idle(state).await?,"Analysis yielded to playback or library work");}
+            _=check.tick()=>{if !turn.is_first()||!idle(state).await? {return Err(Yielded.into());}}
         }
     }
 }

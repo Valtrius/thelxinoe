@@ -1,6 +1,6 @@
 //! Files the server converts for device copies, one at a time. They live in memory and in
 //! the cache only: a restart forgets them, and the devices ask again.
-use crate::AppState;
+use crate::{AppState, work_queue::Rank};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -292,11 +292,14 @@ async fn prepare(
 ) -> anyhow::Result<u64> {
     let preparations = &state.device_preparations;
     let part = preparations.root.join(format!("{id}.part.mp4"));
+    let turn = state.work.join(Rank::DeviceCopy);
+    turn.first().await;
     let progress = {
         let preparations = preparations.clone();
         let id = id.clone();
         move |seconds: f64| {
             preparations.update(&id, Stage::Running(seconds));
+            turn.is_first()
         }
     };
     let converted = state
