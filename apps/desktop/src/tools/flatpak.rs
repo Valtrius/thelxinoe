@@ -22,13 +22,19 @@ const REFERENCE: &str = "app/io.mpv.Mpv/x86_64/stable";
 const REMOTE: &str = "https://dl.flathub.org/repo/flathub.flatpakrepo";
 const DIRECTORY: &str = "flatpak";
 /// Lets the sandbox use the files a system MPV could. `xdg-run/thelxinoe` holds the control
-/// socket. The window takes the desktop app's icon: this installation exports none.
+/// socket. The window takes the desktop app's icon: this installation exports none. On the
+/// Wayland socket Flatpak provides, KWin ignores that identity and uses Flathub's, so MPV gets
+/// a link to the desktop's own socket.
 const LAUNCHER: &str = r#"#!/bin/sh
 FLATPAK_USER_DIR=$(dirname "$(readlink -f "$0")")/flatpak
 export FLATPAK_USER_DIR
+display=${WAYLAND_DISPLAY:-wayland-0}
+case $display in /*) ;; *) display=$XDG_RUNTIME_DIR/$display ;; esac
+link=$XDG_RUNTIME_DIR/thelxinoe/${display##*/}
+set -- mpv-wrapper --wayland-app-id=thelxinoe-desktop "$@"
+ln -fL "$display" "$link" 2>/dev/null && set -- "WAYLAND_DISPLAY=$link" "$@"
 exec flatpak run --user --die-with-parent --filesystem=host --filesystem=xdg-run/thelxinoe \
-  --command=env io.mpv.Mpv "XDG_CONFIG_HOME=${XDG_CONFIG_HOME:-$HOME/.config}" \
-  mpv-wrapper --wayland-app-id=thelxinoe-desktop "$@"
+  --command=env io.mpv.Mpv "XDG_CONFIG_HOME=${XDG_CONFIG_HOME:-$HOME/.config}" "$@"
 "#;
 const STALLED: Duration = Duration::from_secs(600);
 
@@ -203,6 +209,17 @@ fn failure(text: &str) -> AppError {
         .find(|reason| *reason != "There were one or more errors")
         .unwrap_or("The operation failed.");
     AppError::validation(format!("Flatpak: {reason}"))
+}
+
+/// Leaves the launcher alone when it is current. A player may be starting from it.
+fn write_launcher(path: &Path) -> std::io::Result<()> {
+    if fs::read(path).is_ok_and(|current| current == LAUNCHER.as_bytes()) {
+        return Ok(());
+    }
+    let new = path.with_extension("new");
+    fs::write(&new, LAUNCHER)?;
+    fs::set_permissions(&new, fs::Permissions::from_mode(0o755))?;
+    fs::rename(new, path)
 }
 
 fn terminal() -> std::io::Result<(File, OwnedFd)> {
@@ -392,17 +409,21 @@ impl ToolManager {
         if let Err(error) = installation.match_driver(&self.closing, &progress).await {
             tracing::warn!(message=%error.message, "NVIDIA support for MPV could not be installed");
         }
-        let launcher = destination.join(&package.entry);
-        fs::write(&launcher, LAUNCHER)?;
-        fs::set_permissions(launcher, fs::Permissions::from_mode(0o755))?;
+        write_launcher(&destination.join(&package.entry))?;
         Ok(())
     }
 
-    /// Follows what changes outside the managed version: a new NVIDIA driver, or the removal
-    /// of a runtime it shares with the system.
+    /// Follows what changes outside the managed version: the launcher of a newer desktop app,
+    /// a new NVIDIA driver, or the removal of a runtime it shares with the system.
     pub(super) async fn maintain_flatpak(&self) -> AppResult<()> {
         let _operation = self.operations.lock().await;
         let state = self.state();
+        for installed in &state.installed {
+            if installed.package.tool == ToolId::Mpv {
+                let directory = self.root.join(&installed.directory);
+                write_launcher(&directory.join(&installed.package.entry))?;
+            }
+        }
         if Self::preference(&state, ToolId::Mpv).source != ToolSource::Managed {
             return Ok(());
         }
@@ -498,6 +519,48 @@ mod tests {
             fs::read_link(to.join(link)).unwrap(),
             Path::new("x86_64/stable")
         );
+    }
+
+    #[test]
+    fn launcher_gives_mpv_the_desktop_socket_and_its_own_identity() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let launcher = root.join("mpv");
+        fs::write(&launcher, "outdated").unwrap();
+        write_launcher(&launcher).unwrap();
+        let written = fs::metadata(&launcher).unwrap();
+        write_launcher(&launcher).unwrap();
+        assert_eq!(fs::metadata(&launcher).unwrap().ino(), written.ino());
+
+        let flatpak = root.join("bin/flatpak");
+        fs::create_dir_all(root.join("bin")).unwrap();
+        fs::write(&flatpak, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n").unwrap();
+        fs::set_permissions(&flatpak, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::create_dir_all(root.join("run/thelxinoe")).unwrap();
+        let _socket = std::os::unix::net::UnixListener::bind(root.join("run/wayland-7")).unwrap();
+        let link = root.join("run/thelxinoe/wayland-7");
+        let run = |display: &Path| {
+            let output = std::process::Command::new(&launcher)
+                .arg("a file")
+                .env(
+                    "PATH",
+                    format!("{}:/usr/bin:/bin", root.join("bin").display()),
+                )
+                .env("XDG_RUNTIME_DIR", root.join("run"))
+                .env("WAYLAND_DISPLAY", display)
+                .output()
+                .unwrap();
+            let output = String::from_utf8(output.stdout).unwrap();
+            assert!(output.ends_with("mpv-wrapper\n--wayland-app-id=thelxinoe-desktop\na file\n"));
+            output
+        };
+        let linked = format!("\nWAYLAND_DISPLAY={}\n", link.display());
+        // Twice: a previous player leaves its link.
+        for display in [Path::new("wayland-7"), &root.join("run/wayland-7")] {
+            assert!(run(display).contains(&linked));
+            std::os::unix::net::UnixStream::connect(&link).unwrap();
+        }
+        assert!(!run(Path::new("wayland-8")).contains("WAYLAND_DISPLAY"));
     }
 
     /// FLATPAK_SYSTEM_DIR pointing to an empty directory also covers a system without Flatpaks.
