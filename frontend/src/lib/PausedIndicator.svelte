@@ -1,6 +1,7 @@
 <script lang="ts">
   import { linear } from 'svelte/easing';
   import { scale, type TransitionConfig } from 'svelte/transition';
+  import CenterPlaybackIcon from './CenterPlaybackIcon.svelte';
   import { getAnimationDuration } from './motion';
 
   let { paused }: { paused: boolean } = $props();
@@ -25,7 +26,7 @@
 >
   {#if paused}
     <div
-      class="paused-indicator relative size-19 text-accent filter-[drop-shadow(0_0_1px_var(--background))_drop-shadow(0_0_3px_var(--background))_drop-shadow(0_2px_14px_color-mix(in_srgb,var(--background)_75%,transparent))]"
+      class="paused-indicator relative size-19"
       data-sidebar-resize="xy-pos"
       in:scale={{ start: 0.6, duration: getAnimationDuration() }}
       out:scale={{
@@ -34,21 +35,16 @@
         easing: linear,
       }}
     >
-      <svg
-        class="absolute inset-0 opacity-0"
-        viewBox="0 0 24 24"
-        fill="currentColor"
-        in:giveWay><path d="M5 3h5v18H5zM14 3h5v18h-5z" /></svg
+      <span class="absolute inset-0 opacity-0" in:giveWay
+        ><CenterPlaybackIcon icon="pause" /></span
       >
-      <svg
+      <span
         class="absolute inset-0"
-        viewBox="0 0 24 24"
-        fill="currentColor"
         in:scale={{
           start: 0.5,
           delay: getAnimationDuration(),
           duration: getAnimationDuration(),
-        }}><path d="M5.5 2l16 10-16 10z" /></svg
+        }}><CenterPlaybackIcon icon="play" /></span
       >
     </div>
   {/if}
