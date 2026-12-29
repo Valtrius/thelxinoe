@@ -2460,10 +2460,14 @@ test('web player supports YouTube playback shortcuts and single-click play and p
     .toBe(true);
   // Only touch shows the larger Play/Pause button over the picture.
   await expect(page.locator('.center-playback')).toHaveCount(0);
-  await video.click({ position: { x: 100, y: 100 } });
+  const indicator = page.locator('.paused-indicator');
+  await expect(indicator).toBeVisible();
+  // The indicator leaves the click to the picture beneath it.
+  await video.click();
   await expect
     .poll(() => video.evaluate((element) => element.paused))
     .toBe(false);
+  await expect(indicator).toHaveCount(0);
 
   await page.keyboard.press('k');
   await expect
