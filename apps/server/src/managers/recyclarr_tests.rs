@@ -1,5 +1,6 @@
 use super::*;
-use crate::test_support::{CONTROLLER_FAILURE, call, fixture};
+use crate::controller::scripted::FAILURE;
+use crate::test_support::{call, fixture};
 use axum::http::StatusCode;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -29,23 +30,31 @@ async fn queued(input: Value) -> (tempfile::TempDir, AppState, String, thelxinoe
 
 #[tokio::test]
 async fn retry_policy_uses_failure_kind_and_preserves_actor_authority() {
-    for (code, message, pinned, retry) in [
-        ("dependency_unavailable", "Connection reset", false, true),
+    for (refusal, pinned, retry) in [
+        (None, false, true),
         (
-            "operation_contended",
-            "Another run owns the lease",
+            Some((StatusCode::LOCKED, "Another run owns the lease")),
             false,
             true,
         ),
-        ("revision_changed", "The image has changed", false, true),
-        ("revision_changed", "The image has changed", true, false),
         (
-            "conflict",
-            "Access is unavailable for this selection",
+            Some((StatusCode::PRECONDITION_FAILED, "The image has changed")),
+            false,
+            true,
+        ),
+        (
+            Some((StatusCode::PRECONDITION_FAILED, "The image has changed")),
+            true,
+            false,
+        ),
+        (
+            Some((
+                StatusCode::CONFLICT,
+                "Access is unavailable for this selection",
+            )),
             false,
             false,
         ),
-        ("forbidden", "No access", false, false),
     ] {
         let (_temp, state, cookie, job) = queued(if pinned {
             json!({"revision":"pinned"})
@@ -53,10 +62,12 @@ async fn retry_policy_uses_failure_kind_and_preserves_actor_authority() {
             json!({})
         })
         .await;
-        let result = CONTROLLER_FAILURE
-            .scope((code, message), run_job(&state, &job))
-            .await;
-        assert_eq!(matches!(result, Ok(false)), retry, "{code}: {result:?}");
+        let result = FAILURE.scope(refusal, run_job(&state, &job)).await;
+        assert_eq!(
+            matches!(result, Ok(false)),
+            retry,
+            "{refusal:?}: {result:?}"
+        );
         let details = call(
             &state,
             &format!(
@@ -100,12 +111,7 @@ async fn retry_policy_uses_failure_kind_and_preserves_actor_authority() {
                 })
                 .await
                 .unwrap();
-            assert!(
-                CONTROLLER_FAILURE
-                    .scope((code, message), run_job(&state, &job))
-                    .await
-                    .is_err()
-            );
+            assert!(FAILURE.scope(refusal, run_job(&state, &job)).await.is_err());
             assert_eq!(
                 storage::run(&state.db, job.payload["id"].as_str().unwrap().into())
                     .await

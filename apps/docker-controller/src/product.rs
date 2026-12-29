@@ -1,7 +1,9 @@
 //! First-party releases. Journals, image pins and recovery live outside server SQLite.
+use super::journal::{self, Journal, write};
 use super::*;
 use reqwest::Method;
 use std::{os::unix::fs::PermissionsExt, path::PathBuf, time::Duration};
+use thelxinoe_core::operations::ServerUpdateStage as Stage;
 use thelxinoe_releases::{Envelope, Manifest};
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -9,7 +11,7 @@ struct Update {
     id: String,
     #[serde(default)]
     created_at: i64,
-    stage: String,
+    stage: Stage,
     error: Option<String>,
     manifest: Option<Manifest>,
     envelope: Option<Envelope>,
@@ -44,46 +46,37 @@ struct Download {
     received: u64,
     total: Option<u64>,
 }
-fn root() -> PathBuf {
-    store::root().join("product-updates")
+impl Journal for Update {
+    const NAME: &'static str = "Server update";
+    const DIRECTORY: &'static str = "product-updates";
+    const FILE: &'static str = "update.json";
+    fn id(&self) -> &str {
+        &self.id
+    }
 }
 fn dir(key: &str) -> PathBuf {
-    root().join(key)
+    journal::directory::<Update>(key)
 }
 fn read(key: &str) -> Result<Update> {
-    id(key)?;
-    persisted(store::read(&dir(key).join("update.json")))
-}
-fn write(u: &Update) -> Result<()> {
-    persisted(store::write_json(&dir(&u.id).join("update.json"), u))
+    journal::read(key)
 }
 fn public(u: &Update) -> Value {
     json!({"id":u.id,"created_at":u.created_at,"stage":u.stage,"download":u.download,"error":u.error,"version":u.manifest.as_ref().map(|m|m.version.as_str()).unwrap_or(&u.old.version),"previous_version":u.old.version,"recovery":"full-state-restore","snapshot_ready":u.snapshot_ready,"recovery_tested":u.recovery_tested,"activation_crossed":u.activation_crossed,"generation":u.generation,"source_generation":u.old.generation,"archive":u.archive,"failure":u.failure})
 }
 fn all() -> Result<Vec<Update>> {
     let mut items = vec![];
-    if root().is_dir() {
-        for e in std::fs::read_dir(root()).map_err(|_| unavailable())? {
-            let e = e.map_err(|_| unavailable())?;
-            if e.path().join("update.json").is_file() {
-                // One unreadable journal must not stop the controller or every
-                // later update; it stays on disk for inspection.
-                match read(&e.file_name().to_string_lossy()) {
-                    Ok(u) => items.push(u),
-                    Err((_, error)) => {
-                        eprintln!(
-                            "Skipping unreadable update journal {:?}: {error}",
-                            e.file_name()
-                        )
-                    }
-                }
-            }
+    for key in journal::keys::<Update>()? {
+        // One unreadable journal must not stop the controller or every
+        // later update; it stays on disk for inspection.
+        match read(&key) {
+            Ok(u) => items.push(u),
+            Err((_, error)) => eprintln!("Skipping unreadable update journal {key:?}: {error}"),
         }
     }
     items.sort_by_key(|u| std::cmp::Reverse(u.created_at));
     Ok(items)
 }
-pub(super) fn recovery_stage(key: &str) -> Option<String> {
+pub(super) fn recovery_stage(key: &str) -> Option<Stage> {
     read(key).ok().map(|u| u.stage)
 }
 /// Only backups checked against a locally accepted historical descriptor reach here.
@@ -97,7 +90,7 @@ pub(super) async fn restore_archive(
     let mut u = Update {
         id: operation,
         created_at: thelxinoe_core::now(),
-        stage: "restoring-release".into(),
+        stage: Stage::RestoringRelease,
         error: None,
         manifest: None,
         envelope: None,
@@ -142,7 +135,7 @@ pub(super) async fn restore_archive(
     u.recovery_tested = true;
     write(&u)?;
     if let Err(e) = handoff(&mut u).await {
-        u.stage = "recovery-required".into();
+        u.stage = Stage::RecoveryRequired;
         u.error = Some(e.1.to_string());
         write(&u)?;
         return Err(e);
@@ -194,15 +187,12 @@ pub(super) async fn preflight(
     State(runtime): State<Runtime>,
     Json(input): Json<Prepare>,
 ) -> Result<Json<Value>> {
-    let guard = runtime
-        .0
-        .try_lock_owned()
-        .map_err(|_| conflict("Another Docker operation is active"))?;
+    let guard = runtime.deployment()?;
     let key = input.request_id.unwrap_or_else(thelxinoe_core::id);
     id(&key)?;
     // A server restart or lost response must not create a second operation.
-    if dir(&key).join("update.json").is_file() {
-        return Ok(Json(public(&read(&key)?)));
+    if let Some(existing) = journal::find::<Update>(&key)? {
+        return Ok(Json(public(&existing)));
     }
     let manifest = thelxinoe_releases::verify(&input.envelope, &trust()?)
         .map_err(|_| bad("Release signature or manifest is invalid"))?;
@@ -215,18 +205,10 @@ pub(super) async fn preflight(
     if !deployment_matches(&d.server, &current) {
         return Err(conflict("First-party drift blocks release preparation"));
     }
-    if all()?.iter().any(|u| {
-        !matches!(
-            u.stage.as_str(),
-            "ready"
-                | "blocked"
-                | "recovered"
-                | "committed"
-                | "restored"
-                | "runtime-failure"
-                | "superseded"
-        )
-    }) {
+    if all()?
+        .iter()
+        .any(|u| !u.stage.settled() || u.stage == Stage::RecoveryRequired)
+    {
         return Err(conflict("Recover the unfinished server update first"));
     }
     let source = policy::host_path(
@@ -243,8 +225,8 @@ pub(super) async fn preflight(
         ));
     }
     for mut previous in all()? {
-        if previous.stage == "ready" && !owns_pre_activation(&previous, &d) {
-            previous.stage = "superseded".into();
+        if previous.stage == Stage::Ready && !owns_pre_activation(&previous, &d) {
+            previous.stage = Stage::Superseded;
             previous.error = Some("A newer deployment superseded this preflight".into());
             write(&previous)?;
             remove_copies(&previous, None);
@@ -253,7 +235,7 @@ pub(super) async fn preflight(
     let mut u = Update {
         id: key,
         created_at: thelxinoe_core::now(),
-        stage: "preparing".into(),
+        stage: Stage::Preparing,
         error: None,
         manifest: Some(manifest),
         envelope: Some(input.envelope),
@@ -279,7 +261,7 @@ pub(super) async fn preflight(
         let _guard = guard;
         tokio::time::sleep(Duration::from_secs(2)).await;
         if let Err(e) = prepare(&mut u).await {
-            u.stage = "blocked".into();
+            u.stage = Stage::Blocked;
             u.error = Some(e.1.to_string());
             u.failure.get_or_insert_with(|| "environment".into());
             u.download = None;
@@ -445,7 +427,7 @@ pub(super) async fn download(Json(input): Json<Fetch>) -> Result<Json<Value>> {
         return if current.references == references {
             Ok(Json(state(current)))
         } else {
-            Err(conflict("Another release is downloading"))
+            Err(contended("Another release is downloading"))
         };
     }
     *downloads = Some(Downloading {
@@ -632,7 +614,7 @@ async fn prepare(u: &mut Update) -> Result<()> {
         )
         .await?;
     }
-    u.stage = "snapshotting".into();
+    u.stage = Stage::Snapshotting;
     write(u)?;
     updates::stop(u.old.server["Id"].as_str().ok_or_else(unavailable)?).await?;
     copy(u, &u.source, "preflight-snapshot", false).await?;
@@ -647,7 +629,7 @@ async fn prepare(u: &mut Update) -> Result<()> {
             "Release version, validity, schema or recovery protocol is incompatible",
         ));
     }
-    u.stage = "validating".into();
+    u.stage = Stage::Validating;
     write(u)?;
     let validated = async {
         copy(u, &host(u, "preflight-snapshot"), "clone", false).await?;
@@ -694,7 +676,7 @@ async fn prepare(u: &mut Update) -> Result<()> {
     // before the attempt reports ready, so an activation never meets this preflight's work.
     remove_copies(u, None);
     u.recovery_tested = true;
-    u.stage = "ready".into();
+    u.stage = Stage::Ready;
     write(u)?;
     Ok(())
 }
@@ -851,12 +833,9 @@ pub(super) async fn activate(
     State(runtime): State<Runtime>,
     Path(key): Path<String>,
 ) -> Result<Json<Value>> {
-    let guard = runtime
-        .0
-        .try_lock_owned()
-        .map_err(|_| conflict("Another Docker operation is active"))?;
+    let guard = runtime.deployment()?;
     let mut u = read(&key)?;
-    if u.stage != "ready" || !u.recovery_tested {
+    if u.stage != Stage::Ready || !u.recovery_tested {
         return Err(conflict(
             "A tested recovery path and compatible preflight are required",
         ));
@@ -873,7 +852,7 @@ pub(super) async fn activate(
     if !deployment_matches(&u.old.server, &current) {
         return Err(conflict("First-party drift blocks activation"));
     }
-    u.stage = "preparing-activation".into();
+    u.stage = Stage::PreparingActivation;
     write(&u)?;
     let result = public(&u);
     tokio::spawn(async move {
@@ -883,7 +862,7 @@ pub(super) async fn activate(
             u.error = Some(e.1.to_string());
             u.failure = Some(classify(&e).into());
             if recover_old(&mut u).await.is_err() {
-                u.stage = "recovery-required".into();
+                u.stage = Stage::RecoveryRequired;
             }
             let _ = write(&u);
         }
@@ -899,7 +878,7 @@ async fn replace(u: &mut Update) -> Result<()> {
         .candidate(&u.old.version, schema, thelxinoe_core::now())
         .map_err(|_| conflict("Release is no longer eligible"))?;
     u.snapshot_ready = true;
-    u.stage = "isolated-migration".into();
+    u.stage = Stage::IsolatedMigration;
     write(u)?;
     // Migrate the real state while entirely disconnected, after the verified rollback bundle exists.
     let mut spec = worker_spec(
@@ -973,7 +952,7 @@ async fn handoff(u: &mut Update) -> Result<()> {
             persisted(std::fs::remove_file(path).map_err(Into::into))?;
         }
     }
-    u.stage = "creating-successor".into();
+    u.stage = Stage::CreatingSuccessor;
     write(u)?;
     let server_name = name(&u.old.server)?.to_owned();
     let controller_name = name(&u.old.controller)?.to_owned();
@@ -1059,7 +1038,7 @@ async fn handoff(u: &mut Update) -> Result<()> {
     ))
     .await?;
     u.generation = Some(d.generation);
-    u.stage = "handoff".into();
+    u.stage = Stage::Handoff;
     write(u)?;
     commit(&d)?;
     // No further Docker call is allowed by this task. Main drops both leases before waiting.
@@ -1108,7 +1087,7 @@ async fn recover_old(u: &mut Update) -> Result<()> {
             "This attempt no longer owns the accepted deployment",
         ));
     }
-    u.stage = "recovering".into();
+    u.stage = Stage::Recovering;
     write(u)?;
     clean_workers(u).await?;
     clean_successors(u, &u.old).await?;
@@ -1159,7 +1138,7 @@ async fn recover_old(u: &mut Update) -> Result<()> {
                 .into(),
         );
     }
-    u.stage = "recovered".into();
+    u.stage = Stage::Recovered;
     write(u)
 }
 #[derive(Deserialize)]
@@ -1176,16 +1155,13 @@ pub(super) async fn recover(
             "Confirm restoring the complete pre-update server state",
         ));
     }
-    let guard = runtime
-        .0
-        .try_lock_owned()
-        .map_err(|_| conflict("Another Docker operation is active"))?;
+    let guard = runtime.deployment()?;
     let mut u = read(&key)?;
     // Completed recovery is idempotent; never erase subsequent user changes.
-    if matches!(u.stage.as_str(), "recovered" | "restored") {
+    if matches!(u.stage, Stage::Recovered | Stage::Restored) {
         return Ok(Json(public(&u)));
     }
-    if u.stage == "superseded" {
+    if u.stage == Stage::Superseded {
         return Err(conflict(
             "This attempt no longer owns the accepted deployment",
         ));
@@ -1204,14 +1180,14 @@ pub(super) async fn recover(
         u.retiring = Some(d);
     }
     u.restoring_release = true;
-    u.stage = "restoring-release".into();
+    u.stage = Stage::RestoringRelease;
     write(&u)?;
     let result = public(&u);
     tokio::spawn(async move {
         let _guard = guard;
         tokio::time::sleep(Duration::from_secs(2)).await;
         if let Err(e) = restore_release(&mut u).await {
-            u.stage = "recovery-required".into();
+            u.stage = Stage::RecoveryRequired;
             u.error = Some(e.1.to_string());
             let _ = write(&u);
         }
@@ -1282,7 +1258,7 @@ async fn clean_successors(u: &Update, active: &Deployment) -> Result<()> {
 /// successor keeps `THELXINOE_HANDOFF` after it took over.
 pub(crate) fn handoff_pending() -> bool {
     std::env::var("THELXINOE_HANDOFF").is_ok_and(|key| {
-        read(&key).is_ok_and(|u| matches!(u.stage.as_str(), "creating-successor" | "handoff"))
+        read(&key).is_ok_and(|u| matches!(u.stage, Stage::CreatingSuccessor | Stage::Handoff))
     })
 }
 pub(crate) async fn standby() -> anyhow::Result<()> {
@@ -1748,27 +1724,13 @@ fn equivalent(expected: &Value, actual: &Value) -> bool {
     };
     networks(expected) == networks(actual)
 }
-/// Journal stages no restart has to continue.
-fn settled(stage: &str) -> bool {
-    matches!(
-        stage,
-        "ready"
-            | "blocked"
-            | "recovered"
-            | "committed"
-            | "restored"
-            | "runtime-failure"
-            | "recovery-required"
-            | "superseded"
-    )
-}
 /// Why containers other than the accepted ones may not take the writer role yet: an
 /// interrupted update recovers against the containers it started with, and adopting
 /// others first would leave its rollback copy unreachable. Interrupted backups are not
 /// a reason here, because they recover only once a controller is the writer.
 fn unsettled() -> Result<Option<String>> {
     let attempts = all()?;
-    if attempts.iter().any(|u| !settled(&u.stage)) {
+    if attempts.iter().any(|u| !u.stage.settled()) {
         return Ok(Some("Finish or recover the server update first".into()));
     }
     if let Some(u) = attempts.iter().find(|u| unrestored(u)) {
@@ -1784,7 +1746,7 @@ pub(crate) async fn startup() -> anyhow::Result<()> {
         retire_obsolete(&d);
     }
     for mut u in all().map_err(|(_, e)| anyhow::anyhow!(e))? {
-        if settled(&u.stage) {
+        if u.stage.settled() {
             continue;
         }
         if let Err((_, error)) = resume(&mut u).await {
@@ -1800,20 +1762,20 @@ pub(crate) async fn startup() -> anyhow::Result<()> {
 /// controller keeps running, so adoption, diagnostics and recovery stay possible.
 fn needs_recovery(u: &mut Update, error: &str) {
     eprintln!("Server update {} needs recovery: {error}", u.id);
-    u.stage = "recovery-required".into();
+    u.stage = Stage::RecoveryRequired;
     u.error = Some(error.into());
     let _ = write(u);
 }
 async fn resume(u: &mut Update) -> Result<()> {
     let d = bootstrap().await?;
-    if u.stage == "handoff"
+    if u.stage == Stage::Handoff
         && d.generation == u.generation.unwrap_or(0)
         && d.controller["Id"].as_str() == u.next_controller.as_deref()
     {
         return take_over(u, &d).await;
     }
     if u.activation_crossed {
-        u.stage = "runtime-failure".into();
+        u.stage = Stage::RuntimeFailure;
         u.error = Some(
             "Server activation was interrupted; inspect health before explicit recovery".into(),
         );
@@ -1827,7 +1789,7 @@ async fn resume(u: &mut Update) -> Result<()> {
     if !owns_pre_activation(u, &d) && d.generation > u.old.generation {
         // Historical attempts must not stop the accepted controller starting.
         // No Docker or appdata mutation is permitted for this old generation.
-        u.stage = "superseded".into();
+        u.stage = Stage::Superseded;
         u.error = Some("A newer deployment superseded this attempt".into());
         return write(u);
     }
@@ -1840,7 +1802,7 @@ async fn take_over(u: &mut Update, d: &Deployment) -> Result<()> {
         &json!({"generation":d.generation,"version":thelxinoe_core::VERSION}),
     ))?;
     u.activation_crossed = true;
-    u.stage = "activating".into();
+    u.stage = Stage::Activating;
     write(u)?;
     let activated = async {
         let key = u.next_server.as_deref().ok_or_else(unavailable)?;
@@ -1868,14 +1830,13 @@ async fn take_over(u: &mut Update, d: &Deployment) -> Result<()> {
     .await;
     u.stage = if activated.is_ok() {
         if u.restoring_release {
-            "restored"
+            Stage::Restored
         } else {
-            "committed"
+            Stage::Committed
         }
     } else {
-        "runtime-failure"
-    }
-    .into();
+        Stage::RuntimeFailure
+    };
     if activated.is_err() {
         u.error = Some("Accepted server could not start; explicit recovery is required".into());
     }
@@ -1899,13 +1860,13 @@ async fn remove_retired(u: &Update) {
 /// release may still be fine, so it can be tried again.
 async fn interrupted(u: &mut Update) -> Result<()> {
     let preparing = matches!(
-        u.stage.as_str(),
-        "preparing" | "snapshotting" | "validating"
+        u.stage,
+        Stage::Preparing | Stage::Snapshotting | Stage::Validating
     );
     recover_old(u).await?;
     u.failure.get_or_insert_with(|| "interrupted".into());
     if preparing {
-        u.stage = "blocked".into();
+        u.stage = Stage::Blocked;
         u.error.get_or_insert_with(|| {
             "Preparation was interrupted by a restart; the update can be prepared again".into()
         });
@@ -1924,7 +1885,7 @@ pub(crate) async fn recover_interrupted() {
     let own = std::env::var("HOSTNAME").unwrap_or_default();
     let desired = store::read::<Deployment>(&store::root().join("desired-state.json")).ok();
     for mut u in all().unwrap_or_default() {
-        if settled(&u.stage) && !unrestored(&u) {
+        if u.stage.settled() && !unrestored(&u) {
             continue;
         }
         // A successor that still exists finishes or recovers its own activation.
@@ -1948,10 +1909,11 @@ pub(crate) async fn recover_interrupted() {
                         .is_some_and(|id| id.starts_with(&own))
                 });
         let result =
-            if u.stage == "handoff" && !dir(&u.id).join("writer.json").exists() && predecessor {
+            if u.stage == Stage::Handoff && !dir(&u.id).join("writer.json").exists() && predecessor
+            {
                 // This controller restarted while its successor never took over.
                 hand_back(&mut u).await
-            } else if u.stage == "handoff" || u.activation_crossed || u.restoring_release {
+            } else if u.stage == Stage::Handoff || u.activation_crossed || u.restoring_release {
                 Err(conflict(
                     "The update was interrupted while switching versions; recover it explicitly",
                 ))
@@ -1969,16 +1931,16 @@ pub(crate) async fn recover_interrupted() {
 fn retire_obsolete(d: &Deployment) {
     for mut u in all().unwrap_or_default() {
         let stale = u.old.generation < d.generation
-            && match u.stage.as_str() {
-                "ready" | "blocked" => true,
-                "recovery-required" => !unrestored(&u) && !recoverable(&u, d),
+            && match u.stage {
+                Stage::Ready | Stage::Blocked => true,
+                Stage::RecoveryRequired => !unrestored(&u) && !recoverable(&u, d),
                 _ => false,
             };
         if !stale {
             continue;
         }
-        let copies = u.stage != "recovery-required";
-        u.stage = "superseded".into();
+        let copies = u.stage != Stage::RecoveryRequired;
+        u.stage = Stage::Superseded;
         u.error = Some("A newer deployment superseded this attempt".into());
         u.download = None;
         if write(&u).is_ok() && copies {
@@ -1989,7 +1951,7 @@ fn retire_obsolete(d: &Deployment) {
 /// An activation that took its rollback copy but never handed over may have left
 /// live state half migrated; restoring that copy is the only safe way on.
 fn unrestored(u: &Update) -> bool {
-    u.stage == "recovery-required"
+    u.stage == Stage::RecoveryRequired
         && u.snapshot_ready
         && !u.activation_crossed
         && !u.restoring_release
@@ -2016,7 +1978,7 @@ async fn clean_orphans() {
     let attempts = all()
         .unwrap_or_default()
         .into_iter()
-        .filter(|u| settled(&u.stage))
+        .filter(|u| u.stage.settled())
         .map(|u| (u.id, u.old.id))
         .collect::<Vec<_>>();
     for c in rows.as_array().into_iter().flatten() {
@@ -2044,7 +2006,7 @@ async fn clean_orphans() {
 pub(super) fn retained_images(d: &Deployment) -> Result<Vec<String>> {
     let mut images = vec![];
     for u in all()? {
-        if settled(&u.stage) && !recoverable(&u, d) && !unrestored(&u) {
+        if u.stage.settled() && !recoverable(&u, d) && !unrestored(&u) {
             continue;
         }
         images.extend(
@@ -2099,7 +2061,7 @@ fn prune_journals() {
         ]
         .iter()
         .any(|leaf| dir(&u.id).join(leaf).exists());
-        if u.stage == "superseded" && u.created_at < cutoff && !copies {
+        if u.stage == Stage::Superseded && u.created_at < cutoff && !copies {
             let _ = std::fs::remove_dir_all(dir(&u.id));
         }
     }
@@ -2149,7 +2111,7 @@ async fn retag_installed() {
     let Some(mut u) = all()
         .unwrap_or_default()
         .into_iter()
-        .find(|u| matches!(u.stage.as_str(), "committed" | "restored"))
+        .find(|u| matches!(u.stage, Stage::Committed | Stage::Restored))
     else {
         return;
     };
@@ -2169,8 +2131,13 @@ async fn retag_installed() {
 fn clean_copies(committed: &Update) {
     for u in all().unwrap_or_default() {
         let finished = matches!(
-            u.stage.as_str(),
-            "committed" | "blocked" | "recovered" | "restored" | "runtime-failure" | "superseded"
+            u.stage,
+            Stage::Committed
+                | Stage::Blocked
+                | Stage::Recovered
+                | Stage::Restored
+                | Stage::RuntimeFailure
+                | Stage::Superseded
         );
         if finished {
             remove_copies(&u, (u.id == committed.id).then_some("rollback"));
@@ -2183,7 +2150,7 @@ pub(crate) async fn watchdog(runtime: &std::path::Path) -> anyhow::Result<bool> 
         if all()
             .map_err(|(_, e)| anyhow::anyhow!(e))?
             .iter()
-            .filter(|u| u.stage == "handoff")
+            .filter(|u| u.stage == Stage::Handoff)
             .all(|u| dir(&u.id).join("writer.json").is_file())
         {
             return Ok(false);
@@ -2203,7 +2170,7 @@ pub(crate) async fn watchdog(runtime: &std::path::Path) -> anyhow::Result<bool> 
         }
     };
     for mut u in all().map_err(|(_, e)| anyhow::anyhow!(e))? {
-        if u.stage == "handoff" && !dir(&u.id).join("writer.json").exists() {
+        if u.stage == Stage::Handoff && !dir(&u.id).join("writer.json").exists() {
             hand_back(&mut u)
                 .await
                 .map_err(|(_, e)| anyhow::anyhow!(e))?;
@@ -2232,7 +2199,7 @@ async fn hand_back(u: &mut Update) -> Result<()> {
     .await?;
     active.generation = next_generation()?;
     commit(&active)?;
-    u.stage = "recovery-required".into();
+    u.stage = Stage::RecoveryRequired;
     u.error = Some(
         "Recovery controller did not take over; resume recovery through the private controller API"
             .into(),
@@ -2565,23 +2532,23 @@ mod tests {
                 accept(2, "original");
                 startup().await.unwrap();
                 let blocked = read(&blocked.id).unwrap();
-                assert_eq!(blocked.stage, "superseded");
+                assert_eq!(blocked.stage, Stage::Superseded);
                 assert!(!dir(&blocked.id).join("preflight-snapshot").exists());
                 assert!(!progress.exists());
-                assert_eq!(read(&current.id).unwrap().stage, "ready");
+                assert_eq!(read(&current.id).unwrap().stage, Stage::Ready);
                 // State it may have half migrated still needs its rollback copy.
-                assert_eq!(read(&stuck.id).unwrap().stage, "recovery-required");
+                assert_eq!(read(&stuck.id).unwrap().stage, Stage::RecoveryRequired);
                 assert!(dir(&stuck.id).join("rollback").exists());
                 assert_eq!(
                     public(&blocked)["error"],
                     "A newer deployment superseded this attempt"
                 );
                 // Generation 2 is still the one the switch left; a later one is not.
-                assert_eq!(read(&switched.id).unwrap().stage, "recovery-required");
+                assert_eq!(read(&switched.id).unwrap().stage, Stage::RecoveryRequired);
                 accept(3, "original");
                 startup().await.unwrap();
-                assert_eq!(read(&switched.id).unwrap().stage, "superseded");
-                assert_eq!(read(&stuck.id).unwrap().stage, "recovery-required");
+                assert_eq!(read(&switched.id).unwrap().stage, Stage::Superseded);
+                assert_eq!(read(&stuck.id).unwrap().stage, Stage::RecoveryRequired);
             })
             .await;
     }
@@ -2602,7 +2569,7 @@ mod tests {
                 std::fs::create_dir_all(dir(&u.id).join("preflight-snapshot")).unwrap();
                 startup().await.unwrap();
                 let u = read(&u.id).unwrap();
-                assert_eq!(u.stage, "blocked");
+                assert_eq!(u.stage, Stage::Blocked);
                 assert_eq!(u.failure.as_deref(), Some("interrupted"));
                 assert!(u.error.unwrap().contains("interrupted by a restart"));
                 assert!(!dir(&u.id).join("preflight-snapshot").exists());
@@ -2634,7 +2601,7 @@ mod tests {
                 );
                 startup().await.unwrap();
                 let u = read(&u.id).unwrap();
-                assert_eq!(u.stage, "recovery-required");
+                assert_eq!(u.stage, Stage::RecoveryRequired);
                 assert!(
                     u.error
                         .unwrap()
@@ -2684,7 +2651,7 @@ mod tests {
                 write(&u).unwrap();
                 assert!(!accepted("controller").await.unwrap());
                 assert_eq!(generation(), 1);
-                u.stage = "recovered".into();
+                u.stage = Stage::Recovered;
                 write(&u).unwrap();
                 let backup = store::root().join("backups/88888888-0000-0000-0000-000000000000");
                 let operation = |stage: &str| {

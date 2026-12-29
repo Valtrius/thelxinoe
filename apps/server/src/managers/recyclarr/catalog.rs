@@ -4,12 +4,12 @@ pub(in crate::managers) async fn profiles(state: &AppState, service: &str) -> Re
     Ok(storage::profiles(&state.db, service.into()).await?)
 }
 pub(super) async fn fetch_catalog(state: &AppState, key: &str, kind: &str) -> Result<Value> {
-    controller_request(
+    Ok(controller::send(
         state,
         &format!("/{key}/recyclarr/catalog"),
-        Some(json!({"kind":kind})),
+        json!({"kind":kind}),
     )
-    .await
+    .await?)
 }
 pub(super) async fn catalog(
     State(state): State<AppState>,

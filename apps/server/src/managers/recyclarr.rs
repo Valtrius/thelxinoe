@@ -116,10 +116,9 @@ pub(crate) async fn tick(state: &AppState) -> anyhow::Result<()> {
         .is_ok()
     {
         if let Some(key) = storage::provision(&state.db).await?
-            && let Ok(configuration) = controller_request(
+            && let Ok(configuration) = controller::read(
                 state,
                 &format!("/{key}/recyclarr/configuration?observe=true"),
-                None,
             )
             .await
             && configuration["initialized"] == true

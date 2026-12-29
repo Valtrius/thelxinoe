@@ -2,7 +2,8 @@
 //! The controller is scripted; each test checks that this record follows the controller's
 //! durable outcome and never infers one from a failed reply.
 use super::*;
-use crate::test_support::{CONTROLLER_FAILURE, call, fixture};
+use crate::controller::scripted::FAILURE;
+use crate::test_support::{call, fixture};
 use axum::http::StatusCode;
 
 const ORIGINAL: &str = "original";
@@ -102,12 +103,7 @@ impl Seeded {
 async fn a_lost_return_reply_is_reconciled_to_the_original_and_never_reopened() {
     let t = seeded("radarr", "failed", true).await;
     // The controller ran the return, but its reply never reached this server.
-    let (status, view) = CONTROLLER_FAILURE
-        .scope(
-            ("dependency_unavailable", "connection reset"),
-            t.recover("return_original"),
-        )
-        .await;
+    let (status, view) = FAILURE.scope(None, t.recover("return_original")).await;
     assert_eq!(status, StatusCode::OK, "{view}");
     assert_eq!(view["state"], "recovery");
     let operation = t.row().await.recovery["command"]["operation"]
@@ -115,10 +111,7 @@ async fn a_lost_return_reply_is_reconciled_to_the_original_and_never_reopened() 
         .unwrap()
         .to_owned();
     // An outage while following the command is waited out; nothing is inferred from it.
-    let waited = CONTROLLER_FAILURE
-        .scope(("dependency_unavailable", "connection reset"), t.job())
-        .await
-        .unwrap();
+    let waited = FAILURE.scope(None, t.job()).await.unwrap();
     assert!(!waited);
     assert_eq!(t.row().await.state, "recovery");
     t.script(
@@ -190,7 +183,10 @@ async fn a_refused_recovery_leaves_the_transfer_where_it_was() {
     );
     t.script(
         "/recovery",
-        json!({"__error":["revision_changed","The recovery evidence changed; review the plan again"]}),
+        crate::controller::scripted::refusal(
+            axum::http::StatusCode::PRECONDITION_FAILED,
+            "The recovery evidence changed; review the plan again",
+        ),
     );
     let (status, body) = t.recover("return_original").await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
@@ -292,10 +288,7 @@ async fn a_restored_replacement_repeats_setup_for_its_new_appdata() {
 async fn completion_releases_this_server_only_after_the_controller_agrees() {
     let t = seeded("radarr", "committed", true).await;
     // The controller can't be reached: both sides stay held and the job waits.
-    let waited = CONTROLLER_FAILURE
-        .scope(("dependency_unavailable", "connection reset"), t.job())
-        .await
-        .unwrap();
+    let waited = FAILURE.scope(None, t.job()).await.unwrap();
     assert!(!waited);
     let row = t.row().await;
     assert_eq!(row.state, "committed");
@@ -337,9 +330,9 @@ async fn completion_releases_this_server_only_after_the_controller_agrees() {
 async fn a_completed_transfer_stays_owned_while_the_controller_is_unreachable() {
     let t = seeded("radarr", "committed", true).await;
     let radarr = || async {
-        let (status, _, body) = CONTROLLER_FAILURE
+        let (status, _, body) = FAILURE
             .scope(
-                ("dependency_unavailable", "connection reset"),
+                None,
                 call(
                     &t.state,
                     "/api/v1/admin/services",
@@ -417,10 +410,7 @@ async fn a_cancelled_transfer_is_never_reopened_by_a_job_already_under_way() {
 #[tokio::test]
 async fn a_controller_outage_while_driving_is_observed_again_not_failed() {
     let t = seeded("radarr", "running", false).await;
-    let waited = CONTROLLER_FAILURE
-        .scope(("dependency_unavailable", "connection reset"), t.job())
-        .await
-        .unwrap();
+    let waited = FAILURE.scope(None, t.job()).await.unwrap();
     assert!(!waited);
     assert_eq!(t.row().await.state, "running");
     assert_eq!(

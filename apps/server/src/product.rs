@@ -17,7 +17,7 @@ use axum::{
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use thelxinoe_core::{Capability, now};
+use thelxinoe_core::{Capability, now, operations::ServerUpdateStage as Stage};
 use thelxinoe_releases::{Envelope, Manifest};
 
 #[cfg(test)]
@@ -26,19 +26,9 @@ mod tests;
 pub(crate) async fn maintenance_pending(db: &thelxinoe_database::Database) -> anyhow::Result<bool> {
     Ok(storage::setting("product.maintenance".into(), db).await? == Some(json!(true)))
 }
-/// Controller stages that keep the server fenced. Validation works on copies while
-/// the restarted server runs, and activation takes its own fresh rollback copy.
-const FENCED: [&str; 9] = [
-    "preparing",
-    "snapshotting",
-    "preparing-activation",
-    "isolated-migration",
-    "creating-successor",
-    "handoff",
-    "activating",
-    "recovering",
-    "restoring-release",
-];
+fn stage(operation: &Value) -> Stage {
+    operation["stage"].as_str().unwrap_or("").into()
+}
 const PREPARING: &str = "A release operation is already preparing";
 fn controller_requires_maintenance(observed: &Value) -> Result<bool> {
     let items = observed["items"]
@@ -49,11 +39,8 @@ fn controller_requires_maintenance(observed: &Value) -> Result<bool> {
         .ok_or_else(|| ApiError::conflict("Controller update ownership is unavailable"))?;
     // The controller holds its gate through validation; otherwise a busy gate may
     // still be a command whose journal is not written yet.
-    let validating = items.iter().any(|u| u["stage"] == "validating");
-    Ok((busy && !validating)
-        || items
-            .iter()
-            .any(|u| u["stage"].as_str().is_some_and(|s| FENCED.contains(&s))))
+    let validating = items.iter().any(|u| stage(u) == Stage::Validating);
+    Ok((busy && !validating) || items.iter().any(|u| stage(u).fenced()))
 }
 async fn reconcile_maintenance(state: &AppState) -> Result<()> {
     // Only a submitted release command fences the server. Service operations
@@ -99,11 +86,11 @@ fn obsolete(operation: &Value, observed: &Value) -> bool {
     let moved = observed["generation"]
         .as_u64()
         .is_some_and(|generation| operation["source_generation"].as_u64() != Some(generation));
-    match operation["stage"].as_str() {
-        Some("superseded") => true,
-        Some("blocked" | "ready") => moved,
+    match stage(operation) {
+        Stage::Superseded => true,
+        Stage::Blocked | Stage::Ready => moved,
         // Only a recovered activation took a rollback copy.
-        Some("recovered") => moved && operation["snapshot_ready"] != true,
+        Stage::Recovered => moved && operation["snapshot_ready"] != true,
         _ => false,
     }
 }
@@ -191,7 +178,7 @@ async fn status(State(state): State<AppState>, headers: HeaderMap) -> Result<Jso
         .unwrap_or_else(|| json!({"items":[],"error":"Controller unavailable"}));
     // Journals carry the controller's own words; explain its generic outage text.
     for u in controller["items"].as_array_mut().into_iter().flatten() {
-        if let Some(error) = u["error"].as_str().map(crate::managers::controller_message) {
+        if let Some(error) = u["error"].as_str().map(crate::controller::message) {
             u["error"] = json!(error);
         }
     }
@@ -210,7 +197,7 @@ async fn status(State(state): State<AppState>, headers: HeaderMap) -> Result<Jso
 async fn controller_status(state: &AppState) -> Result<Value> {
     let observed = tokio::time::timeout(
         std::time::Duration::from_secs(5),
-        crate::managers::controller_request(state, "/product", None),
+        crate::controller::read(state, "/product"),
     )
     .await
     .map_err(|_| {
@@ -223,7 +210,7 @@ async fn controller_status(state: &AppState) -> Result<Value> {
     let validating = observed["busy"] == true
         && observed["items"]
             .as_array()
-            .is_some_and(|items| items.iter().any(|u| u["stage"] == "validating"));
+            .is_some_and(|items| items.iter().any(|u| stage(u) == Stage::Validating));
     state.release_validating.store(
         if validating { now() } else { 0 },
         std::sync::atomic::Ordering::SeqCst,
@@ -412,8 +399,8 @@ async fn install(
         let finished = observed["items"].as_array().into_iter().flatten().any(|u| {
             u["id"] == request["id"]
                 && matches!(
-                    u["stage"].as_str(),
-                    Some("blocked" | "recovered" | "restored" | "committed")
+                    stage(u),
+                    Stage::Blocked | Stage::Recovered | Stage::Restored | Stage::Committed
                 )
         });
         if !finished {
@@ -473,9 +460,7 @@ async fn cancel(State(state): State<AppState>, headers: HeaderMap) -> Result<Jso
             .and_then(|o| o["items"].as_array())
             .into_iter()
             .flatten()
-            .any(|u| {
-                u["id"] == intent["id"] && u["stage"].as_str().is_some_and(|s| FENCED.contains(&s))
-            })
+            .any(|u| u["id"] == intent["id"] && stage(u).fenced())
     {
         return Err(ApiError::conflict(
             "The update is already installing and can no longer be cancelled",
@@ -509,14 +494,6 @@ async fn dismiss(
     Ok(Json(json!({"dismissed":true})))
 }
 
-/// Contention clears by itself and never counts as a failed attempt.
-fn contended(e: &ApiError) -> bool {
-    e.1 == "operation_contended"
-        || e.2.starts_with("Wait for")
-        || e.2.contains("Another Docker operation is active")
-        || e.2.contains("Another release is downloading")
-        || e.2 == PREPARING
-}
 /// Restarts during one release's preparation or activation retried for free; a
 /// controller that restarts every time must not stop the server again and again.
 const INTERRUPTIONS: u32 = 3;
@@ -524,7 +501,7 @@ const INTERRUPTIONS: u32 = 3;
 const DOWNLOADS: u64 = 3;
 /// Docker, the controller, downloads and the server itself may work on a later try.
 fn transient(e: &ApiError) -> bool {
-    contended(e)
+    e.is_contended()
         || e.0.is_server_error()
         || matches!(e.1, "dependency_unavailable" | "download_failed")
 }
@@ -560,7 +537,7 @@ async fn advance_install(state: &AppState) -> Result<bool> {
             intent["retry_at"] = json!(now() + 60);
             intent["waiting"] = json!(u["error"].as_str().map_or(
                 "A restart interrupted the update".into(),
-                crate::managers::controller_message
+                crate::controller::message
             ));
         }
         save(state, "product.install", intent.clone()).await?;
@@ -569,21 +546,21 @@ async fn advance_install(state: &AppState) -> Result<bool> {
     }
     let release = serde_json::from_value::<Manifest>(intent["release"].clone()).ok();
     if let Some(u) = operation {
-        match u["stage"].as_str().unwrap_or("") {
-            "committed" if u["version"] == thelxinoe_core::VERSION => {
+        match stage(u) {
+            Stage::Committed if u["version"] == thelxinoe_core::VERSION => {
                 intent["state"] = json!("completed");
             }
-            "blocked" | "recovered" | "restored" | "runtime-failure" | "recovery-required" => {
+            stage if stage.failed() => {
                 intent["state"] = json!("failed");
                 intent["error"] = if interrupted.is_some() {
                     json!(format!(
                         "Restarts interrupted the update {interruptions} times; check why the controller or host restarts, then install it again"
                     ))
                 } else {
-                    json!(u["error"].as_str().map(crate::managers::controller_message))
+                    json!(u["error"].as_str().map(crate::controller::message))
                 };
             }
-            "ready" => (),
+            Stage::Ready => (),
             _ => return Ok(true),
         }
     } else if release.as_ref().is_some_and(|r| {
@@ -651,7 +628,7 @@ async fn advance_install(state: &AppState) -> Result<bool> {
                 json!({"envelope":envelope,"request_id":intent["id"]}),
             )
         };
-        quiesced_command(state, &path, Some(body)).await.map(|_| ())
+        quiesced_command(state, &path, body).await.map(|_| ())
     }
     .await;
     // Contention and a lost controller response are retryable with the same ID;
@@ -662,8 +639,8 @@ async fn advance_install(state: &AppState) -> Result<bool> {
     };
     intent["download_failures"] = json!(downloads);
     let waiting = match result {
-        Err(e) if !contended(&e) && transient(&e) && downloads < DOWNLOADS => Some(e.2),
-        Err(e) if !contended(&e) => {
+        Err(e) if !e.is_contended() && transient(&e) && downloads < DOWNLOADS => Some(e.2),
+        Err(e) if !e.is_contended() => {
             intent["state"] = json!("failed");
             intent["error"] = json!(e.2);
             save(state, "product.install", intent).await?;
@@ -686,16 +663,13 @@ async fn advance_install(state: &AppState) -> Result<bool> {
 /// Has the controller fetch both pinned images while the server keeps working.
 /// Older controllers lack this; their preflight downloads under maintenance.
 async fn download(state: &AppState, version: &str, envelope: &Value) -> Result<bool> {
-    let response = match crate::managers::controller_request(
-        state,
-        "/product/download",
-        Some(json!({"envelope":envelope})),
-    )
-    .await
-    {
-        Err(e) if e.1 == "not_found" => return Ok(true),
-        response => response?,
-    };
+    let response =
+        match crate::controller::send(state, "/product/download", json!({"envelope":envelope}))
+            .await
+        {
+            Err(e) if e.failure == crate::controller::Failure::Missing => return Ok(true),
+            response => response?,
+        };
     save(
         state,
         "product.download",
@@ -710,7 +684,7 @@ async fn download(state: &AppState, version: &str, envelope: &Value) -> Result<b
             "download_failed",
             format!(
                 "Downloading the update failed: {}",
-                crate::managers::controller_message(response["error"].as_str().unwrap_or(""))
+                crate::controller::message(response["error"].as_str().unwrap_or(""))
             ),
         )),
         _ => Err(ApiError::conflict(
@@ -721,7 +695,7 @@ async fn download(state: &AppState, version: &str, envelope: &Value) -> Result<b
 async fn idle(state: &AppState) -> Result<()> {
     let busy = storage::idle(&state.db).await?;
     if busy {
-        return Err(ApiError::conflict(
+        return Err(ApiError::contended(
             "Wait for playback, downloads and background work to finish",
         ));
     }
@@ -741,31 +715,26 @@ async fn prepare_update(state: &AppState, user: Option<String>, refresh: bool) -
         .await?
         .ok_or_else(|| ApiError::conflict("Check for a signed release first"))?;
     audit(state, user, "preflight", "server").await?;
-    quiesced_command(
-        state,
-        "/product/preflight",
-        Some(json!({"envelope":envelope})),
-    )
-    .await
+    quiesced_command(state, "/product/preflight", json!({"envelope":envelope})).await
 }
-async fn quiesced_command(state: &AppState, path: &str, body: Option<Value>) -> Result<Value> {
+async fn quiesced_command(state: &AppState, path: &str, body: Value) -> Result<Value> {
     // Reconciliation leaves the fence alone until the controller has answered.
     let _command = state
         .release_command
         .try_lock()
-        .map_err(|_| ApiError::conflict(PREPARING))?;
+        .map_err(|_| ApiError::contended(PREPARING))?;
     {
         let _gate = tokio::time::timeout(
             std::time::Duration::from_secs(5),
             state.release_gate.write(),
         )
         .await
-        .map_err(|_| ApiError::conflict("Wait for current requests to finish and try again"))?;
+        .map_err(|_| ApiError::contended("Wait for current requests to finish and try again"))?;
         if state
             .release_quiescing
             .load(std::sync::atomic::Ordering::SeqCst)
         {
-            return Err(ApiError::conflict(PREPARING));
+            return Err(ApiError::contended(PREPARING));
         }
         idle(state).await?;
         // This record travels with snapshots and is read before new work is admitted
@@ -776,7 +745,7 @@ async fn quiesced_command(state: &AppState, path: &str, body: Option<Value>) -> 
             .store(true, std::sync::atomic::Ordering::SeqCst);
     }
     // Requests admitted from here on see the fence, so a slow controller holds no gate.
-    crate::managers::controller_request(state, path, body).await
+    Ok(crate::controller::send(state, path, body).await?)
 }
 
 async fn prepare(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Value>> {
@@ -805,7 +774,7 @@ async fn action(
         let release = eligible(&state).await?.ok_or_else(|| {
             ApiError::conflict("Check for an eligible server release before installing")
         })?;
-        let observed = crate::managers::controller_request(&state, "/product", None).await?;
+        let observed = crate::controller::read(&state, "/product").await?;
         if !observed["items"]
             .as_array()
             .into_iter()
@@ -823,7 +792,7 @@ async fn action(
         quiesced_command(
             &state,
             &format!("/product/{key}/{action}"),
-            Some(json!({"confirm":true})),
+            json!({"confirm":true}),
         )
         .await?,
     ))
@@ -887,7 +856,7 @@ async fn tick(state: &AppState, startup: bool) -> Result<()> {
             version: version.clone(),
             ..Default::default()
         });
-    let observed = crate::managers::controller_request(state, "/product", None).await?;
+    let observed = crate::controller::read(state, "/product").await?;
     let items = observed["items"].as_array().cloned().unwrap_or_default();
     let before = automatic.clone();
     let due = automatic_due(&mut automatic, &items, now());
@@ -901,10 +870,10 @@ async fn tick(state: &AppState, startup: bool) -> Result<()> {
     let candidate = items.iter().find(|u| {
         u["version"] == version
             && !matches!(
-                u["stage"].as_str(),
-                Some("superseded" | "blocked" | "recovered")
+                stage(u),
+                Stage::Superseded | Stage::Blocked | Stage::Recovered
             )
-            && (u["stage"] != "ready" || current_preflight(u, &observed))
+            && (stage(u) != Stage::Ready || current_preflight(u, &observed))
     });
     // Playback and background work postpone the attempt without counting against it.
     let attempt = match candidate {
@@ -920,7 +889,7 @@ async fn tick(state: &AppState, startup: bool) -> Result<()> {
             }
             .await
         }
-        Some(u) if u["stage"] == "ready" && u["recovery_tested"] == true => {
+        Some(u) if stage(u) == Stage::Ready && u["recovery_tested"] == true => {
             if storage::idle(&state.db).await? {
                 return Ok(());
             }
@@ -931,7 +900,7 @@ async fn tick(state: &AppState, startup: bool) -> Result<()> {
             quiesced_command(
                 state,
                 &format!("/product/{id}/activate"),
-                Some(json!({"confirm":true})),
+                json!({"confirm":true}),
             )
             .await
             .map(|_| ())
@@ -939,7 +908,7 @@ async fn tick(state: &AppState, startup: bool) -> Result<()> {
         _ => return Ok(()),
     };
     if let Err(e) = &attempt
-        && !contended(e)
+        && !e.is_contended()
     {
         // A refused or failed command waits before the next try instead of
         // repeating every few seconds through the whole window.
@@ -977,12 +946,12 @@ fn automatic_backoff(failures: u32) -> i64 {
 /// download, drift) or a restart stopped it, not the release itself. Older
 /// controllers classify nothing; their blocked preparations count as environment.
 fn retryable(operation: &Value) -> bool {
-    match operation["stage"].as_str() {
-        Some("blocked") => !matches!(
+    match stage(operation) {
+        Stage::Blocked => !matches!(
             operation["failure"].as_str(),
             Some("validation" | "incompatible")
         ),
-        Some("recovered") => matches!(
+        Stage::Recovered => matches!(
             operation["failure"].as_str(),
             Some("interrupted" | "environment")
         ),
@@ -996,16 +965,9 @@ fn retryable(operation: &Value) -> bool {
 /// may still install it by hand.
 fn automatic_due(automatic: &mut Automatic, items: &[Value], now: i64) -> bool {
     let attempts = || items.iter().filter(|u| u["version"] == automatic.version);
-    if let Some(failed) = attempts().find(|u| {
-        matches!(
-            u["stage"].as_str(),
-            Some("blocked" | "recovered" | "restored" | "runtime-failure" | "recovery-required")
-        ) && !retryable(u)
-    }) {
+    if let Some(failed) = attempts().find(|u| stage(u).failed() && !retryable(u)) {
         automatic.held = true;
-        automatic.error = failed["error"]
-            .as_str()
-            .map(crate::managers::controller_message);
+        automatic.error = failed["error"].as_str().map(crate::controller::message);
         return false;
     }
     // The controller lists attempts newest first.
@@ -1013,9 +975,7 @@ fn automatic_due(automatic: &mut Automatic, items: &[Value], now: i64) -> bool {
         && failed["id"].as_str() != automatic.counted.as_deref()
     {
         automatic.counted = failed["id"].as_str().map(str::to_owned);
-        automatic.error = failed["error"]
-            .as_str()
-            .map(crate::managers::controller_message);
+        automatic.error = failed["error"].as_str().map(crate::controller::message);
         if failed["failure"] == "interrupted" && automatic.interruptions < INTERRUPTIONS {
             automatic.interruptions += 1;
             automatic.retry_at = now + 60;

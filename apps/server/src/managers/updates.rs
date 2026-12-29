@@ -5,7 +5,7 @@ mod storage;
 
 use super::*;
 use service_releases::ServiceRelease;
-use stack::controller;
+use thelxinoe_core::operations::ServiceUpdateStage;
 
 #[cfg(test)]
 #[path = "../storage/managers/update_tests.rs"]
@@ -53,7 +53,7 @@ pub(super) async fn listing(state: &AppState) -> Result<Value> {
     let server_policy = crate::product::configured_policy(state).await?;
     let mut value = storage::list(&state.db).await?;
     value["server_policy"] = json!(server_policy);
-    if let Ok(observed) = controller(state, "/updates", None).await {
+    if let Ok(observed) = controller::read(state, "/updates").await {
         for item in value["items"].as_array_mut().ok_or_else(unavailable)? {
             if let Some(current) = observed["items"]
                 .as_array()
@@ -141,7 +141,7 @@ async fn idle(state: &AppState, provision: &str) -> Result<()> {
             "Updates wait for active playback to finish",
         ));
     }
-    let observed = controller(state, "", None).await?;
+    let observed = controller::read(state, "").await?;
     let live = observed["items"]
         .as_array()
         .into_iter()
@@ -224,36 +224,38 @@ pub(crate) async fn run_job(state: &AppState, job: &thelxinoe_jobs::Job) -> anyh
             None
         };
         if let Some(reason) = wait {
-            let job_id = job.id.clone();
-            storage::run_job_write_jobs(job_id, &state.db).await?;
-            progress(
-                state,
-                key,
-                if action == "activate" {
-                    "queued-activate"
-                } else {
-                    "queued"
-                },
-                None,
-                Some(reason),
-            )
-            .await
-            .map_err(|e| anyhow::anyhow!("{}", e.2))?;
+            storage::postpone(job.id.clone(), key.into(), reason, Some(action), &state.db).await?;
             return Ok(false);
         }
     }
+    let queued = automatic.5.starts_with("queued");
     let result = async {
-        if kind == "recyclarr" && matches!(action, "preflight" | "activate") {
+        // A submitted attempt already recorded what it replaces.
+        if queued && kind == "recyclarr" && matches!(action, "preflight" | "activate") {
             recyclarr::capture_update(state, &automatic.1).await?;
         }
         run_locked(state, key, action).await?;
         if kind == "recyclarr" {
             recyclarr::current_configuration(state, &automatic.1).await?;
         }
-        Ok::<(), ApiError>(())
+        Ok::<(), Stopped>(())
     }
     .await;
-    if let Err(error) = result {
+    if let Err(stopped) = result {
+        let error = match stopped {
+            // The journal shows on the next pass what became of the attempt.
+            Stopped::Unknown(reason) => {
+                storage::postpone(job.id.clone(), key.into(), reason, None, &state.db).await?;
+                return Ok(false);
+            }
+            // Nothing was accepted, so the attempt is queued again.
+            Stopped::Failed(error) if error.is_contended() => {
+                storage::postpone(job.id.clone(), key.into(), error.2, Some(action), &state.db)
+                    .await?;
+                return Ok(false);
+            }
+            Stopped::Failed(error) => error,
+        };
         progress(state, key, "blocked", None, Some(error.2.clone()))
             .await
             .map_err(|e| anyhow::anyhow!("{}", e.2))?;
@@ -264,17 +266,45 @@ pub(crate) async fn run_job(state: &AppState, job: &thelxinoe_jobs::Job) -> anyh
     }
     Ok(true)
 }
-async fn run_locked(state: &AppState, key: &str, action: &str) -> Result<()> {
+/// Why an attempt stopped before the controller settled it.
+#[derive(Debug)]
+enum Stopped {
+    Failed(ApiError),
+    /// The controller holds, or may hold, an attempt it couldn't report on.
+    Unknown(String),
+}
+impl<E: Into<ApiError>> From<E> for Stopped {
+    fn from(error: E) -> Self {
+        Self::Failed(error.into())
+    }
+}
+fn journal_unread(error: controller::Error) -> Stopped {
+    if error.unsettled() {
+        Stopped::Unknown(error.message)
+    } else {
+        error.into()
+    }
+}
+async fn run_locked(state: &AppState, key: &str, action: &str) -> std::result::Result<(), Stopped> {
     let lookup = key.to_owned();
     let (service, stage, authorized, discovered, automatic) =
         storage::run_locked(lookup, &state.db).await?;
     if !authorized {
-        return Err(ApiError::forbidden());
+        return Err(ApiError::forbidden().into());
     }
-    if ["committed", "rolled-back"].contains(&stage.as_str()) {
+    if matches!(
+        ServiceUpdateStage::from(stage.as_str()),
+        ServiceUpdateStage::Committed | ServiceUpdateStage::RolledBack
+    ) {
         return Ok(());
     }
-    let observed = controller(state, "/updates", None).await?;
+    let observed = controller::read(state, "/updates").await.map_err(|error| {
+        if stage.starts_with("queued") {
+            error.into()
+        } else {
+            journal_unread(error)
+        }
+    })?;
     let existing = observed["items"]
         .as_array()
         .into_iter()
@@ -297,7 +327,7 @@ async fn run_locked(state: &AppState, key: &str, action: &str) -> Result<()> {
         "preflight" => existing.is_none(),
         "activate" => existing.as_ref().is_some_and(|v| v["stage"] == "ready"),
         "recover" => true,
-        _ => return Err(ApiError::bad("Unsupported update job")),
+        _ => return Err(ApiError::bad("Unsupported update job").into()),
     };
     if submit {
         if action != "recover" {
@@ -318,26 +348,37 @@ async fn run_locked(state: &AppState, key: &str, action: &str) -> Result<()> {
             body["candidate"] = json!(discovered);
             body["automatic"] = json!(automatic);
         }
-        controller(state, &path, Some(body)).await?;
+        controller::send(state, &path, body)
+            .await
+            .map_err(|error| match error.failure {
+                controller::Failure::Unanswered => Stopped::Unknown(error.message),
+                _ => error.into(),
+            })?;
     }
     loop {
-        let items = controller(state, "/updates", None).await?;
+        let items = controller::read(state, "/updates")
+            .await
+            .map_err(journal_unread)?;
         let update = items["items"]
             .as_array()
             .into_iter()
             .flatten()
             .find(|v| v["id"] == key)
             .ok_or_else(unavailable)?;
-        let stage = update["stage"].as_str().ok_or_else(unavailable)?;
+        let stage = ServiceUpdateStage::from(update["stage"].as_str().ok_or_else(unavailable)?);
         progress(
             state,
             key,
-            stage,
+            stage.as_str(),
             update["candidate"].as_str().map(str::to_owned),
             update["error"].as_str().map(str::to_owned),
         )
         .await?;
-        if ["committed", "runtime-failure"].contains(&stage) && update["container_id"].is_string() {
+        if matches!(
+            stage,
+            ServiceUpdateStage::Committed | ServiceUpdateStage::RuntimeFailure
+        ) && update["container_id"].is_string()
+        {
             reconnect(
                 state,
                 &service,
@@ -345,9 +386,7 @@ async fn run_locked(state: &AppState, key: &str, action: &str) -> Result<()> {
             )
             .await?;
         }
-        if thelxinoe_core::service_update::finished(stage)
-            || thelxinoe_core::service_update::WAITING.contains(&stage)
-        {
+        if stage.settled() {
             state
                 .emit(
                     None,
@@ -420,10 +459,10 @@ async fn check_releases(state: &AppState, force: bool) -> Result<()> {
     }
     // Persist failed discovery too, so scheduled checks expose an error and
     // do not silently leave an old candidate looking current.
-    let releases = controller(state, "/releases", None)
+    let releases = controller::read(state, "/releases")
         .await
         .unwrap_or(Value::Null);
-    let stack = controller(state, "", None).await?;
+    let stack = controller::read(state, "").await?;
     // Metadata availability must never prevent discovery of an image update.
     let lookups = releases["items"]
         .as_array()
@@ -518,9 +557,9 @@ async fn schedule_updates(state: &AppState) -> Result<()> {
     if due.is_empty() || crate::backups::holds_updates(state).await? {
         return Ok(());
     }
-    let stack = controller(state, "", None).await?;
+    let stack = controller::read(state, "").await?;
     let verdicts = if due.iter().any(|candidate| candidate.blocked.is_some()) {
-        controller(state, "/updates", None).await.ok()
+        controller::read(state, "/updates").await.ok()
     } else {
         None
     };

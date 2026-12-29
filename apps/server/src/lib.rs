@@ -16,6 +16,7 @@ mod bounded;
 #[cfg(test)]
 mod compression_tests;
 pub mod config;
+mod controller;
 mod cookies;
 pub mod device_copies;
 pub mod error;

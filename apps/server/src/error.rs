@@ -38,6 +38,13 @@ impl ApiError {
     pub fn conflict(message: impl Into<String>) -> Self {
         Self(StatusCode::CONFLICT, "conflict", message.into())
     }
+    /// Something else holds what this work needs; the same request succeeds once it ends.
+    pub fn contended(message: impl Into<String>) -> Self {
+        Self(StatusCode::CONFLICT, "operation_contended", message.into())
+    }
+    pub fn is_contended(&self) -> bool {
+        self.1 == "operation_contended"
+    }
     pub fn not_found() -> Self {
         Self(
             StatusCode::NOT_FOUND,

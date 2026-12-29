@@ -288,7 +288,10 @@ async fn deleting_a_backup_is_audited_only_once_the_controller_removed_it() {
     let path = format!("stack/backups/{key}/delete");
     for (reply, status, audited) in [
         (
-            json!({"__error":["conflict","Wait for this backup operation to finish"]}),
+            crate::controller::scripted::refusal(
+                axum::http::StatusCode::CONFLICT,
+                "Wait for this backup operation to finish",
+            ),
             StatusCode::CONFLICT,
             0,
         ),

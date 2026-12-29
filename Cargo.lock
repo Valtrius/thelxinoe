@@ -7057,6 +7057,7 @@ version = "0.0.40"
 dependencies = [
  "chrono",
  "serde",
+ "serde_json",
  "tokio",
  "uuid",
 ]

@@ -38,7 +38,7 @@ async fn lost_command_acknowledgement_keeps_admission_closed_until_reconciled() 
     let (_temp, state, cookie) = fixture().await;
     // The fixture has no controller socket: the command has an uncertain outcome.
     assert!(
-        quiesced_command(&state, "/product/preflight", Some(json!({})))
+        quiesced_command(&state, "/product/preflight", json!({}))
             .await
             .is_err()
     );
@@ -138,7 +138,10 @@ async fn status_reports_the_recorded_controller_state() {
     assert_eq!(reported(&state, &cookie).await["items"][0]["id"], "second");
     state.managers.docker.lock().unwrap().insert(
         "stack/product".into(),
-        json!({"__error":["controller_unavailable","Controller did not respond"]}),
+        crate::controller::scripted::refusal(
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            "Controller did not respond",
+        ),
     );
     assert!(observe(&state).await.is_err());
     let unavailable = reported(&state, &cookie).await;
@@ -282,7 +285,7 @@ async fn a_slow_controller_does_not_hold_the_request_gate() {
     let listener = tokio::net::UnixListener::bind(&state.config.controller_socket).unwrap();
     let command = tokio::spawn({
         let state = state.clone();
-        async move { quiesced_command(&state, "/product/preflight", Some(json!({}))).await }
+        async move { quiesced_command(&state, "/product/preflight", json!({})).await }
     });
     let (connection, _) = listener.accept().await.unwrap();
     // The fence holds while the controller has not answered; requests still pass the gate.
@@ -357,7 +360,7 @@ async fn queued_installs_wait_through_transient_failures_and_keep_their_release(
     script(
         &state,
         "/product/download",
-        json!({"__error":["not_found","Not found"]}),
+        crate::controller::scripted::refusal(axum::http::StatusCode::NOT_FOUND, "Not found"),
     );
     assert!(advance_install(&state).await.unwrap());
     let waiting = intent(&state).await;
@@ -437,7 +440,10 @@ async fn queued_installs_wait_through_transient_failures_and_keep_their_release(
     script(
         &state,
         "/product/preflight",
-        json!({"__error":["conflict","First-party drift blocks release preparation"]}),
+        crate::controller::scripted::refusal(
+            axum::http::StatusCode::CONFLICT,
+            "First-party drift blocks release preparation",
+        ),
     );
     assert!(advance_install(&state).await.unwrap());
     let failed = intent(&state).await;
@@ -546,7 +552,10 @@ async fn queued_installs_stop_after_repeated_interruptions_or_failed_downloads()
     script(
         &state,
         "/product/download",
-        json!({"__error":["conflict","Another release is downloading"]}),
+        crate::controller::scripted::refusal(
+            axum::http::StatusCode::CONFLICT,
+            "Another release is downloading",
+        ),
     );
     assert!(advance_install(&state).await.unwrap());
     assert_eq!(intent(&state).await["state"], "pending");
@@ -582,22 +591,18 @@ async fn validation_pauses_controller_work_without_fencing() {
     reconcile_maintenance(&state).await.unwrap();
     assert!(!state.release_quiescing.load(Ordering::SeqCst));
     assert!(validating(&state));
-    let refused = crate::managers::controller_request(&state, "/backups/start", Some(json!({})))
+    let refused = crate::controller::send(&state, "/backups/start", json!({}))
         .await
         .unwrap_err();
     assert_eq!(
-        refused.2,
+        refused.message,
         "A server update is being validated; try again in a few minutes"
     );
     // Reads and the release's own commands still reach the controller.
-    assert!(
-        crate::managers::controller_request(&state, "/product", None)
-            .await
-            .is_ok()
-    );
+    assert!(crate::controller::read(&state, "/product").await.is_ok());
     script(&state, "/product/download", json!({"state":"ready"}));
     assert!(
-        crate::managers::controller_request(&state, "/product/download", Some(json!({})))
+        crate::controller::send(&state, "/product/download", json!({}))
             .await
             .is_ok()
     );
@@ -622,7 +627,7 @@ async fn reconciliation_waits_for_an_unanswered_command() {
     assert!(state.release_quiescing.load(Ordering::SeqCst));
     // Another command meanwhile waits instead of queueing behind the first.
     assert_eq!(
-        quiesced_command(&state, "/product/preflight", Some(json!({})))
+        quiesced_command(&state, "/product/preflight", json!({}))
             .await
             .unwrap_err()
             .2,

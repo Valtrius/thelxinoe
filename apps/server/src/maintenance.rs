@@ -76,14 +76,12 @@ async fn collect_after_window(
     .await?;
     let mut pending = watched.filter(|watched| open != Some(*watched));
     if pending.is_some() && !crate::product::validating(state) {
-        match crate::managers::controller_request(state, "/images/collect", Some(json!({}))).await {
+        match crate::controller::send(state, "/images/collect", json!({})).await {
             Ok(_) => pending = None,
             // An update or backup still running, or a controller restarting: try again.
-            Err(e)
-                if e.1 == "dependency_unavailable"
-                    || e.2.contains("Another Docker operation is active") => {}
+            Err(e) if e.unsettled() => {}
             Err(e) => {
-                tracing::warn!(error = e.2, "Unused Docker image cleanup failed");
+                tracing::warn!(error = e.message, "Unused Docker image cleanup failed");
                 pending = None;
             }
         }
@@ -136,7 +134,10 @@ mod tests {
         assert!(!posted(&state));
         state.managers.docker.lock().unwrap().insert(
             "stack/images/collect".into(),
-            json!({"__error":["conflict","Another Docker operation is active"]}),
+            crate::controller::scripted::refusal(
+                axum::http::StatusCode::LOCKED,
+                "Another Docker operation is active",
+            ),
         );
         assert_eq!(collect_after_window(&state, ended).await.unwrap(), ended);
         assert!(posted(&state));

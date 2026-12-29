@@ -46,7 +46,7 @@ async function restoreBackup(id, input) {
         if (
           response.status !== 200 &&
           !(
-            response.status === 409 &&
+            response.status === 423 &&
             response.body === 'Another Docker operation is active'
           )
         )

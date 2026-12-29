@@ -87,9 +87,11 @@ pub fn write_secret<T: Serialize>(path: &Path, scope: &str, value: &T) -> anyhow
 }
 
 pub fn read_secret<T: DeserializeOwned>(path: &Path, scope: &str) -> anyhow::Result<T> {
-    let store = secret_store()?;
+    open_secret(&std::fs::read(path)?, scope)
+}
+pub fn open_secret<T: DeserializeOwned>(sealed: &[u8], scope: &str) -> anyhow::Result<T> {
     Ok(serde_json::from_slice(
-        &store.decrypt(scope, &std::fs::read(path)?)?,
+        &secret_store()?.decrypt(scope, sealed)?,
     )?)
 }
 /// One atomic pointer commits the descriptor.
