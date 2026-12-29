@@ -1,3 +1,4 @@
+pub mod background;
 mod cache;
 mod device;
 mod dynamic_range;

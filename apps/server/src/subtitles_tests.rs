@@ -158,6 +158,32 @@ async fn the_worker_extracts_the_newest_files_first_when_nothing_else_runs() {
 }
 
 #[tokio::test]
+async fn an_extraction_pauses_for_other_work_and_gives_way_to_a_request() {
+    let (_temp, state, _) = fixture().await;
+    let sources = library(&state, &["Paused", "Requested"]).await;
+    let youtube = state.work.join(Rank::YouTube);
+    let turn = state.work.join(Rank::Library);
+    let requested = &sources[1];
+    let wanted = subtitle(requested, 2).await;
+    let (stopped, extracted) = tokio::join!(
+        ensure(&state, requested, Some(&turn)),
+        track(&state, requested, &wanted)
+    );
+    assert_eq!(stopped.unwrap(), None);
+    assert!(extracted.unwrap().ends_with("2.srt"));
+    let paused = ensure(&state, &sources[0], Some(&turn));
+    tokio::pin!(paused);
+    assert!(
+        tokio::time::timeout(Duration::from_secs(3), &mut paused)
+            .await
+            .is_err(),
+        "It waits for the work that goes first"
+    );
+    drop(youtube);
+    assert_eq!(paused.await.unwrap(), Some(entry(&state, &sources[0])));
+}
+
+#[tokio::test]
 async fn a_file_that_fails_extraction_is_not_read_again_for_a_day() {
     let (_temp, state, _) = fixture().await;
     let source = &library(&state, &["Feature"]).await[0];
