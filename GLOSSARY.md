@@ -34,6 +34,10 @@ _Avoid_: Row, rail, carousel
 The video player of the web app.
 _Avoid_: Video player, media player
 
+**Video engine**:
+What makes the Player play: it opens, seeks and recovers a video, and knows nothing of the controls.
+_Avoid_: Player, playback session
+
 **Music dock**:
 The persistent music player docked at the bottom edge of the app.
 _Avoid_: Music player, mini player, bar

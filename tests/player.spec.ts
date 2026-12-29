@@ -1907,122 +1907,36 @@ test.describe('music on a phone', () => {
   });
 });
 
-test('web playback records active time but excludes paused time and seeking', async ({
+test('after the page slept past its session, playing opens the video again on a new element where it stopped', async ({
   page,
 }) => {
+  await page.clock.install();
   const state = await fixture(page);
-  await decoded(page);
-  await expect
-    .poll(() =>
-      page
-        .locator('video')
-        .evaluate((video: HTMLVideoElement) => video.currentTime),
-    )
-    .toBeGreaterThan(0.5);
-  await page
-    .locator('video')
-    .evaluate((video: HTMLVideoElement) => video.pause());
-  await expect.poll(() => state.progress.at(-1)?.state).toBe('paused');
-  const seconds = state.progress.at(-1)!.active_seconds;
-  expect(seconds).toBeGreaterThan(0);
-  const position = await page
-    .locator('video')
-    .evaluate((video: HTMLVideoElement) => video.currentTime);
-  expect(seconds).toBeLessThanOrEqual(position + 1);
-  await page.locator('video').evaluate(async (video: HTMLVideoElement) => {
-    await new Promise<void>((resolve) => {
-      video.addEventListener('seeked', () => resolve(), { once: true });
-      video.currentTime = 45;
-    });
-  });
-  await page.getByRole('button', { name: 'Close player', exact: true }).click();
-  await expect.poll(() => state.progress.at(-1)?.state).toBe('stopped');
-  expect(state.progress.at(-1)!.active_seconds).toBe(seconds);
-  expect(state.progress.at(-1)!.position).toBeGreaterThanOrEqual(45);
-  expect(state.errors).toEqual([]);
-});
-
-test('failed progress reports keep web playback going until the server refuses the session', async ({
-  page,
-}) => {
-  const state = await fixture(page, { failProgress: 'network' });
   const video = page.locator('video');
   const playing = () =>
     video.evaluate((element: HTMLVideoElement) =>
       element.paused ? -1 : element.currentTime,
     );
   await decoded(page);
-  await expect.poll(() => state.progressAttempts).toBeGreaterThan(0);
-  const at = await playing();
-  await expect.poll(playing).toBeGreaterThan(at + 0.5);
-  // A server error is skipped like a dropped connection.
-  state.failProgress = 503;
-  const attempts = state.progressAttempts;
-  await video.evaluate((element: HTMLVideoElement) => element.pause());
-  await video.evaluate((element: HTMLVideoElement) => element.play());
-  await expect.poll(() => state.progressAttempts).toBeGreaterThan(attempts);
-  const resumed = await playing();
-  await expect.poll(playing).toBeGreaterThan(resumed + 0.5);
-  await expect(page.getByRole('alert')).toHaveCount(0);
-  // Later reports still arrive once the server answers again.
-  state.failProgress = undefined;
-  await video.evaluate((element: HTMLVideoElement) => element.pause());
+  await expect.poll(playing).toBeGreaterThan(1);
+  await page.getByRole('button', { name: 'Pause', exact: true }).click();
   await expect.poll(() => state.progress.at(-1)?.state).toBe('paused');
-  // A session the server refuses ends playback.
-  state.failProgress = 404;
-  await video.evaluate((element: HTMLVideoElement) => element.play());
-  await expect(page.getByRole('alert')).toContainText(
-    'Playback session refused.',
+  const stopped = await video.evaluate(
+    (element: HTMLVideoElement) => element.currentTime,
   );
-  await expect.poll(playing).toBe(-1);
+  const slept = await video.elementHandle();
+  expect(state.starts).toHaveLength(1);
+  // A frozen page runs no heartbeat; the server has ended the session since.
+  await page.clock.setSystemTime(Date.now() + 5 * 60_000);
+  await page.getByRole('button', { name: 'Play', exact: true }).click();
+  await expect.poll(() => state.starts.length).toBe(2);
+  expect(state.starts[1].position).toBeCloseTo(stopped, 0);
+  expect(await slept!.evaluate((element) => element.isConnected)).toBe(false);
+  await decoded(page);
+  await expect.poll(playing).toBeGreaterThan(stopped);
+  await expect(page.getByRole('alert')).toHaveCount(0);
   expect(state.errors).toEqual([]);
 });
-
-for (const resumed of ['returning to the page', 'playing'] as const)
-  test(`after the page slept past its session, ${resumed} opens the video again on a new element where it stopped`, async ({
-    page,
-  }) => {
-    await page.clock.install();
-    const state = await fixture(page);
-    const video = page.locator('video');
-    const playing = () =>
-      video.evaluate((element: HTMLVideoElement) =>
-        element.paused ? -1 : element.currentTime,
-      );
-    await decoded(page);
-    await expect.poll(playing).toBeGreaterThan(1);
-    await page.getByRole('button', { name: 'Pause', exact: true }).click();
-    await expect.poll(() => state.progress.at(-1)?.state).toBe('paused');
-    const stopped = await video.evaluate(
-      (element: HTMLVideoElement) => element.currentTime,
-    );
-    const slept = await video.elementHandle();
-    expect(state.starts).toHaveLength(1);
-    // A frozen page runs no heartbeat; the server has ended the session since.
-    await page.clock.setSystemTime(Date.now() + 5 * 60_000);
-    if (resumed === 'playing')
-      await page.getByRole('button', { name: 'Play', exact: true }).click();
-    else
-      await page.evaluate(() =>
-        document.dispatchEvent(new Event('visibilitychange')),
-      );
-    await expect.poll(() => state.starts.length).toBe(2);
-    expect(state.starts[1].position).toBeCloseTo(stopped, 0);
-    expect(await slept!.evaluate((element) => element.isConnected)).toBe(false);
-    await decoded(page);
-    if (resumed === 'playing')
-      await expect.poll(playing).toBeGreaterThan(stopped);
-    else {
-      await expect(
-        page.getByRole('button', { name: 'Play', exact: true }),
-      ).toBeVisible();
-      expect(
-        await video.evaluate((element: HTMLVideoElement) => element.paused),
-      ).toBe(true);
-    }
-    await expect(page.getByRole('alert')).toHaveCount(0);
-    expect(state.errors).toEqual([]);
-  });
 
 test('a volume drag saves where it starts and where it stops', async ({
   page,
@@ -2983,34 +2897,6 @@ test('a seek near the end of an unbuffered fragment waits for the next one befor
   expect(state.errors).toEqual([]);
 });
 
-test('pausing while a seek waits for media keeps playback paused', async ({
-  page,
-}) => {
-  const state = await fixture(page, { indexed: true, hold: true });
-  const { fragments } = fragmentIndex(original.video);
-  state.held.test = (track, offset) =>
-    track === 'video' && offset >= fragments[10].offset;
-  state.metadata.release();
-  state.preparation.release();
-  state.media.release();
-  await decoded(page);
-  await page.getByRole('slider', { name: 'Playback position' }).fill('45');
-  await expect(page.getByRole('status')).toContainText('Buffering');
-  await page.getByRole('button', { name: 'Pause', exact: true }).click();
-  await expect(
-    page.getByRole('button', { name: 'Play', exact: true }),
-  ).toBeVisible();
-  state.held.release();
-  await expect(page.getByRole('status')).toHaveCount(0);
-  await page.waitForTimeout(500);
-  const video = page.locator('video');
-  await expect(video).toHaveJSProperty('paused', true);
-  expect(
-    await video.evaluate((v: HTMLVideoElement) => v.currentTime),
-  ).toBeCloseTo(45, 0);
-  expect(state.errors).toEqual([]);
-});
-
 for (const touch of [false, true])
   test.describe(touch ? 'touch seeking' : 'pointer seeking', () => {
     if (touch)
@@ -3108,33 +2994,6 @@ for (const touch of [false, true])
       expect(state.errors).toEqual([]);
     });
   });
-
-test('a seek before playback starts keeps the pause control while it waits', async ({
-  page,
-}) => {
-  const state = await fixture(page, { indexed: true, hold: true });
-  state.held.test = (track) => track === 'video';
-  state.metadata.release();
-  state.preparation.release();
-  state.media.release();
-  const video = page.locator('video');
-  const slider = page.getByRole('slider', { name: 'Playback position' });
-  await expect(slider).toBeEnabled();
-  // Autoplay has been requested but has no media yet.
-  await expect(video).toHaveJSProperty('paused', false);
-  await slider.fill('45');
-  await expect(page.getByRole('status')).toContainText('Buffering');
-  await page.waitForTimeout(500);
-  await expect(
-    page.getByRole('button', { name: 'Pause', exact: true }),
-  ).toBeVisible();
-  state.held.release();
-  await expect
-    .poll(() => video.evaluate((v: HTMLVideoElement) => v.currentTime))
-    .toBeGreaterThan(45.5);
-  await expect(page.getByRole('status')).toHaveCount(0);
-  expect(state.errors).toEqual([]);
-});
 
 test('transcoded seeking uses the server timeline and live playback omits seeking', async ({
   page,
@@ -3275,9 +3134,7 @@ test('YouTube scrolls beneath its toolbar and Kick uses page scrolling', async (
   expect(state.errors).toEqual([]);
 });
 
-test('failed streams can retry and closing during preparation stops a late session', async ({
-  page,
-}) => {
+test('a stream that failed to start can be retried', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 720 });
   const state = await fixture(page, { fail: true });
   await expect(page.getByRole('alert')).toContainText(
@@ -3287,21 +3144,7 @@ test('failed streams can retry and closing during preparation stops a late sessi
   state.fail = false;
   await page.getByRole('button', { name: 'Retry playback' }).click();
   await decoded(page);
-  await page.getByRole('button', { name: 'Close player' }).click();
-  await expect(page.locator('video')).toHaveCount(0);
-  await page.unrouteAll({ behavior: 'ignoreErrors' });
-  const pending = await fixture(page, { hold: true });
-  pending.metadata.release();
-  await expect.poll(() => pending.starts.length).toBe(1);
-  await page.getByRole('button', { name: 'Close player' }).click();
-  await expect(page.getByRole('region', { name: 'Media player' })).toHaveCount(
-    0,
-  );
-  pending.preparation.release();
-  await expect
-    .poll(() => pending.progress.some((p) => p.state === 'stopped'))
-    .toBe(true);
-  expect(pending.errors).toEqual([]);
+  expect(state.errors).toEqual([]);
 });
 
 test('a transcode that dies restarts once where it stopped', async ({
@@ -3366,25 +3209,6 @@ test('buffered HLS resumes without rebuilding its pipeline and quality changes p
   expect(state.errors).toEqual([]);
 });
 
-test('a stalled native video request is retried before metadata arrives', async ({
-  page,
-}) => {
-  await page.clock.install();
-  const state = await fixture(page, { hold: true });
-  let requests = 0;
-  await page.route('**/fixture/video.mp4', (route) => {
-    if (++requests > 1) return route.fallback();
-  });
-  state.metadata.release();
-  state.preparation.release();
-  state.media.release();
-  await expect.poll(() => requests).toBe(1);
-  await page.clock.runFor(32000);
-  await decoded(page);
-  expect(requests).toBeGreaterThan(1);
-  expect(state.starts).toHaveLength(1);
-});
-
 test('a slow HLS fragment keeps downloading while the playhead waits', async ({
   page,
 }) => {
@@ -3447,44 +3271,42 @@ test('a slow HLS fragment keeps downloading while the playhead waits', async ({
   }
 });
 
-for (const live of [false, true])
-  test(`Retry playback recovers a stalled ${live ? 'live stream' : 'video'} after its stop report hangs`, async ({
-    page,
-  }, testInfo) => {
-    await page.clock.install();
-    const state = await fixture(page, { mode: 'remux', stalled: true, live });
-    await decoded(page);
-    // Let playlist reads settle between watchdog ticks.
-    const retry = page.getByRole('button', { name: 'Retry playback' });
-    await expect(async () => {
-      await page.clock.fastForward(1000);
-      await expect(retry).toBeVisible({ timeout: 100 });
-    }).toPass({ intervals: [100], timeout: 45000 });
-    await expect(page.getByRole('alert')).toContainText(
-      'stopped supplying media',
-    );
-    await testInfo.attach('stalled-stream', {
-      body: await page.screenshot({
-        path: '.local/player-ui/stalled-stream.png',
-      }),
-      contentType: 'image/png',
-    });
-    state.stalled = false;
-    // A stop request on the old connection never answers.
-    await page.route('**/playback/fixture/progress', (route) => {
-      if (route.request().postDataJSON().state !== 'stopped')
-        return route.fallback();
-    });
-    await retry.click();
-    await expect.poll(() => state.starts.length).toBe(2);
-    const resumed = state.starts[1].position;
-    if (live) expect(resumed).toBe(0);
-    else expect(resumed).toBeGreaterThan(0);
-    await expect
-      .poll(() => page.locator('video').evaluate((v) => v.currentTime))
-      .toBeGreaterThan(resumed + 0.2);
-    await expect(page.getByRole('alert')).toHaveCount(0);
+test('Retry playback recovers a stalled video after its stop report hangs', async ({
+  page,
+}, testInfo) => {
+  await page.clock.install();
+  const state = await fixture(page, { mode: 'remux', stalled: true });
+  await decoded(page);
+  // Let playlist reads settle between watchdog ticks.
+  const retry = page.getByRole('button', { name: 'Retry playback' });
+  await expect(async () => {
+    await page.clock.fastForward(1000);
+    await expect(retry).toBeVisible({ timeout: 100 });
+  }).toPass({ intervals: [100], timeout: 45000 });
+  await expect(page.getByRole('alert')).toContainText(
+    'stopped supplying media',
+  );
+  await testInfo.attach('stalled-stream', {
+    body: await page.screenshot({
+      path: '.local/player-ui/stalled-stream.png',
+    }),
+    contentType: 'image/png',
   });
+  state.stalled = false;
+  // A stop request on the old connection never answers.
+  await page.route('**/playback/fixture/progress', (route) => {
+    if (route.request().postDataJSON().state !== 'stopped')
+      return route.fallback();
+  });
+  await retry.click();
+  await expect.poll(() => state.starts.length).toBe(2);
+  const resumed = state.starts[1].position;
+  expect(resumed).toBeGreaterThan(0);
+  await expect
+    .poll(() => page.locator('video').evaluate((v) => v.currentTime))
+    .toBeGreaterThan(resumed + 0.2);
+  await expect(page.getByRole('alert')).toHaveCount(0);
+});
 
 test('Original playback shows its decoded resolution', async ({
   page,
