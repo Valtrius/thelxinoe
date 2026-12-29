@@ -1992,6 +1992,115 @@ test('opening and replacing web playback focuses the player for immediate shortc
   expect(state.errors).toEqual([]);
 });
 
+test('playback shortcuts work from anywhere on the page', async ({ page }) => {
+  const state = await fixture(page, { app: true });
+  const player = page.getByRole('region', { name: 'Media player' });
+  const video = page.locator('video');
+  const watch = page.getByRole('button', {
+    name: 'Watch Channel 0',
+    exact: true,
+  });
+  await watch.click();
+  await decoded(page);
+  const paused = (value: boolean) =>
+    expect(video).toHaveJSProperty('paused', value);
+
+  // Another page, with focus left on the link that opened it.
+  await page.getByRole('link', { name: 'YouTube', exact: true }).click();
+  await expect(player).not.toBeFocused();
+  await expect(page.locator('[data-page-content]')).toHaveAttribute(
+    'data-page-phase',
+    'idle',
+  );
+  await page.keyboard.press('Space');
+  await paused(true);
+  await page.keyboard.press('k');
+  await paused(false);
+  await page.keyboard.press('m');
+  await expect(video).toHaveJSProperty('muted', true);
+
+  // Up and Down keep scrolling the page.
+  const volume = await video.evaluate((element) => element.volume);
+  await page.keyboard.press('ArrowUp');
+  await expect(video).toHaveJSProperty('volume', volume);
+
+  // A clicked player control gives Space back to playback.
+  await player.getByRole('button', { name: 'Unmute', exact: true }).click();
+  await expect(video).toHaveJSProperty('muted', false);
+  await page.keyboard.press('Space');
+  await paused(true);
+  await expect(video).toHaveJSProperty('muted', false);
+  await page.keyboard.press('Space');
+  await paused(false);
+
+  // So does a menu button, once its menu is closed.
+  const quality = player.getByRole('button', { name: 'Quality', exact: true });
+  await quality.click();
+  await expect(page.getByRole('menu')).toBeVisible();
+  await page.keyboard.press('k');
+  await paused(false);
+  await quality.click();
+  await expect(page.getByRole('menu')).toHaveCount(0);
+  await page.keyboard.press('Space');
+  await paused(true);
+  await expect(page.getByRole('menu')).toHaveCount(0);
+  await page.keyboard.press('Space');
+  await paused(false);
+
+  // A control reached with the keyboard keeps its Space.
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Shift+Tab');
+  await expect(quality).toBeFocused();
+  await page.keyboard.press('Space');
+  await expect(page.getByRole('menu')).toBeVisible();
+  await paused(false);
+  await page.keyboard.press('Escape');
+
+  // Typing is never a shortcut.
+  await page.getByRole('link', { name: 'Twitch', exact: true }).click();
+  const field = page.getByRole('textbox', { name: 'Twitch channel' });
+  await field.click();
+  await page.keyboard.type('k m');
+  await expect(field).toHaveValue('k m');
+  await paused(false);
+  await expect(video).toHaveJSProperty('muted', false);
+
+  // A modal dialog keeps its keys, even with nothing focused in it.
+  await field.evaluate((element) => {
+    element.blur();
+    const dialog = document.createElement('dialog');
+    document.body.append(dialog);
+    dialog.showModal();
+  });
+  await page.keyboard.press('m');
+  await expect(video).toHaveJSProperty('muted', false);
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('m');
+  await expect(video).toHaveJSProperty('muted', true);
+
+  // Left and Right seek with focus on the page.
+  await page.keyboard.press('k');
+  await paused(true);
+  await video.evaluate((element) => {
+    element.currentTime = 20;
+  });
+  await expect(
+    page.getByRole('slider', { name: 'Playback position' }),
+  ).toHaveValue('20');
+  await page.keyboard.press('ArrowRight');
+  await expect
+    .poll(() => video.evaluate((element) => element.currentTime))
+    .toBeCloseTo(25, 1);
+
+  // Fullscreen takes focus from the page behind it.
+  await page.keyboard.press('f');
+  await expect
+    .poll(() => page.evaluate(() => document.fullscreenElement !== null))
+    .toBe(true);
+  await expect(player).toBeFocused();
+  expect(state.errors).toEqual([]);
+});
+
 test('web player fills the workspace edges and resizes by pointer and keyboard', async ({
   page,
 }) => {

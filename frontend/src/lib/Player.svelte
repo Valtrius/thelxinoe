@@ -25,6 +25,7 @@
   import CenterPlaybackIcon from './CenterPlaybackIcon.svelte';
   import PausedIndicator from './PausedIndicator.svelte';
   import PlayerOption from './PlayerOption.svelte';
+  import { pageKeepsKey } from './player-shortcuts';
   import StyledSubtitles from './StyledSubtitles.svelte';
   import { chapterAt, chapterMarks, chapterTitle } from './chapters';
   import { playerHandleReveal, playerReveal } from './player-reveal';
@@ -160,6 +161,10 @@
   // :hover it leaves on a tapped control must not keep them shown.
   let touch = false,
     tapRevealsControls = false;
+  // :focus-visible turns on at the first key press after a click, so it cannot
+  // tell whether the keyboard brought focus here.
+  let pointerLast = false,
+    keyboardFocus = false;
   let audibleVolume = 1;
   $effect.pre(() => {
     const savedHeight = $appearance.player_height;
@@ -258,7 +263,12 @@
   async function toggleFullscreen() {
     if (viewportFullscreen || document.fullscreenElement === container)
       await exitFullscreen();
-    else await enterFullscreen();
+    else {
+      // Keys must not reach a control hidden behind the picture.
+      if (!container.contains(document.activeElement))
+        container.focus({ preventScroll: true });
+      await enterFullscreen();
+    }
   }
   $effect(() => {
     if (
@@ -367,13 +377,7 @@
     );
   }
   function handleShortcut(event: KeyboardEvent) {
-    if (
-      event.altKey ||
-      event.ctrlKey ||
-      event.metaKey ||
-      isInteractiveTarget(event.target)
-    )
-      return;
+    if (pageKeepsKey(event, container, keyboardFocus)) return;
     const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
     switch (key) {
       case ' ':
@@ -460,10 +464,22 @@
 />
 <svelte:window
   bind:innerHeight={viewportHeight}
-  onkeydown={(event) => {
-    if (!container?.contains(event.target as Node | null)) return;
-    revealControls();
+  onpointerdowncapture={() => {
+    pointerLast = true;
+    keyboardFocus = false;
+  }}
+  onfocusincapture={() => (keyboardFocus = !pointerLast)}
+  onkeydowncapture={(event) => {
+    pointerLast = false;
+    if (event.key !== ' ' || !container) return;
+    // A menu button would open its menu before the key reached the window.
     handleShortcut(event);
+    if (event.defaultPrevented) event.stopPropagation();
+  }}
+  onkeydown={(event) => {
+    if (!container) return;
+    if (container.contains(event.target as Node | null)) revealControls();
+    if (event.key !== ' ') handleShortcut(event);
   }}
 />
 
