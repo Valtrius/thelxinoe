@@ -91,7 +91,7 @@ export function summarizeTool(
           : { automatic: 'Automatic', notify: 'Notify me', manual: 'Manual' }[
               tool.preference.updatePolicy
             ]
-        : plugin
+        : plugin || managed
           ? '—'
           : 'Managed outside Thelxinoe',
     status: 'Ready',

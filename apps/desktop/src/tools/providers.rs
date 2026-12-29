@@ -9,8 +9,19 @@ pub struct Provider {
     pub dependencies: &'static [ToolId],
 }
 
+/// Flathub's current build of MPV, as the identifier of the commit it signed.
+pub const FLATHUB_MPV: &str = "https://dl.flathub.org/repo/refs/heads/app/io.mpv.Mpv/x86_64/stable";
+const FLATHUB_REPOSITORY: &str = "flathub/io.mpv.Mpv";
+
 pub fn provider(tool: ToolId) -> Provider {
     let (repository, asset_pattern, entry, license, dependencies): (_, _, _, _, &[_]) = match tool {
+        ToolId::Mpv if cfg!(target_os = "linux") => (
+            FLATHUB_REPOSITORY,
+            "",
+            "mpv",
+            "GPL; see upstream build and component notices",
+            &[],
+        ),
         ToolId::Mpv => (
             "shinchiro/mpv-winbuild-cmake",
             r"^mpv-x86_64-\d+-git-[\da-f]+\.7z$",
@@ -43,14 +54,12 @@ pub fn provider(tool: ToolId) -> Provider {
     }
 }
 
-/// MPV comes from the system's packages outside Windows.
-pub fn available(tool: ToolId) -> bool {
-    cfg!(windows) || tool.plugin()
-}
-
 impl Provider {
+    pub fn uses_flathub(&self) -> bool {
+        self.repository == FLATHUB_REPOSITORY
+    }
     pub fn uses_commits(&self) -> bool {
-        self.asset_pattern.is_empty()
+        self.asset_pattern.is_empty() && !self.uses_flathub()
     }
 }
 
@@ -69,7 +78,9 @@ pub(super) fn test_package(tool: ToolId) -> super::models::Package {
         version: "test".into(),
         channel: "recommended".into(),
         recommended: true,
-        url: if definition.uses_commits() {
+        url: if definition.uses_flathub() {
+            FLATHUB_MPV.into()
+        } else if definition.uses_commits() {
             format!(
                 "https://codeload.github.com/{}/zip/{}",
                 definition.repository,
@@ -80,7 +91,9 @@ pub(super) fn test_package(tool: ToolId) -> super::models::Package {
         },
         sha256: "a".repeat(64),
         size: 123,
-        format: if name.ends_with(".7z") {
+        format: if definition.uses_flathub() {
+            "flatpak"
+        } else if name.ends_with(".7z") {
             "7z"
         } else if name.ends_with(".zip") {
             "zip"

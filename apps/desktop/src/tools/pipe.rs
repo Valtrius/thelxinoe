@@ -5,15 +5,21 @@ pub type Connection = tokio::net::windows::named_pipe::NamedPipeClient;
 pub type Connection = tokio::net::UnixStream;
 
 pub fn address() -> String {
-    let name = format!("thelxinoe-{}", uuid::Uuid::new_v4());
     #[cfg(windows)]
-    return format!(r"\\.\pipe\{name}");
+    return format!(r"\\.\pipe\thelxinoe-{}", uuid::Uuid::new_v4());
     #[cfg(unix)]
-    return std::env::var_os("XDG_RUNTIME_DIR")
-        .map_or_else(std::env::temp_dir, Into::into)
-        .join(name)
-        .display()
-        .to_string();
+    {
+        // The managed MPV's sandbox only shares this directory.
+        let directory = std::env::var_os("XDG_RUNTIME_DIR")
+            .map_or_else(std::env::temp_dir, std::path::PathBuf::from)
+            .join("thelxinoe");
+        let _ = std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+            .create(&directory);
+        directory
+            .join(uuid::Uuid::new_v4().to_string())
+            .display()
+            .to_string()
+    }
 }
 
 pub async fn connect(address: &str) -> std::io::Result<Connection> {

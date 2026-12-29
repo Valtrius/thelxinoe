@@ -57,7 +57,7 @@ On Fedora 45, install the desktop app with its update repository:
 sudo dnf install https://github.com/Valtrius/thelxinoe/releases/latest/download/thelxinoe.x86_64.rpm
 ```
 
-It plays videos with the system's MPV. Fedora leaves out some decoders, such as HEVC; [RPM Fusion](https://rpmfusion.org/Howto/Multimedia) has them.
+The desktop app plays videos with MPV. Install it in **Settings → MPV**; the app then keeps it up to date too.
 
 To build the server from source instead, run `docker compose up --build -d` from the repository.
 

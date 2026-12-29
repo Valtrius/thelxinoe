@@ -68,25 +68,23 @@ impl ToolManager {
         })
     }
 
+    pub(super) fn active_package(state: &Registry, id: ToolId) -> Option<&InstalledPackage> {
+        let active = state.tools.get(&id)?.active.as_ref()?;
+        state.installed.iter().find(|i| &i.package.id == active)
+    }
+
     pub(super) fn selected_path(&self, state: &Registry, id: ToolId) -> Option<String> {
         let p = Self::preference(state, id);
         match p.source {
             ToolSource::System => None,
             ToolSource::Custom => p.custom_path,
-            ToolSource::Managed => p
-                .active
-                .and_then(|active| {
-                    state
-                        .installed
-                        .iter()
-                        .find(|i| i.package.id == active)
-                        .map(|i| {
-                            self.root
-                                .join(&i.directory)
-                                .join(&i.package.entry)
-                                .display()
-                                .to_string()
-                        })
+            ToolSource::Managed => Self::active_package(state, id)
+                .map(|i| {
+                    self.root
+                        .join(&i.directory)
+                        .join(&i.package.entry)
+                        .display()
+                        .to_string()
                 })
                 .or_else(|| {
                     Some(

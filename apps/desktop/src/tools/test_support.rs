@@ -29,6 +29,8 @@ pub(super) fn retention_install(manager: &ToolManager, tool: ToolId, number: u8)
                 .find(|i| i.package.id == id)
                 .unwrap();
             installed.installed_at = format!("2026-01-01T00:00:{number:02}Z");
+            // The limit depends on the format, which differs by platform for MPV.
+            installed.package.format = "zip".into();
             Ok(())
         })
         .unwrap();

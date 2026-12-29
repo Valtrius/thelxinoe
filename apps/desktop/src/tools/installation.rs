@@ -182,16 +182,14 @@ impl ToolManager {
         result
     }
 
-    async fn install_staged(
+    /// Returns the path of the package's entry in `destination`.
+    async fn install_archive(
         &self,
-        mut package: Package,
-        repair: bool,
-        operation: &str,
+        package: &Package,
         staging: &Path,
-        expected: Option<&ToolPreference>,
-    ) -> AppResult<()> {
+        destination: &Path,
+    ) -> AppResult<PathBuf> {
         let archive = staging.join("download");
-        let destination = staging.join("extracted");
         let available = fs2::available_space(&self.root)?;
         if available < package.size.saturating_mul(6) + 128 * 1024 * 1024 {
             return Err(AppError::validation(
@@ -268,7 +266,7 @@ impl ToolManager {
             error: None,
         });
         let archive_path = archive.clone();
-        let extraction_path = destination.clone();
+        let extraction_path = destination.to_path_buf();
         let format = package.format.clone();
         let entry = package.entry.clone();
         tokio::task::spawn_blocking(move || {
@@ -276,7 +274,30 @@ impl ToolManager {
         })
         .await
         .map_err(|e| AppError::internal(e.to_string()))??;
-        let entry = archive::find_entry(&destination, &package.entry)?;
+        archive::find_entry(destination, &package.entry)
+    }
+
+    async fn install_staged(
+        &self,
+        mut package: Package,
+        repair: bool,
+        operation: &str,
+        staging: &Path,
+        expected: Option<&ToolPreference>,
+    ) -> AppResult<()> {
+        let destination = staging.join("extracted");
+        #[cfg(target_os = "linux")]
+        let entry = if package.format == "flatpak" {
+            self.install_flatpak(&package, repair, &destination).await?;
+            destination.join(&package.entry)
+        } else {
+            self.install_archive(&package, staging, &destination)
+                .await?
+        };
+        #[cfg(not(target_os = "linux"))]
+        let entry = self
+            .install_archive(&package, staging, &destination)
+            .await?;
         let version = if package.tool.plugin() {
             "Script package verified".into()
         } else {
@@ -567,12 +588,12 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let manager = ToolManager::new(directory.path().to_path_buf(), None).unwrap();
         for id in ["first", "second", "third"] {
-            fake_install(&manager, ToolId::Mpv, id);
+            fake_install(&manager, ToolId::Uosc, id);
         }
-        manager.activate(ToolId::Mpv, "first").await.unwrap();
-        manager.activate(ToolId::Mpv, "second").await.unwrap();
-        manager.rollback(ToolId::Mpv).await.unwrap();
-        let preference = manager.state().tools[&ToolId::Mpv].clone();
+        manager.activate(ToolId::Uosc, "first").await.unwrap();
+        manager.activate(ToolId::Uosc, "second").await.unwrap();
+        manager.rollback(ToolId::Uosc).await.unwrap();
+        let preference = manager.state().tools[&ToolId::Uosc].clone();
         assert_eq!(preference.active.as_deref(), Some("first"));
         assert!(preference.held_versions.contains(&"second".into()));
         assert!(manager.remove("first").await.is_err());
@@ -584,7 +605,7 @@ mod tests {
         drop(manager);
         let manager = ToolManager::new(directory.path().to_path_buf(), None).unwrap();
         assert_eq!(
-            manager.state().tools[&ToolId::Mpv].active.as_deref(),
+            manager.state().tools[&ToolId::Uosc].active.as_deref(),
             Some("first")
         );
     }
@@ -619,7 +640,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "Downloads real Windows packages into an isolated temporary directory; run explicitly when qualifying upstream discovery"]
+    #[ignore = "Downloads real packages into an isolated temporary directory; run explicitly when qualifying upstream discovery"]
     async fn qualify_upstream_packages() {
         let directory = tempfile::tempdir().unwrap();
         println!("Qualification directory: {}", directory.path().display());

@@ -122,7 +122,10 @@
         <ToolActionButton
           label={installed
             ? 'Use this version'
-            : `Download and use · ${formatBytes(chosen.size)}`}
+            : // Flathub's size leaves out the runtimes that may come with it.
+              chosen.format === 'flatpak'
+              ? 'Download and use'
+              : `Download and use · ${formatBytes(chosen.size)}`}
           {disabled}
           pending={installing}
           {operation}
