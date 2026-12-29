@@ -4,9 +4,10 @@ impl ToolManager {
     pub async fn mpv_schema(&self) -> AppResult<MpvSchema> {
         let (mpv_path, _lease) = self.resolve_launch(&[ToolId::Mpv], false).await?;
         let check = self.probe("mpv", mpv_path.as_deref()).await;
-        let path = check.path.filter(|_| check.detected).ok_or_else(|| {
-            AppError::validation("Select or install MPV to load its available options.")
-        })?;
+        let path = check
+            .path
+            .filter(|_| check.detected)
+            .ok_or_else(|| AppError::validation("MPV could not be started to list its options."))?;
         let mut probe = Probe::start(&path, &["--no-config".into()]).await?;
         let result = tokio::time::timeout(Duration::from_secs(30), async {
             let names = probe.request(json!(["get_property", "options"])).await?;
@@ -14,7 +15,18 @@ impl ToolManager {
                 AppError::validation("This MPV version did not expose an option list.")
             })?;
             let mut options = Vec::new();
-            for name in names.iter().filter_map(Value::as_str).take(3000) {
+            let fixed = |name: &str| {
+                ["force-window", "input-ipc-server"].contains(&name)
+                    || crate::mpv::FIXED_OPTIONS
+                        .iter()
+                        .any(|(key, _)| *key == name)
+            };
+            for name in names
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|name| !fixed(name))
+                .take(3000)
+            {
                 if let Ok(mut info) = probe
                     .request(json!(["get_property", format!("option-info/{name}")]))
                     .await
@@ -31,15 +43,12 @@ impl ToolManager {
             })
         })
         .await
-        .map_err(|_| {
-            AppError::validation(
-                "MPV option discovery timed out. The raw editor remains available.",
-            )
-        })?;
+        .map_err(|_| AppError::validation("MPV did not list its options in time."))?;
         let _ = probe.finish().await;
         result
     }
 
+    #[cfg(test)]
     pub async fn test_mpv_configuration(&self, clean: bool) -> AppResult<String> {
         let (mpv_path, runtime) = self.resolve_launch(&[ToolId::Mpv], !clean).await?;
         let check = self.probe("mpv", mpv_path.as_deref()).await;

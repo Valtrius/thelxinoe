@@ -6,14 +6,13 @@ import {
   isPlugin,
   toolNames,
   toolsApi,
-  type MpvPreferences,
   type ToolId,
   type ToolOperation,
   type ToolPreference,
   type ToolsSnapshot,
 } from './tools-api';
 
-export type ToolActionKey = ToolId | 'configuration' | 'updates';
+export type ToolActionKey = ToolId | 'configuration';
 type ToolQueueKey = ToolActionKey | `preference:${ToolId}`;
 const toolIds = Object.keys(toolNames) as ToolId[];
 const preferenceQueueKey = (id: ToolId): ToolQueueKey => `preference:${id}`;
@@ -30,7 +29,6 @@ export function createToolsState(api = toolsApi) {
   let pending: Partial<Record<ToolQueueKey, string>> = {};
   let errors: Partial<Record<ToolQueueKey, string>> = {};
   let loadError = '';
-  let mpvDraft: MpvPreferences | null = null;
   const drafts = new Map<ToolId, Partial<ToolPreference>>();
   const queues = new Map<ToolQueueKey, Promise<boolean>>();
   const writes = new Set<Promise<boolean>>();
@@ -50,7 +48,6 @@ export function createToolsState(api = toolsApi) {
   function publish() {
     const visible = snapshot && {
       ...snapshot,
-      mpv: mpvDraft ?? snapshot.mpv,
       tools: snapshot.tools.map((tool) => {
         const draft = drafts.get(tool.id);
         if (!draft) return tool;
@@ -122,10 +119,7 @@ export function createToolsState(api = toolsApi) {
   }
 
   function report(key: ToolActionKey, error: unknown) {
-    const queueKey =
-      key === 'configuration' || key === 'updates'
-        ? key
-        : preferenceQueueKey(key);
+    const queueKey = key === 'configuration' ? key : preferenceQueueKey(key);
     errors = { ...errors, [queueKey]: normalizeError(error).message };
     publish();
   }
@@ -146,7 +140,7 @@ export function createToolsState(api = toolsApi) {
         const finish = startActivity(
           {
             target: 'mpv',
-            resource: key === 'configuration' || key === 'updates' ? null : key,
+            resource: key === 'configuration' ? null : key,
             message: label,
           },
           'desktop',
@@ -172,8 +166,7 @@ export function createToolsState(api = toolsApi) {
         if (queues.get(queueKey) === task) {
           queues.delete(queueKey);
           delete pending[queueKey];
-          if (key === 'configuration') mpvDraft = null;
-          else if (key !== 'updates' && queueKey !== key) drafts.delete(key);
+          if (key !== 'configuration' && queueKey !== key) drafts.delete(key);
         }
         publish();
       });
@@ -188,9 +181,7 @@ export function createToolsState(api = toolsApi) {
   ): Promise<boolean> {
     // Actions wait for earlier preference saves, but later saves never wait for downloads.
     const preferences =
-      key !== 'configuration' && key !== 'updates'
-        ? queues.get(preferenceQueueKey(key))
-        : undefined;
+      key === 'configuration' ? undefined : queues.get(preferenceQueueKey(key));
     return enqueue(
       key,
       key,
@@ -245,14 +236,15 @@ export function createToolsState(api = toolsApi) {
                     },
               ),
             };
+          const latest = { ...next, ...drafts.get(id) };
           // Check the selected executable only after the source is saved. A newer
           // queued source choice must not trigger a check of the old selection.
           if (
             changed &&
-            (change.source === 'system' || change.source === 'managed') &&
             !isPlugin(id) &&
             !checking.has(id) &&
-            drafts.get(id)?.source === change.source
+            latest.source === next.source &&
+            latest.customPath === next.customPath
           ) {
             checking.add(id);
             publish();
@@ -266,16 +258,6 @@ export function createToolsState(api = toolsApi) {
         },
         'Saving...',
       ),
-    );
-  }
-
-  function mpvPreferences(preferences: MpvPreferences) {
-    mpvDraft = preferences;
-    return rememberWrite(
-      run('configuration', async () => {
-        await api.mpvPreferences(preferences);
-        if (snapshot) snapshot = { ...snapshot, mpv: preferences };
-      }),
     );
   }
 
@@ -298,33 +280,21 @@ export function createToolsState(api = toolsApi) {
     report,
     clearError(key: ToolActionKey) {
       delete errors[key];
-      if (key !== 'configuration' && key !== 'updates')
-        delete errors[preferenceQueueKey(key)];
+      if (key !== 'configuration') delete errors[preferenceQueueKey(key)];
       publish();
     },
     preference,
-    mpvPreferences,
     trackSave: rememberWrite,
     check,
     async settle(key: ToolActionKey) {
       const keys: ToolQueueKey[] = [key];
-      if (key !== 'configuration' && key !== 'updates')
-        keys.push(preferenceQueueKey(key));
+      if (key !== 'configuration') keys.push(preferenceQueueKey(key));
       while (keys.some((key) => queues.has(key))) {
         const results = await Promise.all(keys.map((key) => queues.get(key)));
         if (results.some((result) => result === false)) return false;
       }
       return true;
     },
-    checkAll: () =>
-      Promise.all(
-        (snapshot?.tools ?? [])
-          .filter((tool) => !isPlugin(tool.id))
-          .map((tool) => check(tool.id)),
-      ),
-    checkUpdates: () =>
-      queues.get('updates') ??
-      run('updates', api.refresh, 'Checking for updates...'),
     progress(operation: ToolOperation) {
       progressRevision += 1;
       if (snapshot) snapshot = { ...snapshot, operation };

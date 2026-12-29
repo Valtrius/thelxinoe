@@ -521,7 +521,7 @@ mod tests {
             let installed = state.installed.iter().find(|i| i.package.id == id).unwrap();
             Installation(manager.root.join(&installed.directory).join(DIRECTORY))
         };
-        manager.install(&new.id).await.unwrap();
+        manager.install_locked(&new.id).await.unwrap();
         {
             let operations = progress.lock().unwrap();
             assert!(operations.iter().any(|o| o.downloaded > 0));
@@ -549,7 +549,7 @@ mod tests {
             })
             .unwrap();
 
-        manager.install(&old.id).await.unwrap();
+        manager.install_locked(&old.id).await.unwrap();
         assert_eq!(installation(&old.id).commit().await.unwrap(), old.sha256);
         let checked = manager.state().last_checked;
         manager

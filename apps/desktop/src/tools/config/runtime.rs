@@ -66,7 +66,7 @@ impl ToolManager {
                 for id in ToolId::ALL.into_iter().filter(|id| id.plugin()) {
                     let p = Self::preference(state, id);
                     // Off suppresses local copies too, but only in the disposable snapshot.
-                    if !p.enabled || p.source == crate::tools::models::ToolSource::Managed {
+                    if !p.enabled || p.source == ToolSource::Managed {
                         for name in Self::plugin_script_names(id) {
                             let imported = directory.join("scripts").join(name);
                             if imported.is_dir() {
@@ -77,7 +77,7 @@ impl ToolManager {
                         }
                     }
                     if p.enabled
-                        && p.source == crate::tools::models::ToolSource::Managed
+                        && p.source == ToolSource::Managed
                         && let Some(installed) = state
                             .installed
                             .iter()
@@ -186,8 +186,11 @@ mod tests {
             manager
                 .edit(|state| {
                     for (index, id) in plugins.iter().enumerate() {
-                        state.tools.get_mut(id).unwrap().enabled = mask & (1 << index) != 0;
+                        let preference = state.tools.get_mut(id).unwrap();
+                        preference.enabled = mask & (1 << index) != 0;
+                        preference.source = ToolSource::Managed;
                     }
+                    state.mpv.source = MpvConfigSource::Managed;
                     Ok(())
                 })
                 .unwrap();
@@ -308,11 +311,10 @@ mp.set_property_native('user-data/thelxinoe-plugin-probe/' .. mp.get_script_name
         )
         .unwrap();
         manager
-            .set_mpv_preferences(MpvPreferences {
-                source: MpvConfigSource::Managed,
-                directory: None,
+            .edit(|state| {
+                state.mpv.source = MpvConfigSource::Managed;
+                Ok(())
             })
-            .await
             .unwrap();
         for enabled in [true, false] {
             manager
@@ -321,9 +323,9 @@ mp.set_property_native('user-data/thelxinoe-plugin-probe/' .. mp.get_script_name
                         let p = state.tools.get_mut(&id).unwrap();
                         p.enabled = true;
                         p.source = if enabled {
-                            crate::tools::models::ToolSource::Managed
+                            ToolSource::Managed
                         } else {
-                            crate::tools::models::ToolSource::Custom
+                            ToolSource::Custom
                         };
                     }
                     Ok(())
@@ -388,11 +390,10 @@ mp.set_property_native('user-data/thelxinoe-plugin-probe/' .. mp.get_script_name
         fake_install(&manager, ToolId::Uosc, "uosc");
         manager.activate(ToolId::Uosc, "uosc").await.unwrap();
         manager
-            .set_mpv_preferences(MpvPreferences {
-                source: MpvConfigSource::Managed,
-                directory: None,
+            .edit(|state| {
+                state.mpv.source = MpvConfigSource::Managed;
+                Ok(())
             })
-            .await
             .unwrap();
         let config = directory.path().join("config/mpv/script-opts/uosc.conf");
         fs::create_dir_all(config.parent().unwrap()).unwrap();

@@ -157,16 +157,10 @@
       />{:catch caught}{@render failed(caught)}{/await}
   {/if}
   {#if desktop && section === 'mpv'}
-    <SettingsCard
-      title="Player and tools"
-      description="Install, update and configure the MPV player and its desktop tools."
-      padded
-    >
-      {#await settingsPages.MpvSettings()}{@render loading(
-          'Loading settings',
-        )}{:then { default: MpvSettings }}<MpvSettings
-        />{:catch caught}{@render failed(caught)}{/await}
-    </SettingsCard>
+    {#await settingsPages.MpvSettings()}{@render loading(
+        'Loading settings',
+      )}{:then { default: MpvSettings }}<MpvSettings
+      />{:catch caught}{@render failed(caught)}{/await}
   {/if}
   {#if desktop && section === 'connection'}
     <SettingsCard

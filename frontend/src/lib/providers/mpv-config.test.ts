@@ -27,10 +27,7 @@ describe('MPV draft recovery', () => {
     const drafts = new Map([[name, draft]]);
     expect(mpvConfigFiles(['mpv.conf', 'input.conf'], drafts)).toContain(name);
     expect(
-      restoreMpvDraft(
-        { name, text: '', revision: 'empty', hasBackup: false },
-        drafts.get(name),
-      ),
+      restoreMpvDraft({ name, text: '', revision: 'empty' }, drafts.get(name)),
     ).toEqual(draft);
     expect(
       mpvConfigFiles(['mpv.conf', name], drafts).filter(
@@ -42,7 +39,6 @@ describe('MPV draft recovery', () => {
     name: 'mpv.conf',
     text: 'volume=60',
     revision: 'disk',
-    hasBackup: true,
   };
   it('keeps a conflicting draft visible with its original save revision across repeated visits', () => {
     const draft = { text: 'volume=40', revision: 'original' };
@@ -186,10 +182,24 @@ describe('MPV form edits', () => {
     );
     expect(result).toBe('# keep comment\n[p]\nvolume=50');
   });
-  it('leaves quoted, length escaped and multiline syntax to the raw editor', () => {
-    expect(parseMpvConfig('title="hello # world"').blocked.has('title')).toBe(
-      true,
+  it('reads and writes quoted values, which MPV needs around a #', () => {
+    const raw = "sub-color='#FCCE00' #subtitle color\nsub-font='Noto Sans'\n";
+    const value = (text: string, name: string) =>
+      parseMpvConfig(text).values.get(name)?.at(-1)?.value;
+    expect(value(raw, 'sub-color')).toBe('#FCCE00');
+    expect(value(raw, 'sub-font')).toBe('Noto Sans');
+    const edited = setMpvOption(raw, 'sub-color', '#FFFFFF');
+    expect(edited).toBe(raw.replace("'#FCCE00'", '"#FFFFFF"'));
+    expect(value(edited, 'sub-color')).toBe('#FFFFFF');
+  });
+  it('adds a profile before the options it would override', () => {
+    expect(setMpvOption('scale=bilinear\n', 'profile', 'high-quality')).toBe(
+      'profile=high-quality\nscale=bilinear\n',
     );
+  });
+  it('leaves escaped and multiline syntax to the raw editor', () => {
+    expect(parseMpvConfig('title="a \\" b"').blocked.has('title')).toBe(true);
+    expect(parseMpvConfig('title="a" b').blocked.has('title')).toBe(true);
     expect(() => setMpvOption('title=%5%a\nbcd', 'volume', '40')).toThrow();
     expect(() => setMpvOption('', 'title', 'first\nsecond')).toThrow();
   });

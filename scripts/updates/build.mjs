@@ -240,13 +240,16 @@ export function source(lab, version) {
       ) +
         '        stop_runs(replaced).await;\n        let (mpv_path, launch) = tools',
     );
+    const repair =
+      '    pub async fn repair(&self, id: &str) -> AppResult<()> {\n        let _guard = self.operations.lock().await;\n';
     fault(
       'apps/desktop/src/tools/installation.rs',
-      '        self.install_locked(id).await',
-      held(
-        'tools',
-        'return Err(AppError::validation("Update lab tool operation released"));',
-      ) + '        self.install_locked(id).await',
+      repair,
+      repair +
+        held(
+          'tools',
+          'return Err(AppError::validation("Update lab tool operation released"));',
+        ),
     );
     fault(
       'apps/desktop/src/updates.rs',

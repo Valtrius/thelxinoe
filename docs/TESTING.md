@@ -44,7 +44,7 @@ application workflows cannot reliably exercise them.
 | Archives, releases, paths, subprocesses      | Malformed packages, traversal, symlinks, corrupt signatures, oversized/truncated output, and child-process escapes are absent from normal fixture inputs.                                              |
 | Playback, catalog, skip segments, statistics | Conditional client capabilities, replacement/eviction, duplicate music recordings across albums, false intro matches, suspension, and DST boundaries are absent from the ordinary media fixtures.      |
 | Desktop tool selection and updates           | Concurrent saves/downloads, revoked selections, release replacement, rate-limit recovery, leases, and cleanup are not exercised by the MPV player smoke tests.                                         |
-| MPV configuration                            | Profiles, negated options, duplicate assignments, unsaved drafts, and imported plugins can corrupt saved configuration; the browser suites do not run the desktop app's configuration editor.          |
+| MPV configuration                            | Profiles, negated options, duplicate assignments, unsaved drafts, and imported plugins can corrupt saved configuration; the browser suites run the editor against a fake desktop backend.              |
 | Web app transport and defensive inputs       | Reconnect cursor ordering, failed discovery retry, malformed provider links/progress, and unsafe service URLs are not supplied by the existing browser fixtures.                                       |
 
 Constant tables, field-copy assertions, fake-DOM geometry, mock call sequences,

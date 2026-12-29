@@ -247,15 +247,22 @@ impl ToolManager {
         }
         Ok(ToolsSnapshot {
             tools,
-            mpv: state.mpv,
             operation: self
                 .progress
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .clone(),
-            last_checked: state.last_checked,
-            catalog_error: state.catalog_error,
-            directory: self.root.display().to_string(),
+            catalog_error: state.catalog_error.clone(),
+            scripts: self.scripts()?,
+            own_configuration: self
+                .own_configuration(&state)
+                .map(|path| path.display().to_string()),
+            saved_configuration: config::holds_configuration(&self.config_root()),
+            can_undo_import: self
+                .import_undo
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_some(),
         })
     }
 }
@@ -296,7 +303,7 @@ mod tests {
             },
         );
         let mut preference = ToolPreference {
-            pinned: true,
+            update_policy: UpdatePolicy::Manual,
             ..Default::default()
         };
         manager

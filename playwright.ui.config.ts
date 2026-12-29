@@ -33,6 +33,7 @@ export default defineConfig({
         'navigation-cache.spec.ts',
         'youtube-thumbnails.spec.ts',
         'media-deletion.spec.ts',
+        'mpv-settings.spec.ts',
         'loading.spec.ts',
         'desktop-startup.spec.ts',
         'desktop-playback.spec.ts',

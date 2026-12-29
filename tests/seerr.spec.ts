@@ -968,7 +968,7 @@ test('desktop trailers resolve through the server and launch MPV with the same v
             title: 'Arrival · Official Trailer',
           };
         }
-        if (command === 'tools_get') return { tools: [], mpv: {} };
+        if (command === 'tools_get') return { tools: [], scripts: [] };
         if (command === 'plugin:app|version') return version;
         if (command === 'plugin:event|listen') {
           listeners.set(String(args.event), Number(args.handler));

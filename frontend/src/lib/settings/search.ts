@@ -77,9 +77,19 @@ export const settingsSearchIndex: Record<
   ],
   mpv: [
     {
-      title: 'Player and tools',
+      title: 'Player',
       terms:
-        'mpv player tools install update configuration mpv.conf input.conf shortcuts key bindings yt-dlp ytdlp ffmpeg streamlink',
+        'mpv install version automatic updates own configuration import executable path',
+    },
+    {
+      title: 'Plugins',
+      terms:
+        'mpv uosc thumbfast sub-select scripts on-screen controls thumbnails',
+    },
+    {
+      title: 'Settings',
+      terms:
+        'mpv.conf input.conf options shortcuts key bindings import configuration files quality hardware decoding hwdec deband smooth motion interpolation volume subtitles font size color window border full screen',
     },
   ],
   connection: [

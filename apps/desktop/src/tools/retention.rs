@@ -150,7 +150,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cleanup_keeps_old_pinned_and_rollback_versions_without_trimming_catalog() {
+    async fn cleanup_keeps_old_active_and_rollback_versions_without_trimming_catalog() {
         let directory = tempfile::tempdir().unwrap();
         let manager = ToolManager::new(directory.path().to_path_buf(), None).unwrap();
         for number in 1..=9 {
@@ -161,7 +161,6 @@ mod tests {
         }
         manager
             .edit(|state| {
-                state.tools.get_mut(&ToolId::Mpv).unwrap().pinned = true;
                 state.tools.get_mut(&ToolId::Mpv).unwrap().held_versions = vec!["mpv-03".into()];
                 state.catalog = Some(Catalog {
                     packages: state.installed.iter().map(|i| i.package.clone()).collect(),

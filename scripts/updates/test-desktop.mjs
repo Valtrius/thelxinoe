@@ -286,7 +286,7 @@ export async function desktopScenarios({
               music: false,
             },
           ],
-          ['tools', 'tools_install', { packageId: 'lab-held-operation' }],
+          ['tools', 'tools_repair', { packageId: 'lab-held-operation' }],
         ]) {
           const hold = join(lab.root, `hold-${work}`);
           const entered = hold + '.entered';

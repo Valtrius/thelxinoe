@@ -6,7 +6,7 @@ import { apiVersion } from '../frontend/api-version.mjs';
 async function desktopFixture(
   page: Page,
   signedIn = false,
-  tools: unknown = { tools: [], mpv: {} },
+  tools: unknown = { tools: [], scripts: [] },
   updates: unknown = null,
 ) {
   const fixture = await installUiFixture(page, { signedIn });
@@ -187,7 +187,6 @@ test.describe('on Linux', () => {
             customPath: null,
             active: null,
             previous: null,
-            pinned: false,
             updatePolicy: 'automatic',
             channel: 'recommended',
             enabled: false,
@@ -211,7 +210,6 @@ test.describe('on Linux', () => {
           inUse: [],
         },
       ],
-      mpv: { source: 'native', directory: null },
       operation: {
         tool: null,
         packageId: null,
@@ -220,9 +218,11 @@ test.describe('on Linux', () => {
         total: 0,
         error: null,
       },
-      lastChecked: null,
       catalogError: null,
-      directory: '/home/viewer/.local/share/app.thelxinoe.desktop/tools',
+      scripts: [],
+      ownConfiguration: '/home/viewer/.config/mpv',
+      savedConfiguration: false,
+      canUndoImport: false,
     };
     const fixture = await desktopFixture(page, true, tools, updates);
     await page.goto('/');
@@ -248,10 +248,7 @@ test.describe('on Linux', () => {
     ).toBeVisible();
     await expect(page.getByText('Desktop updates')).toBeVisible();
     await nav.getByRole('link', { name: 'MPV', exact: true }).click();
-    await page.getByText('mpv v0.41.0').click();
-    await expect(
-      page.getByRole('button', { name: 'Auto-detect' }),
-    ).toBeVisible();
+    await expect(page.getByText('MPV 0.41.0')).toBeVisible();
     await expect(page.getByText('/usr/bin/mpv')).toBeVisible();
     for (const family of ['Inter Variable', 'JetBrains Mono Variable'])
       await expect
@@ -267,11 +264,9 @@ test.describe('on Linux', () => {
         )
         .toBe(true);
     await expect(
-      page.getByRole('button', { name: 'Managed by Thelxinoe' }),
-    ).toHaveAttribute('aria-pressed', 'false');
-    await expect(
-      page.getByRole('button', { name: 'Use my installation' }),
-    ).toHaveAttribute('aria-pressed', 'true');
+      page.getByRole('radio', { name: /Managed by Thelxinoe/ }),
+    ).not.toBeChecked();
+    await expect(page.getByRole('radio', { name: /My own MPV/ })).toBeChecked();
     expect(fixture.errors).toEqual([]);
     expect(fixture.unexpected).toEqual([]);
   });

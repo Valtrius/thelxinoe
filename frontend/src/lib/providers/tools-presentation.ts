@@ -1,8 +1,8 @@
 import { linuxDesktop } from '../api';
 import {
   isPlugin,
-  type MpvPreferences,
   type ToolOperation,
+  type ToolPackage,
   type ToolView,
 } from './tools-api';
 
@@ -44,77 +44,26 @@ export function executableSelectionKey(tool: ToolView): string | null {
 export const toolOperationActive = (operation: ToolOperation | null) =>
   operation?.phase === 'downloading' || operation?.phase === 'verifying';
 
-export function pluginSelection(
-  tool: ToolView,
-): 'managed' | 'imported' | 'off' {
-  if (!tool.preference.enabled) return 'off';
-  return tool.preference.source === 'managed' ? 'managed' : 'imported';
+/** Versions tracked by commit have no number worth showing. */
+export const packageVersion = (item: ToolPackage) =>
+  /^[0-9a-f]{12}$/.test(item.version)
+    ? item.publishedAt.slice(0, 10)
+    : item.version;
+
+export interface PreviousVersion {
+  item: ToolPackage;
+  older: boolean;
 }
 
-export interface ToolSummary {
-  source: string;
-  version: string;
-  updates: string;
-  status: string;
-  tone: 'success' | 'warning' | 'muted';
-}
-
-export function summarizeTool(
-  tool: ToolView,
-  configurationSource: MpvPreferences['source'],
-): ToolSummary {
-  const plugin = isPlugin(tool.id);
-  const active = activeToolPackage(tool);
-  const managed = tool.preference.source === 'managed';
-  const mode = pluginSelection(tool);
-  const summary: ToolSummary = {
-    source: plugin
-      ? mode === 'off'
-        ? 'Off'
-        : managed
-          ? 'Thelxinoe'
-          : 'Imported local copy'
-      : managed
-        ? 'Thelxinoe'
-        : tool.preference.source === 'custom'
-          ? 'Mine · Selected file'
-          : 'Mine · Auto-detected',
-    version: managed
-      ? (active?.package.version ?? '—')
-      : plugin
-        ? '—'
-        : tool.diagnostic?.version?.split(/\r?\n/)[0] || '—',
-    updates:
-      managed && active && (!plugin || mode !== 'off')
-        ? tool.preference.pinned
-          ? 'Pinned'
-          : { automatic: 'Automatic', notify: 'Notify me', manual: 'Manual' }[
-              tool.preference.updatePolicy
-            ]
-        : plugin || managed
-          ? '—'
-          : 'Managed outside Thelxinoe',
-    status: 'Ready',
-    tone: 'success',
+/** The other installed version, with whether choosing it goes back in time. */
+export function previousVersion(tool: ToolView): PreviousVersion | undefined {
+  const active = activeToolPackage(tool)?.package;
+  const item = tool.installed.find(
+    (entry) => entry.package.id === tool.preference.previous,
+  )?.package;
+  if (!active || !item || item.id === active.id) return undefined;
+  return {
+    item,
+    older: Date.parse(item.publishedAt) <= Date.parse(active.publishedAt),
   };
-  if (plugin) {
-    if (configurationSource !== 'managed')
-      return { ...summary, status: 'Inactive here', tone: 'muted' };
-    if (mode === 'off')
-      return { ...summary, version: '—', status: 'Off', tone: 'muted' };
-    if (managed && !active)
-      return { ...summary, status: 'Not installed', tone: 'muted' };
-    if (!managed && !tool.importedPaths.length)
-      return { ...summary, status: 'No local copy', tone: 'muted' };
-    return { ...summary, status: 'Enabled' };
-  }
-  if (managed && !active)
-    return { ...summary, status: 'Not installed', tone: 'warning' };
-  if (!tool.diagnostic)
-    return { ...summary, status: 'Not checked', tone: 'muted' };
-  if (!tool.diagnostic.detected)
-    return { ...summary, status: 'Unavailable', tone: 'warning' };
-  if (tool.diagnostic.warning)
-    return { ...summary, status: 'Check setup', tone: 'warning' };
-  return summary;
 }

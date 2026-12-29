@@ -1,6 +1,7 @@
 import type { ConfigDocument, MpvOption } from './tools-api';
 
-// Only plain, global assignments are editable in the form. All other syntax stays raw.
+// Only global assignments of a plain or simply quoted value are editable in the
+// form. All other syntax stays raw.
 interface Assignment {
   line: number;
   value: string;
@@ -43,17 +44,22 @@ export function parseMpvConfig(
       name = canonical;
     }
     const raw = assignment ?? `yes${bareComment}`;
-    const simple = raw.match(/^([^#"'\r\n]*?)(\s+#.*|#.*)?$/);
+    const quoted = raw.match(/^(["'])((?:(?!\1)[^\\])*)\1(\s*#.*|\s*)$/);
+    const simple = quoted
+      ? [raw, quoted[2], quoted[3]]
+      : raw.match(/^([^#"'\r\n]*?)(\s+#.*|#.*)?$/);
     if (
       !simple ||
-      (negated && assignment !== undefined && simple[1].trim() !== '')
+      (negated &&
+        assignment !== undefined &&
+        (quoted || simple[1].trim() !== ''))
     ) {
       blocked.add(name);
       continue;
     }
     const entry = {
       line: i,
-      value: negated ? 'no' : simple[1].trim(),
+      value: negated ? 'no' : quoted ? simple[1] : simple[1].trim(),
       comment: simple[2] ?? '',
     };
     values.set(name, [...(values.get(name) ?? []), entry]);
@@ -67,13 +73,17 @@ export function parseMpvConfig(
     newline: text.includes('\r\n') ? '\r\n' : '\n',
   };
 }
+// MPV reads an unquoted # as the start of a comment.
+const spell = (value: string) =>
+  /^\s|#|\s$/.test(value) ? `"${value}"` : value;
+
 export function setMpvOption(
   text: string,
   name: string,
   value: string | null,
   options: readonly MpvOption[] = [],
 ): string {
-  if (!/^[\w-]+$/.test(name) || (value !== null && /[\r\n\0#"']/.test(value)))
+  if (!/^[\w-]+$/.test(name) || (value !== null && /[\r\n\0\\"']/.test(value)))
     throw new Error('Use the raw editor for quoted or multiline values.');
   const parsed = parseMpvConfig(text, options);
   if (parsed.complex || parsed.blocked.has(name))
@@ -84,7 +94,7 @@ export function setMpvOption(
   const lines = parsed.lines.flatMap((line, index) => {
     if (!remove.has(index)) return [line];
     if (value !== null && index === last?.line)
-      return [`${name}=${value}${last.comment}`];
+      return [`${name}=${spell(value)}${last.comment}`];
     const comment = matches
       .find((entry) => entry.line === index)
       ?.comment.trimStart();
@@ -94,7 +104,9 @@ export function setMpvOption(
     let section = lines.findIndex((line) => /^\s*\[/.test(line));
     if (section < 0) section = lines.length;
     if (section > 0 && lines[section - 1] === '') section--;
-    lines.splice(section, 0, `${name}=${value}`);
+    // A profile overrides the options before it.
+    if (name === 'profile') section = 0;
+    lines.splice(section, 0, `${name}=${spell(value)}`);
   }
   return lines.join(parsed.newline);
 }

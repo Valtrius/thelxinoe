@@ -8,29 +8,22 @@ impl ToolManager {
             name: name.into(),
             revision: revision(&text),
             text,
-            has_backup: backup_path(&path).is_file(),
         })
     }
 
     pub fn config_files(&self) -> AppResult<Vec<String>> {
-        let mut files = vec![
-            "mpv.conf".into(),
-            "input.conf".into(),
-            "script-opts/uosc.conf".into(),
-            "script-opts/thumbfast.conf".into(),
-            "script-opts/sub_select.conf".into(),
-            "script-opts/sub-select.json".into(),
-        ];
+        let mut files = vec!["mpv.conf".into(), "input.conf".into()];
         let dir = self.config_root().join("script-opts");
         if dir.exists() {
             for entry in fs::read_dir(dir)? {
                 let entry = entry?;
                 let name = format!("script-opts/{}", entry.file_name().to_string_lossy());
-                if document_path(&name).is_ok() && !files.contains(&name) {
+                if document_path(&name).is_ok() {
                     files.push(name);
                 }
             }
         }
+        files[2..].sort();
         Ok(files)
     }
 
@@ -67,43 +60,21 @@ impl ToolManager {
                 .map_err(|e| AppError::validation(format!("Invalid JSON: {e}")))?;
         }
         if name == "mpv.conf" {
-            let staging = self
-                .root
-                .join("staging")
-                .join(uuid::Uuid::new_v4().to_string());
-            fs::create_dir_all(&staging)?;
-            let validation = async {
-                copy_tree(&self.config_root(), &staging)?;
-                fs::write(staging.join("mpv.conf"), text)?;
-                let (mpv_path, _lease) = self.resolve_launch(&[ToolId::Mpv], false).await?;
-                let check = self.probe("mpv", mpv_path.as_deref()).await;
-                let mpv = check.path.filter(|_| check.detected).ok_or_else(|| {
-                    AppError::validation(
-                        "Select a working MPV executable to validate this configuration.",
-                    )
-                })?;
-                let mut probe =
-                    Probe::start(&mpv, &[format!("--config-dir={}", staging.display())]).await?;
-                probe
-                    .request(json!(["get_property", "mpv-version"]))
-                    .await?;
-                let log = probe.finish().await?;
-                if log.lines().any(|l| {
-                    l.contains("Error parsing")
-                        || l.contains("Error reading config")
-                        || l.contains("Invalid value")
-                        || l.contains("option not found")
-                }) {
-                    return Err(AppError::validation(format!(
-                        "MPV rejected this configuration: {}",
-                        log.chars().take(2000).collect::<String>()
-                    )));
-                }
-                Ok(())
+            let mut rejected = self.rejected_options(text).await?;
+            // An option MPV already refused, as in an import, must not block other changes.
+            if !rejected.is_empty() && !old.is_empty() {
+                let known = self.rejected_options(&old).await?;
+                rejected.retain(|(_, reason)| !known.iter().any(|(_, old)| old == reason));
             }
-            .await;
-            let _ = self.remove_owned(&staging);
-            validation?;
+            if !rejected.is_empty() {
+                return Err(AppError::validation(
+                    rejected
+                        .iter()
+                        .map(|(line, reason)| format!("Line {line}: {reason}"))
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                ));
+            }
         }
         // Both checks matter: validation yields while another program may edit the file.
         if revision(&read_text(&path)?) != expected {
@@ -115,106 +86,35 @@ impl ToolManager {
             path.parent()
                 .ok_or_else(|| AppError::internal("Missing config parent"))?,
         )?;
-        atomic_write(&backup_path(&path), old.as_bytes())?;
         atomic_write(&path, text.as_bytes())?;
+        self.forget_undo();
         self.config_document(name)
     }
 
-    pub async fn restore_config_document(
-        &self,
-        name: &str,
-        expected: &str,
-    ) -> AppResult<ConfigDocument> {
-        let _guard = self.configuration.lock().await;
-        let path = backup_path(&self.config_root().join(document_path(name)?));
-        if !path.is_file() {
-            return Err(AppError::validation(
-                "There is no saved backup for this file.",
-            ));
-        }
-        self.save_document_locked(name, &read_text(&path)?, expected)
-            .await
-    }
-
-    pub async fn import_config(&self, source: &str) -> AppResult<()> {
-        let _guard = self.configuration.lock().await;
-        let source = Path::new(source).canonicalize()?;
-        let root = self.root.canonicalize()?;
-        if source.starts_with(&root) || root.starts_with(&source) {
-            return Err(AppError::validation(
-                "Choose a configuration directory outside managed tool storage.",
-            ));
-        }
+    async fn rejected_options(&self, text: &str) -> AppResult<Vec<(String, String)>> {
         let staging = self
             .root
             .join("staging")
             .join(uuid::Uuid::new_v4().to_string());
-        fs::create_dir(&staging)?;
-        let result = (|| {
-            copy_tree(&source, &staging)?;
-            let _selection = self.selection.lock().unwrap_or_else(|e| e.into_inner());
-            let config = self.config_root();
-            fs::create_dir_all(
-                config
-                    .parent()
-                    .ok_or_else(|| AppError::internal("Missing config parent"))?,
-            )?;
-            let backup = config.with_file_name(format!("mpv-backup-{}", uuid::Uuid::new_v4()));
-            if config.exists() {
-                fs::rename(&config, &backup)?;
-            }
-            if let Err(e) = fs::rename(&staging, &config) {
-                if backup.exists() {
-                    let _ = fs::rename(backup, config);
-                }
-                return Err(e.into());
-            }
-            self.edit(|s| {
-                s.mpv.source = MpvConfigSource::Managed;
-                Ok(())
-            })
-        })();
-        if staging.exists() {
-            let _ = self.remove_owned(&staging);
+        fs::create_dir_all(&staging)?;
+        let log = async {
+            copy_tree(&self.config_root(), &staging)?;
+            fs::write(staging.join("mpv.conf"), text)?;
+            let (mpv_path, _lease) = self.resolve_launch(&[ToolId::Mpv], false).await?;
+            let check = self.probe("mpv", mpv_path.as_deref()).await;
+            let mpv = check.path.filter(|_| check.detected).ok_or_else(|| {
+                AppError::validation("MPV could not be started to check this configuration.")
+            })?;
+            let mut probe =
+                Probe::start(&mpv, &[format!("--config-dir={}", staging.display())]).await?;
+            probe
+                .request(json!(["get_property", "mpv-version"]))
+                .await?;
+            probe.finish().await
         }
-        result
-    }
-
-    pub async fn import_plugin(&self, source: &str) -> AppResult<()> {
-        let _guard = self.configuration.lock().await;
-        let source = Path::new(source);
-        let name = source
-            .file_name()
-            .and_then(|n| n.to_str())
-            .ok_or_else(|| AppError::validation("Select a Lua or JavaScript plugin."))?;
-        if !matches!(
-            source.extension().and_then(|e| e.to_str()),
-            Some("lua" | "js")
-        ) {
-            return Err(AppError::validation(
-                "Local plugins must be .lua or .js files. Import a whole configuration folder for plugins with supporting files.",
-            ));
-        }
-        archive::safe_relative(name)?;
-        if fs::symlink_metadata(source)?.file_type().is_symlink()
-            || fs::metadata(source)?.len() > 16 * 1024 * 1024
-        {
-            return Err(AppError::validation(
-                "The selected plugin is too large or is a link.",
-            ));
-        }
-        let target = self.config_root().join("scripts").join(name);
-        fs::create_dir_all(
-            target
-                .parent()
-                .ok_or_else(|| AppError::internal("Missing script parent"))?,
-        )?;
-        let mut out = fs::File::options()
-            .write(true)
-            .create_new(true)
-            .open(target)?;
-        std::io::copy(&mut fs::File::open(source)?, &mut out)?;
-        Ok(())
+        .await;
+        let _ = self.remove_owned(&staging);
+        Ok(rejections(&log?))
     }
 }
 
@@ -233,10 +133,21 @@ pub(super) fn document_path(name: &str) -> AppResult<PathBuf> {
     Ok(p)
 }
 
-pub(super) fn backup_path(path: &Path) -> PathBuf {
-    let mut name = path.as_os_str().to_os_string();
-    name.push(".previous");
-    PathBuf::from(name)
+/// The lines of mpv.conf that MPV refused, which it logs after the reason.
+fn rejections(log: &str) -> Vec<(String, String)> {
+    let mut reason = None;
+    let mut rejected = Vec::new();
+    for line in log.lines() {
+        if let Some(error) = line.trim().strip_prefix("Error parsing option ") {
+            reason = Some(error);
+        } else if let Some((number, detail)) = line
+            .split_once("mpv.conf:")
+            .and_then(|(_, rest)| rest.split_once(": "))
+        {
+            rejected.push((number.into(), reason.take().unwrap_or(detail).into()));
+        }
+    }
+    rejected
 }
 
 pub(super) fn revision(text: &str) -> String {
@@ -322,6 +233,26 @@ pub(super) fn copy_tree(source: &Path, target: &Path) -> AppResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rejected_options_name_their_line() {
+        let log = "Error parsing option foo (option not found)\n\
+             /tmp/x/mpv.conf:2: setting option foo='1' failed.\n\
+             The volume option must be a floating point number: abc\n\
+             Error parsing option volume (option parameter could not be parsed)\n\
+             C:\\x\\mpv.conf:4: setting option volume='abc' failed.\n";
+        assert_eq!(
+            rejections(log),
+            [
+                ("2".into(), "foo (option not found)".into()),
+                (
+                    "4".into(),
+                    "volume (option parameter could not be parsed)".into()
+                )
+            ]
+        );
+        assert!(rejections("[lua] a harmless warning\n").is_empty());
+    }
+
     #[test]
     fn editor_paths_are_confined() {
         for name in ["mpv.conf", "input.conf", "script-opts/uosc.conf"] {

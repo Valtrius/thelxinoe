@@ -35,7 +35,13 @@ fn open(app: &tauri::App) -> AppResult<Arc<ToolManager>> {
             let _ = handle.emit("tools-progress", operation);
         })),
     )?);
-    tauri::async_runtime::block_on(manager.migrate_legacy(&data.join("mpv")))?;
+    tauri::async_runtime::block_on(async {
+        manager.migrate_legacy(&data.join("mpv")).await?;
+        if let Err(error) = manager.align_configuration().await {
+            tracing::warn!(message = %error.message, "the MPV configuration could not be taken over");
+        }
+        AppResult::Ok(())
+    })?;
     Ok(manager)
 }
 

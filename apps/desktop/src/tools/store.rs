@@ -55,9 +55,12 @@ fn parse(text: &str) -> AppResult<Registry> {
             });
         }
     }
-    // Packages only ever came from the recommended channel; preview found no updates.
     if let Some(tools) = state.get_mut("tools").and_then(Value::as_object_mut) {
         for preference in tools.values_mut() {
+            if preference.get("pinned").and_then(Value::as_bool) == Some(true) {
+                preference["updatePolicy"] = "manual".into();
+            }
+            // Packages only ever came from the recommended channel; preview found no updates.
             if preference.get("channel").and_then(Value::as_str) == Some("preview") {
                 preference["channel"] = "recommended".into();
             }
@@ -85,7 +88,7 @@ mod tests {
     use super::*;
     use crate::tools::{
         ToolManager,
-        models::{ToolPreference, ToolSource},
+        models::{ToolPreference, ToolSource, UpdatePolicy},
         providers::test_package,
         test_support::fake_install,
     };
@@ -103,6 +106,7 @@ mod tests {
         drop(manager);
         let checked = crate::utils::utc_now();
         legacy["tools"]["mpv"]["channel"] = "preview".into();
+        legacy["tools"]["mpv"]["pinned"] = true.into();
         legacy["catalog"] = json!({"packages": [test_package(ToolId::Mpv)]});
         legacy["upstreamEtags"]["mpv"] = "mpv-etag".into();
         legacy["upstreamChecked"]["mpv"] = checked.clone().into();
@@ -141,6 +145,7 @@ mod tests {
         let mpv = &state.tools[&ToolId::Mpv];
         assert_eq!(mpv.active.as_deref(), Some("mpv-kept"));
         assert_eq!(mpv.channel, "recommended");
+        assert_eq!(mpv.update_policy, UpdatePolicy::Manual);
         assert_eq!(
             state
                 .installed
