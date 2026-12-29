@@ -459,6 +459,22 @@ impl<E: Into<anyhow::Error>> From<E> for Failure {
     }
 }
 
+/// The chapters yt-dlp listed, as FFprobe reports those of a file.
+fn chapters(listed: &[u8]) -> Value {
+    // A video without chapters is listed as `NA`.
+    let listed: Vec<Value> = serde_json::from_slice(listed).unwrap_or_default();
+    listed
+        .iter()
+        .filter_map(|chapter| {
+            Some(json!({
+                "start_time": chapter["start_time"].as_f64()?.to_string(),
+                "end_time": chapter["end_time"].as_f64()?.to_string(),
+                "tags": {"title": chapter["title"]},
+            }))
+        })
+        .collect()
+}
+
 /// Runs yt-dlp once, publishing its progress.
 async fn fetch(
     state: &AppState,
@@ -556,6 +572,7 @@ async fn download(
         return Ok(("waiting_for_space", None));
     }
     let target = directory.join("media.mp4");
+    let listed = directory.join("chapters.json");
     let families = network::families(state).await?;
     let attempt = network::attempt(state, families, Failure::verdict, |family| {
         let mut args = extract::arguments(&bundle, video, family);
@@ -574,11 +591,18 @@ async fn download(
                 "!is_live",
                 "--merge-output-format",
                 "mp4",
-                "--embed-chapters",
-                "--ffmpeg-location",
+                // yt-dlp asks FFmpeg to move the index to the front, which writes the whole
+                // file a second time; clients read it from the end as well.
+                "--postprocessor-args",
+                "Merger+ffmpeg_o:-movflags -faststart",
+                // Embedding the chapters would rewrite the file too, so the probe keeps them.
+                "--print-to-file",
+                "after_move:%(chapters)j",
             ]
             .map(Into::into),
         );
+        args.push(listed.clone().into_os_string());
+        args.push("--ffmpeg-location".into());
         args.push(bundle.ffmpeg.path.clone().into_os_string());
         args.extend([
             "--progress-template".into(),
@@ -637,7 +661,6 @@ async fn download(
             "error".into(),
             "-show_format".into(),
             "-show_streams".into(),
-            "-show_chapters".into(),
             "-of".into(),
             "json".into(),
             target.clone().into_os_string(),
@@ -647,7 +670,9 @@ async fn download(
     )
     .await?;
     ensure!(probe.success, "Downloaded media probe failed");
-    let value: Value = serde_json::from_slice(&probe.stdout)?;
+    let mut value: Value = serde_json::from_slice(&probe.stdout)?;
+    value["chapters"] = chapters(&tokio::fs::read(&listed).await?);
+    tokio::fs::remove_file(&listed).await?;
     let duration = value["format"]["duration"]
         .as_str()
         .and_then(|s| s.parse::<f64>().ok())

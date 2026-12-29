@@ -36,6 +36,22 @@ fn progress_accepts_estimates_and_rejects_invalid_byte_counts() {
     );
 }
 
+#[test]
+fn listed_chapters_read_like_those_of_a_file() {
+    let listed = br#"[{"start_time": 0.0, "end_time": 10.5, "title": "Intro; a=b % \u00e9"}, {"start_time": 10.5, "end_time": 30, "title": "Outro"}]
+"#;
+    let probe = json!({"chapters":chapters(listed)});
+    let read = thelxinoe_playback::chapters(&probe)
+        .into_iter()
+        .map(|chapter| (chapter.start, chapter.title.unwrap()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        read,
+        [(0.0, "Intro; a=b % é".into()), (10.5, "Outro".into())]
+    );
+    assert_eq!(chapters(b"NA\n"), json!([]));
+}
+
 #[tokio::test]
 async fn download_progress_reaches_only_users_with_that_video() {
     let (_temp, state, _) = fixture().await;
