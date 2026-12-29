@@ -1,4 +1,5 @@
 use super::*;
+use crate::controller::scripted::{lost, refusal};
 use crate::test_support::{call, fixture};
 use axum::http::StatusCode;
 use chrono::Timelike;
@@ -527,6 +528,82 @@ async fn preflight_sends_the_discovered_image_and_the_persisted_trigger() {
             assert_eq!(body["automatic"], automatic);
         }
     }
+}
+
+/// A manual attempt at an idle service, with its claimed job and the controller's stack.
+async fn submitted(state: &AppState) -> (String, String, thelxinoe_jobs::Job) {
+    let service = owned(state, "notify").await;
+    check_releases(state, false).await.unwrap();
+    state
+        .db
+        .write("test.admin", |db| {
+            db.execute("UPDATE users SET role='admin' WHERE id='alice'", [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let key = enqueue(state, &service, Some("alice".into()))
+        .await
+        .unwrap();
+    state.managers.docker.lock().unwrap().extend([
+        (
+            "stack".into(),
+            json!({"items":[{"id":service,"kind":"radarr","image":"repository@old","existence":"present","phase":"active","drift":false,"running":false}]}),
+        ),
+        ("stack/updates".into(), json!({ "items": [] })),
+    ]);
+    let queue = thelxinoe_jobs::Queue(state.db.clone());
+    let job = queue.claim_services().await.unwrap().unwrap();
+    (service, key, job)
+}
+
+#[tokio::test]
+async fn a_busy_controller_leaves_the_attempt_queued_instead_of_failing_it() {
+    let (_temp, state, _cookie) = fixture().await;
+    let (service, _, job) = submitted(&state).await;
+    state.managers.docker.lock().unwrap().insert(
+        format!("stack/{service}/preflight"),
+        refusal(StatusCode::LOCKED, "Another Docker operation is active"),
+    );
+    assert!(!run_job(&state, &job).await.unwrap());
+    let item = storage::list(&state.db).await.unwrap()["items"][0].clone();
+    assert_eq!(item["state"], "queued");
+    assert_eq!(item["error"], "Another Docker operation is active");
+}
+
+#[tokio::test]
+async fn a_lost_reply_is_settled_by_the_journal_and_never_submitted_twice() {
+    let (_temp, state, _cookie) = fixture().await;
+    let (service, key, job) = submitted(&state).await;
+    let submission = format!("stack/{service}/preflight");
+    let script = |path: &str, value: Value| {
+        state
+            .managers
+            .docker
+            .lock()
+            .unwrap()
+            .insert(path.into(), value)
+    };
+    script(&submission, lost());
+    assert!(!run_job(&state, &job).await.unwrap());
+    let item = storage::list(&state.db).await.unwrap()["items"][0].clone();
+    assert_eq!(item["state"], "submitting");
+    assert!(item["error"].is_string());
+    // The controller had accepted it; a second submission would now be refused.
+    script(
+        &submission,
+        refusal(StatusCode::CONFLICT, "Already updating"),
+    );
+    script("stack/updates", lost());
+    assert!(!run_job(&state, &job).await.unwrap());
+    script(
+        "stack/updates",
+        json!({"items":[{"id":key,"stage":"ready","candidate":"repository@new","operation_active":false}]}),
+    );
+    assert!(run_job(&state, &job).await.unwrap());
+    let item = storage::list(&state.db).await.unwrap()["items"][0].clone();
+    assert_eq!(item["state"], "ready");
+    assert!(item["error"].is_null());
 }
 
 #[tokio::test]

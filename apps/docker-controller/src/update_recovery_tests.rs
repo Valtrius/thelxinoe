@@ -7,7 +7,7 @@ async fn update_api_reports_live_operation_ownership_without_persisting_it() {
     fixture
         .scope(async {
             let (_, mut update): (Deployment, Update) = fixture.update();
-            update.stage = "rollback-activating".into();
+            update.stage = Stage::RollbackActivating;
             update.rollback_phase = Some(RollbackPhase::Activating);
             write(&update).unwrap();
             let runtime = Runtime(Default::default());
@@ -44,7 +44,7 @@ async fn update_api_reports_live_operation_ownership_without_persisting_it() {
             assert_eq!(protected["items"][0]["operation_active"], true);
             drop(deployment);
             assert_eq!(
-                serde_json::to_value(read(&update.id).unwrap())
+                serde_json::to_value(journal::read::<Update>(&update.id).unwrap())
                     .unwrap()
                     .get("operation_active"),
                 None
@@ -82,7 +82,7 @@ async fn rollback_restart_and_journal_faults_never_replay_resumed_appdata() {
                     std::fs::write(fixture.root().join("appdata/marker"), "new-production-data")
                         .unwrap();
                 }
-                let mut recovered = read(&u.id).unwrap();
+                let mut recovered = journal::read::<Update>(&u.id).unwrap();
                 rollback(&d, &mut recovered).await.unwrap();
                 let expected_copies = if fault == Fault::JournalBefore("rollback-activating") {
                     copies + 1
@@ -92,7 +92,7 @@ async fn rollback_restart_and_journal_faults_never_replay_resumed_appdata() {
                 assert_eq!(fixture.copies(), expected_copies);
                 std::fs::write(fixture.root().join("appdata/marker"), "new-production-data")
                     .unwrap();
-                let mut recovered = read(&u.id).unwrap();
+                let mut recovered = journal::read::<Update>(&u.id).unwrap();
                 rollback(&d, &mut recovered).await.unwrap();
                 assert_eq!(fixture.copies(), expected_copies);
                 assert_eq!(
@@ -135,14 +135,14 @@ async fn replacement_reply_loss_and_journal_loss_recover_the_exact_attempt() {
         let fixture = Docker::new();
         fixture
             .scope(async {
-                let (deployment, mut update) = fixture.update();
+                let (deployment, mut update): (Deployment, Update) = fixture.update();
                 write(&update).unwrap();
                 fixture.fault(fault);
                 let result = prepare_replacement(&deployment, &mut update).await;
                 if fault != Fault::CreateReply {
                     assert!(result.is_err());
                 }
-                let mut recovered = read(&update.id).unwrap();
+                let mut recovered = journal::read::<Update>(&update.id).unwrap();
                 fixture.reconnect();
                 rollback(&deployment, &mut recovered).await.unwrap();
                 assert_eq!(fixture.names(), vec!["/service"]);
@@ -160,11 +160,11 @@ async fn replacement_recovery_refuses_foreign_names_and_changed_attempts() {
         let fixture = Docker::new();
         fixture
             .scope(async {
-                let (deployment, mut update) = fixture.update();
+                let (deployment, mut update): (Deployment, Update) = fixture.update();
                 write(&update).unwrap();
                 fixture.fault(Fault::CreateReplyAndInspection);
                 assert!(prepare_replacement(&deployment, &mut update).await.is_err());
-                let mut recovered = read(&update.id).unwrap();
+                let mut recovered = journal::read::<Update>(&update.id).unwrap();
                 fixture.reconnect();
                 fixture.change_replacement(changed);
                 assert_eq!(
@@ -257,7 +257,9 @@ async fn settled_updates_keep_only_what_the_newest_commit_can_recover_to() {
             assert_eq!(left(BLOCKED), Vec::<&str>::new());
             assert!(!fixture.names().contains(&"/service".to_owned()));
             // Journals stay, so a lost reply still finds its outcome.
-            assert!(read(OLDER).is_ok() && read(NEWER).is_ok());
+            assert!(
+                journal::read::<Update>(OLDER).is_ok() && journal::read::<Update>(NEWER).is_ok()
+            );
         })
         .await;
 }
@@ -275,7 +277,7 @@ async fn a_settled_preflight_drops_its_copies_before_publishing() {
                 std::fs::create_dir_all(path(&u.id).join(leaf)).unwrap();
                 std::fs::write(path(&u.id).join(leaf).join("config.xml"), "api-key").unwrap();
             }
-            u.stage = "ready".into();
+            u.stage = Stage::Ready;
             // The publishing write fails, so whatever was removed went first.
             fixture.fault(Fault::JournalBefore("ready"));
             assert!(publish(&d, &u).await.is_err());
@@ -297,7 +299,7 @@ async fn an_interrupted_activation_moves_the_service_to_its_replacement() {
     let fixture = Docker::new();
     fixture
         .scope(async {
-            let (deployment, mut update) = fixture.update();
+            let (deployment, mut update): (Deployment, Update) = fixture.update();
             store::write_json(&store::root().join("desired-state.json"), &deployment).unwrap();
             write(&update).unwrap();
             let mut updating = update.old.clone();
@@ -306,7 +308,7 @@ async fn an_interrupted_activation_moves_the_service_to_its_replacement() {
             save(&updating).unwrap();
             let container = prepare_replacement(&deployment, &mut update).await.unwrap();
             // The boundary is journaled and the replacement started; then the controller stops.
-            update.stage = "activating".into();
+            update.stage = Stage::Activating;
             update.activation_crossed = true;
             write(&update).unwrap();
             start(&container).await.unwrap();
@@ -321,8 +323,8 @@ async fn an_interrupted_activation_moves_the_service_to_its_replacement() {
                 .await
                 .unwrap();
             assert!(policy::matches(&service.expected, &raw));
-            let settled = read(&update.id).unwrap();
-            assert_eq!(settled.stage, "runtime-failure");
+            let settled = journal::read::<Update>(&update.id).unwrap();
+            assert_eq!(settled.stage, Stage::RuntimeFailure);
             assert_eq!(
                 removable_updates(&update.service).unwrap(),
                 [update.id.clone()]

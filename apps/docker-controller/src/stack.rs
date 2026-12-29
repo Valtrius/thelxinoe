@@ -13,12 +13,15 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::borrow::Cow;
+use thelxinoe_core::operation_locks::{OperationLocks, ServiceGuard};
 #[path = "backups.rs"]
 mod backups;
 #[path = "creation.rs"]
 mod creation;
 #[path = "images.rs"]
 mod images;
+#[path = "journal.rs"]
+mod journal;
 #[path = "product.rs"]
 pub(crate) mod product;
 #[path = "service_recovery.rs"]
@@ -49,7 +52,21 @@ pub async fn recover_backups() -> anyhow::Result<()> {
         .map_err(|(_, message)| anyhow::anyhow!(message))
 }
 #[derive(Clone)]
-struct Runtime(thelxinoe_core::operation_locks::OperationLocks);
+struct Runtime(OperationLocks);
+impl Runtime {
+    /// Reserves the whole deployment, or refuses while anything else runs.
+    fn deployment(&self) -> Result<impl Send + use<>> {
+        self.0
+            .try_lock_owned()
+            .map_err(|_| contended("Another Docker operation is active"))
+    }
+    /// Reserves one service, or refuses while it or the whole deployment is reserved.
+    fn service(&self, kind: &str) -> Result<ServiceGuard> {
+        self.0
+            .try_service(kind)
+            .map_err(|_| contended("This service or the deployment has an active operation"))
+    }
+}
 #[derive(Clone, Serialize, Deserialize)]
 struct Managed {
     id: String,
@@ -89,6 +106,11 @@ struct Deployment {
 }
 fn conflict(message: impl Into<Cow<'static, str>>) -> Failure {
     (StatusCode::CONFLICT, message.into())
+}
+/// Refused before any effect because other work holds what the operation needs. The server
+/// recognizes the status and tries again.
+fn contended(message: &'static str) -> Failure {
+    (StatusCode::LOCKED, message.into())
 }
 fn bad(message: impl Into<Cow<'static, str>>) -> Failure {
     (StatusCode::BAD_REQUEST, message.into())

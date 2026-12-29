@@ -19,132 +19,9 @@ pub(super) fn router() -> Router<AppState> {
         .route("/api/v1/admin/stack/{id}/action", post(action))
         .route("/api/v1/admin/stack/{id}/retry", post(retry))
 }
-pub(crate) async fn controller(state: &AppState, path: &str, body: Option<Value>) -> Result<Value> {
-    // Release validation holds the controller's lock; explain instead of its refusal.
-    if body.is_some() && !path.starts_with("/product") && crate::product::validating(state) {
-        return Err(ApiError::conflict(
-            "A server update is being validated; try again in a few minutes",
-        ));
-    }
-    #[cfg(test)]
-    if let Ok((code, message)) = crate::test_support::CONTROLLER_FAILURE.try_with(|v| *v) {
-        return Err(ApiError(
-            axum::http::StatusCode::CONFLICT,
-            code,
-            message.into(),
-        ));
-    }
-    // Tests read the last body posted to a path under "posted/stack{path}".
-    #[cfg(test)]
-    if let Some(body) = &body {
-        state
-            .managers
-            .docker
-            .lock()
-            .unwrap()
-            .insert(format!("posted/stack{path}"), body.clone());
-    }
-    #[cfg(test)]
-    if let Some(value) = state
-        .managers
-        .docker
-        .lock()
-        .unwrap()
-        .get(&format!("stack{path}"))
-    {
-        // Tests script a controller refusal as {"__error":[code,message]}.
-        if let Some([code, message]) = value["__error"].as_array().map(Vec::as_slice) {
-            let code = match code.as_str() {
-                Some("revision_changed") => "revision_changed",
-                Some("not_found") => "not_found",
-                Some("dependency_unavailable") => "dependency_unavailable",
-                Some("operation_contended") => "operation_contended",
-                _ => "conflict",
-            };
-            return Err(ApiError(
-                axum::http::StatusCode::CONFLICT,
-                code,
-                message.as_str().unwrap_or_default().into(),
-            ));
-        }
-        return Ok(value.clone());
-    }
-    #[cfg(unix)]
-    {
-        let client = reqwest::Client::builder()
-            .unix_socket(state.config.controller_socket.clone())
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(std::time::Duration::from_secs(900))
-            .build()
-            .map_err(|_| unavailable())?;
-        let mut request = client.request(
-            if body.is_some() {
-                reqwest::Method::POST
-            } else {
-                reqwest::Method::GET
-            },
-            format!("http://controller/stack{path}"),
-        );
-        if let Some(body) = body {
-            request = request.json(&body);
-        }
-        let response = request
-            .send()
-            .await
-            .map_err(|_| failures::controller_unreachable())?;
-        if !response.status().is_success() {
-            let status = response.status();
-            tracing::warn!(
-                path,
-                status = status.as_u16(),
-                "Docker controller request failed"
-            );
-            let message = message(&response.text().await.unwrap_or_default());
-            let code = if status.is_server_error() {
-                "dependency_unavailable"
-            } else if matches!(
-                status,
-                reqwest::StatusCode::LOCKED | reqwest::StatusCode::TOO_MANY_REQUESTS
-            ) {
-                "operation_contended"
-            } else if status == reqwest::StatusCode::PRECONDITION_FAILED {
-                "revision_changed"
-            } else if status == reqwest::StatusCode::NOT_FOUND {
-                "not_found"
-            } else {
-                "conflict"
-            };
-            return Err(ApiError(axum::http::StatusCode::CONFLICT, code, message));
-        }
-        read(response).await
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (state, path, body);
-        Err(ApiError::conflict(
-            "Owned media services require the Linux controller",
-        ))
-    }
-}
-/// The controller only returns curated explanations, including for Docker and
-/// registry failures; its generic outage texts point to its log instead.
-pub(crate) fn message(message: &str) -> String {
-    let message = message.trim();
-    if message.is_empty()
-        || matches!(
-            message,
-            "Docker inspection unavailable" | "Docker is not reachable"
-        )
-    {
-        "The Docker controller couldn't complete the request; check that Docker is running and see the controller log".into()
-    } else {
-        message.chars().take(300).collect()
-    }
-}
 async fn templates(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Value>> {
     security::require(&state, &headers, Capability::ManageServer).await?;
-    Ok(Json(controller(&state, "/templates", None).await?))
+    Ok(Json(controller::read(&state, "/templates").await?))
 }
 async fn list(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Value>> {
     security::require(&state, &headers, Capability::ManageServer).await?;
@@ -154,7 +31,7 @@ pub(super) async fn provisions(state: &AppState) -> anyhow::Result<Value> {
     storage::list(&state.db).await
 }
 pub(super) async fn listing(state: &AppState) -> Result<Value> {
-    let mut value = controller(state, "", None).await?;
+    let mut value = controller::read(state, "").await?;
     value["provisions"] = storage::list(&state.db).await?;
     let provisions = value["provisions"]
         .as_array()
@@ -299,7 +176,7 @@ async fn action(
     let _lease = state.managers.maintenance(&state).await;
     let _guard = state.managers.guard.service(&kind).await;
     if input.action == "remove" {
-        let observed = controller(&state, "", None).await?;
+        let observed = controller::read(&state, "").await?;
         if observed["items"]
             .as_array()
             .ok_or_else(unavailable)?
@@ -315,10 +192,10 @@ async fn action(
                 "Finish the current setup or update before removal",
             ));
         }
-        let result = controller(
+        let result = controller::send(
             &state,
             &format!("/{key}/action"),
-            Some(json!({"action":"remove"})),
+            json!({"action":"remove"}),
         )
         .await?;
         if result["removed"] != true {
@@ -330,7 +207,7 @@ async fn action(
         return Ok(Json(result));
     }
     if input.action == "retire" {
-        let observed = controller(&state, "", None).await?;
+        let observed = controller::read(&state, "").await?;
         if observed["items"]
             .as_array()
             .into_iter()
@@ -346,10 +223,10 @@ async fn action(
                 "Finish the current setup or update before retiring this installation",
             ));
         }
-        let result = controller(
+        let result = controller::send(
             &state,
             &format!("/{key}/action"),
-            Some(json!({"action":"retire"})),
+            json!({"action":"retire"}),
         )
         .await?;
         if result["retired"] != true {
@@ -362,7 +239,7 @@ async fn action(
     }
     // A confirmed stopped service needs no live API idle check. Inspection
     // failures and missing containers never count as stopped.
-    let container = controller(&state, "", None).await?["items"]
+    let container = controller::read(&state, "").await?["items"]
         .as_array()
         .into_iter()
         .flatten()
@@ -386,10 +263,10 @@ async fn action(
             support::ensure_idle(&state, &service).await?;
         }
     }
-    let result = controller(
+    let result = controller::send(
         &state,
         &format!("/{key}/action"),
-        Some(json!({"action":input.action})),
+        json!({"action":input.action}),
     )
     .await?;
     if matches!(input.action.as_str(), "reconcile" | "recreate") {
@@ -490,7 +367,7 @@ async fn setup(state: &AppState, key: &str, row: &storage::Provision) -> Result<
             username: "thelxinoe".into(),
             secret: secret_input,
         });
-    let templates = controller(state, "/templates", None).await?;
+    let templates = controller::read(state, "/templates").await?;
     let template = templates["items"]
         .as_array()
         .into_iter()
@@ -498,7 +375,7 @@ async fn setup(state: &AppState, key: &str, row: &storage::Provision) -> Result<
         .find(|t| t["kind"] == row.kind)
         .cloned()
         .ok_or_else(unavailable)?;
-    let current = controller(state, "", None).await?["items"]
+    let current = controller::read(state, "").await?["items"]
         .as_array()
         .into_iter()
         .flatten()
@@ -506,10 +383,10 @@ async fn setup(state: &AppState, key: &str, row: &storage::Provision) -> Result<
         .cloned();
     let installed = if let Some(current) = current {
         if matches!(current["phase"].as_str(), Some("creating" | "recreating")) {
-            controller(
+            controller::send(
                 state,
                 &format!("/{key}/action"),
-                Some(json!({"action":"reconcile"})),
+                json!({"action":"reconcile"}),
             )
             .await?
         } else {
@@ -528,7 +405,7 @@ async fn setup(state: &AppState, key: &str, row: &storage::Provision) -> Result<
         }
         progress(state, key, "installing", None, None).await?;
         let timezone = crate::timezones::server_zone_name(&state.db).await?;
-        controller(state,"/install",Some(json!({"operation_id":key,"kind":row.kind,"host_port":row.host_port,"username":"thelxinoe","secret":credentials.secret,"timezone":timezone}))).await?
+        controller::send(state, "/install", json!({"operation_id":key,"kind":row.kind,"host_port":row.host_port,"username":"thelxinoe","secret":credentials.secret,"timezone":timezone})).await?
     };
     let container = installed["container_id"]
         .as_str()
@@ -657,7 +534,7 @@ async fn wire(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<
 
 async fn releases(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Value>> {
     security::require(&state, &headers, Capability::ManageServer).await?;
-    Ok(Json(controller(&state, "/releases", None).await?))
+    Ok(Json(controller::read(&state, "/releases").await?))
 }
 
 async fn retry(
@@ -669,7 +546,7 @@ async fn retry(
     if uuid::Uuid::parse_str(&key).is_err() {
         return Err(ApiError::bad("Invalid provision identity"));
     }
-    let observed = controller(&state, "", None).await?;
+    let observed = controller::read(&state, "").await?;
     if let Some(service) = observed["items"]
         .as_array()
         .into_iter()

@@ -54,7 +54,7 @@ pub(super) async fn queue(
                 "Supply the current configuration revision to preview a draft",
             ));
         }
-        let inspected=controller_request(&state,&format!("/{key}/recyclarr/configuration"),Some(json!({"operation":"inspect","revision":current["revision"],"files":input["files"],"targets":configuration_context(&state,&key).await?}))).await?;
+        let inspected=controller::send(&state, &format!("/{key}/recyclarr/configuration"), json!({"operation":"inspect","revision":current["revision"],"files":input["files"],"targets":configuration_context(&state,&key).await?})).await?;
         if inspected["valid"] != true {
             return Err(ApiError::bad(
                 "Invalid YAML file set; validate the draft to see its problems",
@@ -127,7 +127,7 @@ pub(in crate::managers) async fn capture_update(state: &AppState, key: &str) -> 
             snapshot(&Connection::open(state, &service).await?).await?,
         );
     }
-    controller_request(state,&format!("/{key}/recyclarr/configuration"),Some(json!({"operation":"capture","revision":configuration["revision"],"snapshots":snapshots,"required_profiles":storage::required_profiles(&state.db).await?}))).await?;
+    controller::send(state, &format!("/{key}/recyclarr/configuration"), json!({"operation":"capture","revision":configuration["revision"],"snapshots":snapshots,"required_profiles":storage::required_profiles(&state.db).await?})).await?;
     Ok(())
 }
 pub(crate) async fn run_job(state: &AppState, job: &thelxinoe_jobs::Job) -> anyhow::Result<bool> {
@@ -168,7 +168,7 @@ pub(crate) async fn run_job(state: &AppState, job: &thelxinoe_jobs::Job) -> anyh
             if !customized && enrolled.insert(target.service_id.clone()) { storage::enroll(&state.db,key.clone(),target.service_id.clone(),catalogs[&target.kind].clone()).await?; }
         }
         targets=storage::targets(&state.db,key.clone()).await?;
-        let configuration=controller_request(state,&format!("/{key}/recyclarr/configuration"),Some(json!({"operation":"reconcile","targets":configuration_context(state,&key).await?}))).await?;
+        let configuration=controller::send(state, &format!("/{key}/recyclarr/configuration"), json!({"operation":"reconcile","targets":configuration_context(state,&key).await?})).await?;
         storage::configuration(&state.db,key.clone(),configuration.clone(),None).await?;
         if customized || !job.payload["files"].is_null() {
             let used=if job.payload["files"].is_null() { &configuration["used_services"] } else { &job.payload["used_services"] };
@@ -191,9 +191,9 @@ pub(crate) async fn run_job(state: &AppState, job: &thelxinoe_jobs::Job) -> anyh
         // A lost response is reconciled from a terminal controller result before
         // another operation is submitted; a crash during writes is retried only
         // after recording the current Arr snapshots and Recyclarr state.
-        let observed=controller_request(state,&format!("/{key}/recyclarr/results/{run}"),None).await?;
+        let observed=controller::read(state, &format!("/{key}/recyclarr/results/{run}")).await?;
         let mut evidence=if observed["state"]!="interrupted" { observed } else {
-            controller_request(state,&format!("/{key}/recyclarr/run"),Some(json!({"operation_id":run,"image":catalog["image"],"resources":catalog["resources"],"targets":remote,"preview":job.payload["preview"]==true,"configuration_revision":configuration["revision"],"files":job.payload["files"],"upstream":before}))).await?
+            controller::send(state, &format!("/{key}/recyclarr/run"), json!({"operation_id":run,"image":catalog["image"],"resources":catalog["resources"],"targets":remote,"preview":job.payload["preview"]==true,"configuration_revision":configuration["revision"],"files":job.payload["files"],"upstream":before})).await?
         };
         evidence["before"]=json!(before);
         let outcome = ControllerOutcome::parse(evidence)?;

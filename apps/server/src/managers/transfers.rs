@@ -12,6 +12,7 @@ mod storage;
 
 use super::*;
 use sha2::{Digest, Sha256};
+use thelxinoe_core::operations::TransferStage;
 
 pub(super) fn router() -> Router<AppState> {
     Router::new()
@@ -54,21 +55,19 @@ fn valid_id(value: &str) -> Result<()> {
         .map_err(|_| ApiError::bad("Invalid identity"))
 }
 
-/// A controller reply that never arrived, couldn't be read or met another operation. Its
-/// outcome is unknown, not failed: the transfer job observes the controller again.
+/// The controller's outcome is unknown, not failed: the transfer job observes it again.
 const UNCERTAIN: &str = "controller_uncertain";
-fn observe<T>(result: Result<T>) -> Result<T> {
-    result.map_err(|error| match error.1 {
-        "dependency_unavailable" | "operation_contended" => ApiError(error.0, UNCERTAIN, error.2),
-        _ => error,
+fn observe<T>(reply: controller::Result<T>) -> Result<T> {
+    reply.map_err(|error| {
+        if error.unsettled() {
+            ApiError(axum::http::StatusCode::CONFLICT, UNCERTAIN, error.message)
+        } else {
+            error.into()
+        }
     })
 }
 fn uncertain(error: &ApiError) -> bool {
     error.1 == UNCERTAIN
-}
-/// A controller request whose failure tells an unknown outcome from a refusal.
-async fn controller_call(state: &AppState, path: &str, body: Option<Value>) -> Result<Value> {
-    observe(controller_request(state, path, body).await)
 }
 
 /// The guided workflow, in order. Each step says who acts.
@@ -87,16 +86,21 @@ const STEPS: [(&str, &str, &str); 12] = [
     ("complete", "Complete the transfer", "backend"),
 ];
 /// Map the controller journal onto the guided steps.
-fn controller_step(stage: &str) -> Option<&'static str> {
+fn controller_step(stage: &TransferStage) -> Option<&'static str> {
+    use TransferStage::*;
     Some(match stage {
-        "approved" | "stopping" => "stop",
-        "copying" => "copy",
-        "validating" => "validate",
-        "building" | "creating" | "activating" => "activate",
+        Approved | Stopping => "stop",
+        Copying => "copy",
+        Validating => "validate",
+        Building | Creating | Activating => "activate",
         // Giving the original back keeps the step that failed.
-        "restoring" => return None,
+        Restoring => return None,
         _ => "commit",
     })
+}
+/// The stage of the controller's journal, when it holds one.
+fn journaled(controller: &Value) -> Option<TransferStage> {
+    controller["stage"].as_str().map(TransferStage::from)
 }
 fn steps(t: &storage::Row) -> Vec<Value> {
     let blocked = t.review["blockers"]
@@ -151,25 +155,25 @@ fn steps(t: &storage::Row) -> Vec<Value> {
 
 /// Actions the backend permits for this operation right now.
 fn actions(t: &storage::Row, controller: &Value) -> Value {
-    let stage = controller["stage"].as_str().unwrap_or("");
+    let stage = journaled(controller);
     let boundary = controller["boundary_at"].is_number();
     // An outcome the controller already reached leaves nothing to retry or recover.
-    let ended = matches!(stage, "complete" | "returned" | "cancelled");
+    let ended = stage.as_ref().is_some_and(TransferStage::finished);
     json!({
         "approve": t.state == "review" && t.review["blockers"].as_array().is_none_or(Vec::is_empty),
-        "cancel": t.state == "review" || (t.state == "queued" && matches!(stage, "" | "approved") && controller["source"]["restart_disabled"] != true),
+        "cancel": t.state == "review" || (t.state == "queued" && matches!(stage, None | Some(TransferStage::Approved)) && controller["source"]["restart_disabled"] != true),
         "retry": t.state == "failed" && t.replacement_id.is_some() && !ended,
         // Before the boundary the controller restores, or already restored, the original.
-        "restore": t.state == "failed" && !boundary && matches!(stage, "failed" | "restoring" | "returned"),
+        "restore": t.state == "failed" && !boundary && matches!(stage, Some(TransferStage::Failed | TransferStage::Restoring | TransferStage::Returned)),
         "recovery": matches!(t.state.as_str(), "failed" | "suspended") && boundary && controller["completed"] != true
-            && !ended && stage != "recovering",
+            && !ended && stage != Some(TransferStage::Recovering),
         "remove_original": t.state == "complete" && controller["source"]["removed"] != true,
         "continue_in_background": matches!(t.state.as_str(), "queued" | "running" | "committed" | "recovery"),
     })
 }
 
 async fn controller_status(state: &AppState, id: &str) -> Value {
-    controller_request(state, &format!("/transfers/{id}"), None)
+    controller::read(state, &format!("/transfers/{id}"))
         .await
         .unwrap_or(Value::Null)
 }
@@ -221,7 +225,7 @@ pub(super) const KINDS: [&str; 8] = [
 /// Each service's stage, hold, operation and the actions they allow.
 pub(super) async fn listing(state: &AppState) -> Result<Value> {
     let records = storage::stages(&state.db).await?;
-    let controller = controller_request(state, "/transfers", None).await.ok();
+    let controller = controller::read(state, "/transfers").await.ok();
     let mut items = Vec::new();
     for kind in KINDS {
         let of = |field: &str| {
@@ -353,10 +357,10 @@ async fn validate_recyclarr(
 ) -> Result<Json<Value>> {
     let _guard = state.managers.guard.service("recyclarr").await;
     let observed = docker(state, &format!("containers/{container}")).await?;
-    let reviewed = controller_request(
+    let reviewed = controller::send(
         state,
         "/transfers/validate",
-        Some(json!({"kind":"recyclarr","container_id":observed["id"],"service_id":thelxinoe_core::id()})),
+        json!({"kind":"recyclarr","container_id":observed["id"],"service_id":thelxinoe_core::id()}),
     )
     .await?;
     let error = reviewed["blockers"]
@@ -445,10 +449,10 @@ async fn review(
             }
         },
     };
-    let plan = controller_request(
+    let plan = controller::send(
         &state,
         "/transfers/review",
-        Some(json!({"kind":record.kind,"container_id":record.container,"service_id":service})),
+        json!({"kind":record.kind,"container_id":record.container,"service_id":service}),
     )
     .await?;
     let id = plan["review_id"]
@@ -788,8 +792,7 @@ async fn cancel(
     match t.state.as_str() {
         "cancelled" => {}
         "review" => {
-            let _ = controller_request(&state, &format!("/transfers/{id}/cancel"), Some(json!({})))
-                .await;
+            let _ = controller::send(&state, &format!("/transfers/{id}/cancel"), json!({})).await;
             storage::outcome(
                 &state.db,
                 id.clone(),
@@ -801,12 +804,10 @@ async fn cancel(
         }
         "queued" | "running" => {
             let _guard = state.managers.guard.service(&t.kind).await;
-            match controller_request(&state, &format!("/transfers/{id}/cancel"), Some(json!({})))
-                .await
-            {
+            match controller::send(&state, &format!("/transfers/{id}/cancel"), json!({})).await {
                 Ok(_) => {}
-                Err(error) if error.1 == "not_found" => {}
-                Err(error) => return Err(error),
+                Err(error) if error.failure == controller::Failure::Missing => {}
+                Err(error) => return Err(error.into()),
             }
             storage::outcome(
                 &state.db,
@@ -878,7 +879,7 @@ async fn restore(
         ));
     }
     let _guard = state.managers.guard.service(&t.kind).await;
-    controller_request(&state, &format!("/transfers/{id}/restore"), Some(json!({}))).await?;
+    controller::send(&state, &format!("/transfers/{id}/restore"), json!({})).await?;
     storage::outcome(
         &state.db,
         id.clone(),
@@ -970,7 +971,6 @@ async fn wait(state: &AppState, t: &storage::Row, reason: String) -> Result<bool
 
 /// Project a controller outcome this record doesn't show yet. Returns true when it did.
 async fn reconcile(state: &AppState, t: &storage::Row, status: &Value) -> Result<bool> {
-    let stage = status["stage"].as_str().unwrap_or("");
     let projected = if status["completed"] == true {
         // The controller completes only after this server's checks passed.
         if matches!(t.state.as_str(), "committed" | "failed") && t.replacement_id.is_some() {
@@ -981,8 +981,11 @@ async fn reconcile(state: &AppState, t: &storage::Row, status: &Value) -> Result
             false
         }
     } else {
-        match (stage, t.state.as_str()) {
-            ("returned", "queued" | "running" | "committed" | "failed" | "suspended") => {
+        match (journaled(status), t.state.as_str()) {
+            (
+                Some(TransferStage::Returned),
+                "queued" | "running" | "committed" | "failed" | "suspended",
+            ) => {
                 if t.replacement_id.is_some() {
                     return_to_original(state, t, None, None).await?
                 } else {
@@ -1000,7 +1003,7 @@ async fn reconcile(state: &AppState, t: &storage::Row, status: &Value) -> Result
                     true
                 }
             }
-            ("cancelled", "queued" | "running") => {
+            (Some(TransferStage::Cancelled), "queued" | "running") => {
                 storage::outcome(&state.db, t.id.clone(), "cancelled".into(), None, None).await?;
                 true
             }
@@ -1052,7 +1055,7 @@ async fn return_to_original(
 async fn drive(state: &AppState, t: &storage::Row) -> Result<bool> {
     // Read the journal before acting: an accepted start is followed, never submitted again,
     // and prerequisites aren't rechecked against an original that may already be stopped.
-    let journal = match controller_call(state, &format!("/transfers/{}", t.id), None).await {
+    let journal = match observe(controller::read(state, &format!("/transfers/{}", t.id)).await) {
         Ok(status) => Some(status),
         Err(error) if error.1 == "not_found" => None,
         Err(error) => return Err(error),
@@ -1115,12 +1118,7 @@ async fn drive(state: &AppState, t: &storage::Row) -> Result<bool> {
                 .await;
             }
             let timezone = crate::timezones::server_zone_name(&state.db).await?;
-            let started = controller_call(
-                state,
-                &format!("/transfers/{}/start", t.id),
-                Some(json!({"revision":t.review["plan"]["revision"],"compose_mode":t.choices["compose_mode"],"timezone":timezone})),
-            )
-            .await;
+            let started = observe(controller::send(state, &format!("/transfers/{}/start", t.id), json!({"revision":t.review["plan"]["revision"],"compose_mode":t.choices["compose_mode"],"timezone":timezone})).await);
             match started {
                 Ok(_) => {}
                 // An unknown outcome is read from the journal on the next pass.
@@ -1156,15 +1154,15 @@ async fn drive(state: &AppState, t: &storage::Row) -> Result<bool> {
     }
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(600);
     loop {
-        let status = controller_call(state, &format!("/transfers/{}", t.id), None).await?;
+        let status = observe(controller::read(state, &format!("/transfers/{}", t.id)).await)?;
         if reconcile(state, t, &status).await? {
             return Ok(true);
         }
-        let stage = status["stage"].as_str().unwrap_or("").to_owned();
-        match stage.as_str() {
-            "activated" | "committed" | "complete" => break,
+        let stage = TransferStage::from(status["stage"].as_str().unwrap_or(""));
+        match stage {
+            TransferStage::Activated | TransferStage::Committed | TransferStage::Complete => break,
             // The controller's own journal confirms the failure.
-            "failed" | "recovery-required" => {
+            TransferStage::Failed | TransferStage::RecoveryRequired => {
                 storage::fail(
                     &state.db,
                     t.id.clone(),
@@ -1190,12 +1188,9 @@ async fn drive(state: &AppState, t: &storage::Row) -> Result<bool> {
         .await?;
         if status["operation_active"] == false {
             // An interrupted controller resumes from its own journal.
-            controller_call(
-                state,
-                &format!("/transfers/{}/resume", t.id),
-                Some(json!({})),
-            )
-            .await?;
+            observe(
+                controller::send(state, &format!("/transfers/{}/resume", t.id), json!({})).await,
+            )?;
         }
         if tokio::time::Instant::now() > deadline {
             return Ok(false);
@@ -1211,13 +1206,13 @@ async fn drive(state: &AppState, t: &storage::Row) -> Result<bool> {
 
 /// Commit the activated replacement under its transfer hold, then record controller agreement.
 async fn commit(state: &AppState, t: &storage::Row) -> Result<()> {
-    let status = controller_call(state, &format!("/transfers/{}", t.id), None).await?;
+    let status = observe(controller::read(state, &format!("/transfers/{}", t.id)).await)?;
     let replacement = status["replacement"]
         .as_str()
         .ok_or_else(unavailable)?
         .to_owned();
-    let observed = observe(docker(state, &format!("containers/{replacement}")).await)?;
-    let template = controller_call(state, "/templates", None).await?["items"]
+    let observed = observe(controller::docker(state, &format!("containers/{replacement}")).await)?;
+    let template = observe(controller::read(state, "/templates").await)?["items"]
         .as_array()
         .into_iter()
         .flatten()
@@ -1301,12 +1296,14 @@ async fn commit(state: &AppState, t: &storage::Row) -> Result<()> {
         },
     )
     .await?;
-    controller_call(
-        state,
-        &format!("/transfers/{}/commit", t.id),
-        Some(json!({"container_id":replacement})),
-    )
-    .await?;
+    observe(
+        controller::send(
+            state,
+            &format!("/transfers/{}/commit", t.id),
+            json!({"container_id":replacement}),
+        )
+        .await,
+    )?;
     Ok(())
 }
 
@@ -1314,19 +1311,21 @@ async fn commit(state: &AppState, t: &storage::Row) -> Result<()> {
 /// controller agrees to complete; only then does this server release normal operations, so
 /// a lost acknowledgement is retried rather than leaving one side released.
 async fn finish(state: &AppState, t: &storage::Row) -> Result<bool> {
-    let status = controller_call(state, &format!("/transfers/{}", t.id), None).await?;
+    let status = observe(controller::read(state, &format!("/transfers/{}", t.id)).await)?;
     if reconcile(state, t, &status).await? {
         return Ok(true);
     }
     if status["committed"] != true {
         // Reconcile a commit the controller didn't record before continuing.
         let replacement = t.replacement_id.clone().ok_or_else(unavailable)?;
-        controller_call(
-            state,
-            &format!("/transfers/{}/commit", t.id),
-            Some(json!({"container_id":replacement})),
-        )
-        .await?;
+        observe(
+            controller::send(
+                state,
+                &format!("/transfers/{}/commit", t.id),
+                json!({"container_id":replacement}),
+            )
+            .await,
+        )?;
     }
     // Setup and checks are evidence about the exact appdata generation the replacement runs.
     let generation = status["production"]["generation"]
@@ -1390,12 +1389,7 @@ async fn finish(state: &AppState, t: &storage::Row) -> Result<bool> {
         None,
     )
     .await?;
-    controller_call(
-        state,
-        &format!("/transfers/{}/complete", t.id),
-        Some(json!({})),
-    )
-    .await?;
+    observe(controller::send(state, &format!("/transfers/{}/complete", t.id), json!({})).await)?;
     storage::complete(&state.db, t.id.clone()).await?;
     state.managers.connection_wake.notify_one();
     Ok(true)
@@ -1412,13 +1406,13 @@ async fn recovery_plan(
     let t = load(&state, &id).await?;
     recoverable(&t)?;
     // An outcome the controller already reached is recorded first, never offered again.
-    let status = controller_call(&state, &format!("/transfers/{id}"), None).await?;
+    let status = observe(controller::read(&state, &format!("/transfers/{id}")).await)?;
     if reconcile(&state, &t, &status).await? {
         return Err(ApiError::conflict(
             "The transfer already reached an outcome; review its current state",
         ));
     }
-    let plan = controller_request(&state, &format!("/transfers/{id}/recovery"), None).await?;
+    let plan = controller::read(&state, &format!("/transfers/{id}/recovery")).await?;
     // Transfer setup changed only the replacement itself; peer services were never written.
     let written = t.setup.as_array().cloned().unwrap_or_default();
     let mut recovery = plan.clone();
@@ -1578,15 +1572,17 @@ async fn advance_recovery(state: &AppState, t: &storage::Row) -> Result<Recovery
         .to_owned();
     let from = command["from"].as_str().unwrap_or("failed").to_owned();
     let path = format!("/transfers/{}", t.id);
-    let mut status = controller_call(state, &path, None).await?;
+    let mut status = observe(controller::read(state, &path).await)?;
     if status["command"]["operation"] != operation.as_str() {
-        let submitted = controller_call(
-            state,
-            &format!("{path}/recovery"),
-            Some(json!({"operation":operation,"action":command["action"],
-                "revision":command["revision"],"approval":command["approval"]})),
-        )
-        .await;
+        let submitted = observe(
+            controller::send(
+                state,
+                &format!("{path}/recovery"),
+                json!({"operation":operation,"action":command["action"],
+                "revision":command["revision"],"approval":command["approval"]}),
+            )
+            .await,
+        );
         match submitted {
             Ok(value) => status = value,
             Err(error) if uncertain(&error) => return Err(error),
@@ -1606,7 +1602,7 @@ async fn advance_recovery(state: &AppState, t: &storage::Row) -> Result<Recovery
                 .await?;
                 // A refusal can mean the controller already reached an outcome.
                 if let (Ok(status), Some(row)) = (
-                    controller_call(state, &path, None).await,
+                    observe(controller::read(state, &path).await),
                     storage::load(&state.db, t.id.clone()).await?,
                 ) {
                     reconcile(state, &row, &status).await?;
@@ -1642,7 +1638,7 @@ async fn advance_recovery(state: &AppState, t: &storage::Row) -> Result<Recovery
         _ => {
             if status["operation_active"] != true {
                 // Interrupted: continue the same command from its journal.
-                controller_call(state, &format!("{path}/resume"), Some(json!({}))).await?;
+                observe(controller::send(state, &format!("{path}/resume"), json!({})).await)?;
             }
             storage::update(
                 &state.db,
@@ -1728,10 +1724,10 @@ async fn remove_original(
             "Remove the original only after the transfer completes",
         ));
     }
-    controller_request(
+    controller::send(
         &state,
         &format!("/transfers/{id}/original/remove"),
-        Some(json!({})),
+        json!({}),
     )
     .await?;
     storage::recovery(

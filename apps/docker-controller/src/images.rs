@@ -11,10 +11,7 @@ const TAG_REPOSITORIES: [&str; 3] = [
 
 /// The server asks once its maintenance window, and the work it started, are over.
 pub(super) async fn collect_now(State(runtime): State<Runtime>) -> Result<Json<Value>> {
-    let _guard = runtime
-        .0
-        .try_lock_owned()
-        .map_err(|_| conflict("Another Docker operation is active"))?;
+    let _guard = runtime.deployment()?;
     let (removed, bytes) = collect().await?;
     if removed > 0 {
         println!(

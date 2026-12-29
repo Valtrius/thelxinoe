@@ -37,8 +37,6 @@ pub(crate) use transfers::{connected_health, run_job as transfer};
 mod updates;
 pub(crate) use retention::eligible as retention_eligible;
 pub(crate) use retention::run as run_retention;
-pub(crate) use stack::controller as controller_request;
-pub(crate) use stack::message as controller_message;
 pub(crate) use stack::provision;
 pub(crate) use updates::{run as run_updates, run_job as update_service};
 mod view;
@@ -50,7 +48,7 @@ mod tests;
 #[cfg(test)]
 mod workflow_tests;
 use crate::{
-    AppState,
+    AppState, controller,
     error::{ApiError, Result},
     security,
 };
@@ -167,47 +165,12 @@ fn unavailable() -> ApiError {
     )
 }
 async fn docker(state: &AppState, path: &str) -> Result<Value> {
-    #[cfg(test)]
-    if let Some(v) = state.managers.docker.lock().unwrap().get(path) {
-        // Tests record a removed container as null evidence.
-        if v.is_null() {
-            return Err(failures::container_missing());
-        }
-        return Ok(v.clone());
-    }
-    #[cfg(unix)]
-    {
-        let client = reqwest::Client::builder()
-            .unix_socket(state.config.controller_socket.clone())
-            .no_proxy()
-            .timeout(std::time::Duration::from_secs(12))
-            .build()
-            .map_err(|_| unavailable())?;
-        let response = client
-            .get(format!("http://controller/docker/{path}"))
-            .send()
-            .await
-            .map_err(|_| failures::controller_unreachable())?;
-        let status = response.status();
-        if status == reqwest::StatusCode::NOT_FOUND {
-            return Err(failures::container_missing());
-        }
-        if !status.is_success() {
-            let message = response.text().await.unwrap_or_default();
-            let message = message.trim();
-            return Err(if status.is_client_error() && !message.is_empty() {
-                ApiError::conflict(message.chars().take(300).collect::<String>())
-            } else {
-                unavailable()
-            });
-        }
-        read(response).await
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (state, path);
-        Err(unavailable())
-    }
+    controller::docker(state, path)
+        .await
+        .map_err(|error| match error.failure {
+            controller::Failure::Missing => failures::container_missing(),
+            _ => error.into(),
+        })
 }
 async fn bounded(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();

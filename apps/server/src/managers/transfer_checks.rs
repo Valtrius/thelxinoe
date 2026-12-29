@@ -216,12 +216,14 @@ async fn apply(state: &AppState, t: &storage::Row, action: &str) -> Result<Value
                 .flatten()
                 .map(|v| json!({"service_id":v["service_id"],"kind":v["kind"],"trash_id":v["trash_id"]}))
                 .collect::<Vec<_>>();
-            controller_call(
-                state,
-                &format!("/{}/recyclarr/import", t.id),
-                Some(json!({"targets":targets})),
-            )
-            .await?;
+            observe(
+                controller::send(
+                    state,
+                    &format!("/{}/recyclarr/import", t.id),
+                    json!({"targets":targets}),
+                )
+                .await,
+            )?;
             Ok(json!({"targets":targets.len()}))
         }
         _ => Err(ApiError::conflict(
@@ -576,7 +578,7 @@ async fn support_checks(
 
 async fn recyclarr_checks(state: &AppState, t: &storage::Row, checks: &mut [Value]) {
     let result = async {
-        let configuration = controller_request(state, &format!("/{}/recyclarr/configuration", t.id), None).await?;
+        let configuration = controller::read(state, &format!("/{}/recyclarr/configuration", t.id)).await?;
         let valid = configuration["error"].is_null();
         set(checks, "configuration", if valid {"passed"} else {"failed"}, configuration["error"].clone(), json!({"initialized":configuration["initialized"]}));
         let targets = t.review["recyclarr_targets"].as_array().cloned().unwrap_or_default();

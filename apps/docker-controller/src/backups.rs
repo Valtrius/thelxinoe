@@ -1,4 +1,5 @@
 //! Backups: quiesced component copies in portable archives, independent of server SQLite.
+use super::journal::{self, Journal};
 use super::*;
 use crate::recovery::{RollbackAction, RollbackPhase};
 #[cfg(test)]
@@ -8,6 +9,7 @@ use std::{
     os::unix::fs::PermissionsExt,
     path::{Path as FsPath, PathBuf},
 };
+use thelxinoe_core::operations::{BackupStage as Stage, ServerUpdateStage};
 #[derive(Clone, Serialize, Deserialize)]
 struct Component {
     key: String,
@@ -64,7 +66,7 @@ struct Manifest {
 #[derive(Serialize, Deserialize)]
 struct Record {
     id: String,
-    stage: String,
+    stage: Stage,
     created_at: i64,
     error: Option<String>,
     /// The working set of the latest backup or restore, used for recovery.
@@ -120,8 +122,28 @@ pub(super) struct RestoreInput {
     #[serde(default)]
     components: Option<Vec<String>>,
 }
+impl Journal for Record {
+    const NAME: &'static str = "Backup";
+    const DIRECTORY: &'static str = "backups";
+    const FILE: &'static str = "operation.json";
+    fn id(&self) -> &str {
+        &self.id
+    }
+    fn check(&self) -> Result<()> {
+        crate::recovery::validate(self.rollback_phase, self.stage.as_str())?;
+        if self.recovery_ready {
+            let recovery = self
+                .recovery
+                .as_deref()
+                .and_then(|v| v.strip_prefix("recovery-"))
+                .ok_or_else(|| conflict("Recovery journal is missing its captured state"))?;
+            id(recovery)?;
+        }
+        Ok(())
+    }
+}
 fn root() -> PathBuf {
-    store::root().join("backups")
+    journal::root::<Record>()
 }
 fn archive_root() -> PathBuf {
     std::env::var_os("THELXINOE_BACKUPS")
@@ -129,23 +151,10 @@ fn archive_root() -> PathBuf {
         .unwrap_or_else(root)
 }
 fn work(key: &str) -> PathBuf {
-    root().join(key)
+    journal::directory::<Record>(key)
 }
 fn record(r: &Record) -> Result<()> {
-    validate_record(r)?;
-    persisted(store::write_json(&work(&r.id).join("operation.json"), r))
-}
-fn validate_record(r: &Record) -> Result<()> {
-    crate::recovery::validate(r.rollback_phase, &r.stage)?;
-    if r.recovery_ready {
-        let recovery = r
-            .recovery
-            .as_deref()
-            .and_then(|v| v.strip_prefix("recovery-"))
-            .ok_or_else(|| conflict("Recovery journal is missing its captured state"))?;
-        id(recovery)?;
-    }
-    Ok(())
+    journal::write(r)
 }
 fn public(r: &Record) -> Value {
     let components = r
@@ -157,12 +166,12 @@ fn public(r: &Record) -> Value {
         "archive":r.format.archive(&r.id),"format":r.format,"automatic":r.automatic,
         "components":components,"excluded":r.excluded})
 }
-fn failure_stage(r: &Record) -> &'static str {
+fn failure_stage(r: &Record) -> Stage {
     // The restore attempt is persisted before quiescence, even if its snapshot never completes.
     if r.recovery.is_some() {
-        "restore-failed"
+        Stage::RestoreFailed
     } else {
-        "failed"
+        Stage::Failed
     }
 }
 fn private_dir(path: &FsPath) -> Result<()> {
@@ -175,17 +184,7 @@ fn host(d: &Deployment, key: &str, leaf: &str) -> String {
     format!("{}/backups/{key}/{leaf}", d.appdata_source)
 }
 pub(super) async fn list() -> Result<Json<Value>> {
-    let mut items = vec![];
-    if root().exists() {
-        for entry in std::fs::read_dir(root()).map_err(|_| unavailable())? {
-            let entry = entry.map_err(|_| unavailable())?;
-            if entry.path().join("operation.json").is_file() {
-                let r: Record = persisted(store::read(&entry.path().join("operation.json")))?;
-                validate_record(&r)?;
-                items.push(public(&r));
-            }
-        }
-    }
+    let mut items: Vec<Value> = journal::all::<Record>()?.iter().map(public).collect();
     items.sort_by_key(|v| std::cmp::Reverse(v["created_at"].as_i64().unwrap_or(0)));
     if archive_root().exists() {
         for entry in std::fs::read_dir(archive_root()).map_err(|_| unavailable())? {
@@ -364,7 +363,7 @@ async fn restart(components: &[Component]) -> Result<()> {
 async fn rollback_original(d: &Deployment, r: &mut Record, copy: bool) -> Result<()> {
     let action = crate::recovery::plan(r.rollback_phase, copy && r.recovery_ready)?;
     if matches!(action, RollbackAction::CopyRecovery) {
-        r.stage = "rollback-copying".into();
+        r.stage = Stage::RollbackCopying;
         record(r)?;
         // A journal that still permits copying cannot authorize overwriting a resumed service.
         for c in &r.components {
@@ -373,7 +372,7 @@ async fn rollback_original(d: &Deployment, r: &mut Record, copy: bool) -> Result
             {
                 // Whatever it wrote since is kept: no later recovery may copy over it.
                 r.rollback_phase = Some(RollbackPhase::Activating);
-                r.stage = "recovery-required".into();
+                r.stage = Stage::RecoveryRequired;
                 record(r)?;
                 return Err(conflict(
                     "A component resumed before recovery; its current data was kept",
@@ -397,10 +396,10 @@ async fn rollback_original(d: &Deployment, r: &mut Record, copy: bool) -> Result
         }
     }
     r.rollback_phase = Some(RollbackPhase::Activating);
-    r.stage = "rollback-activating".into();
+    r.stage = Stage::RollbackActivating;
     record(r)?;
     restart(&r.components).await?;
-    r.stage = failure_stage(r).into();
+    r.stage = failure_stage(r);
     record(r)
 }
 async fn capture(d: &Deployment, r: &Record, leaf: &str) -> Result<()> {
@@ -424,9 +423,8 @@ fn check_passphrase(passphrase: Option<&str>) -> Result<()> {
 }
 /// An archive without a local record is encrypted unless only its plaintext file exists.
 fn stored_format(key: &str) -> Result<Format> {
-    let journal = work(key).join("operation.json");
-    if journal.is_file() {
-        return Ok(persisted(store::read::<Record>(&journal))?.format);
+    if let Some(r) = journal::find::<Record>(key)? {
+        return Ok(r.format);
     }
     Ok(
         if !archive_path(key, Format::Encrypted).is_file()
@@ -438,28 +436,14 @@ fn stored_format(key: &str) -> Result<Format> {
         },
     )
 }
-fn archived(stage: &str) -> bool {
-    matches!(stage, "complete" | "restored" | "restore-failed")
-}
 /// The release images each kept archive's server restores with.
 pub(super) fn retained_images() -> Result<Vec<String>> {
     let mut images = vec![];
-    if !root().is_dir() {
-        return Ok(images);
-    }
-    for entry in std::fs::read_dir(root()).map_err(|_| unavailable())? {
-        let path = entry
-            .map_err(|_| unavailable())?
-            .path()
-            .join("operation.json");
-        if !path.is_file() {
-            continue;
-        }
-        let r: Record = persisted(store::read(&path))?;
+    for r in journal::all::<Record>()? {
         let Some(generation) = r.generation else {
             continue;
         };
-        if !archived(&r.stage) || !archive_path(&r.id, r.format).is_file() {
+        if !r.stage.archived() || !archive_path(&r.id, r.format).is_file() {
             continue;
         }
         // Without its accepted descriptor the archive can't be restored at all.
@@ -483,27 +467,19 @@ pub(super) fn retained_images() -> Result<Vec<String>> {
 /// Removes automatic archives beyond the newest `retain`, and failed automatic attempts
 /// older than `current`. Manual, imported and unfinished operations are never touched.
 fn prune(current: &Record, retain: usize) -> Result<()> {
-    let mut automatic = vec![];
-    for entry in std::fs::read_dir(root()).map_err(|_| unavailable())? {
-        let path = entry
-            .map_err(|_| unavailable())?
-            .path()
-            .join("operation.json");
-        if path.is_file() {
-            let r: Record = persisted(store::read(&path))?;
-            if r.automatic && r.id != current.id {
-                automatic.push(r);
-            }
-        }
-    }
+    let mut automatic = journal::all::<Record>()?;
+    automatic.retain(|r| r.automatic && r.id != current.id);
     automatic.sort_by_key(|r| std::cmp::Reverse(r.created_at));
-    let mut expired: Vec<&Record> = automatic.iter().filter(|r| r.stage == "failed").collect();
+    let mut expired: Vec<&Record> = automatic
+        .iter()
+        .filter(|r| r.stage == Stage::Failed)
+        .collect();
     // A failed attempt never costs an existing archive; a new archive counts toward the limit.
-    if archived(&current.stage) {
+    if current.stage.archived() {
         expired.extend(
             automatic
                 .iter()
-                .filter(|r| archived(&r.stage))
+                .filter(|r| r.stage.archived())
                 .skip(retain.saturating_sub(1)),
         );
     }
@@ -533,17 +509,9 @@ pub(super) async fn remove(
     Path(key): Path<String>,
 ) -> Result<Json<Value>> {
     id(&key)?;
-    let _guard = runtime
-        .0
-        .try_lock_owned()
-        .map_err(|_| conflict("Another Docker operation is active"))?;
-    let journal = work(&key).join("operation.json");
-    if journal.is_file() {
-        let r: Record = persisted(store::read(&journal))?;
-        if !matches!(
-            r.stage.as_str(),
-            "complete" | "failed" | "restored" | "restore-failed" | "imported"
-        ) {
+    let _guard = runtime.deployment()?;
+    if let Some(r) = journal::find::<Record>(&key)? {
+        if !r.stage.finished() {
             return Err(conflict("Wait for this backup operation to finish"));
         }
     } else if !Format::ALL
@@ -573,21 +541,15 @@ pub(super) async fn create(
             if !(1..=MAX_RETAINED).contains(&automatic.retain) {
                 return Err(bad("Keep 1 to 365 automatic backups"));
             }
-            let path = work(&automatic.id).join("operation.json");
-            if path.is_file() {
+            if let Some(r) = journal::find::<Record>(&automatic.id)? {
                 // A retried request observes the original operation, even while it holds the lock.
-                let r: Record = persisted(store::read(&path))?;
-                validate_record(&r)?;
                 return Ok(Json(public(&r)));
             }
             automatic.id.clone()
         }
         None => thelxinoe_core::id(),
     };
-    let guard = runtime
-        .0
-        .try_lock_owned()
-        .map_err(|_| conflict("Another Docker operation is active"))?;
+    let guard = runtime.deployment()?;
     let d = bootstrap().await?;
     let (services, components, excluded) = inspect(&d).await?;
     private_dir(&root())?;
@@ -595,7 +557,7 @@ pub(super) async fn create(
     private_dir(&work(&key))?;
     let mut r = Record {
         id: key,
-        stage: "queued".into(),
+        stage: Stage::Queued,
         created_at: thelxinoe_core::now(),
         error: None,
         components: components.clone(),
@@ -617,10 +579,10 @@ pub(super) async fn create(
         let _guard = guard;
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         let result = async {
-            r.stage = "quiescing".into();
+            r.stage = Stage::Quiescing;
             record(&r)?;
             stop_all(&r.components).await?;
-            r.stage = "snapshotting".into();
+            r.stage = Stage::Snapshotting;
             record(&r)?;
             capture(&d, &r, "snapshot").await?;
             let manifest = Manifest {
@@ -637,10 +599,9 @@ pub(super) async fn create(
             ))?;
             restart(&r.components).await?;
             r.stage = match r.format {
-                Format::Encrypted => "encrypting",
-                Format::Plaintext => "archiving",
-            }
-            .into();
+                Format::Encrypted => Stage::Encrypting,
+                Format::Plaintext => Stage::Archiving,
+            };
             record(&r)?;
             let source = work(&r.id).join("snapshot");
             let output = archive_path(&r.id, r.format);
@@ -659,13 +620,13 @@ pub(super) async fn create(
         }
         .await;
         match result {
-            Ok(()) => r.stage = "complete".into(),
+            Ok(()) => r.stage = Stage::Complete,
             Err(e) => {
-                r.stage = "failed".into();
+                r.stage = Stage::Failed;
                 r.error = Some(e.1.to_string());
                 if restart(&r.components).await.is_err() {
                     r.rollback_phase = Some(RollbackPhase::Activating);
-                    r.stage = "rollback-activating".into();
+                    r.stage = Stage::RollbackActivating;
                     r.error = Some("Backup failed; one or more components need restart".into());
                 }
             }
@@ -716,19 +677,15 @@ pub(super) async fn restore(
             return Err(bad("Choose at least one component to restore"));
         }
     }
-    let guard = runtime
-        .0
-        .try_lock_owned()
-        .map_err(|_| conflict("Another Docker operation is active"))?;
+    let guard = runtime.deployment()?;
     let d = bootstrap().await?;
     let (current_services, current, _) = inspect(&d).await?;
     private_dir(&work(&key))?;
-    let mut r: Record = if work(&key).join("operation.json").exists() {
-        persisted(store::read(&work(&key).join("operation.json")))?
-    } else {
-        Record {
+    let mut r = match journal::find::<Record>(&key)? {
+        Some(r) => r,
+        None => Record {
             id: key.clone(),
-            stage: "imported".into(),
+            stage: Stage::Imported,
             created_at: thelxinoe_core::now(),
             error: None,
             components: vec![],
@@ -742,12 +699,9 @@ pub(super) async fn restore(
             generation: None,
             format,
             sha256: None,
-        }
+        },
     };
-    if !matches!(
-        r.stage.as_str(),
-        "complete" | "restored" | "restore-failed" | "imported"
-    ) {
+    if !r.stage.archived() && r.stage != Stage::Imported {
         return Err(conflict("Backup is not ready to restore"));
     }
     let archive = archive_path(&key, r.format);
@@ -834,7 +788,7 @@ pub(super) async fn restore(
                 .collect();
             r.excluded = manifest.excluded.clone();
         }
-        r.stage = "restore-queued".into();
+        r.stage = Stage::RestoreQueued;
         r.error = None;
         r.recovery = Some(format!("recovery-{restore_id}"));
         r.recovery_ready = false;
@@ -873,7 +827,7 @@ pub(super) async fn restore(
             capture(&d, &r, &recovery).await?;
             captured = true;
             r.recovery_ready = true;
-            r.stage = "restoring".into();
+            r.stage = Stage::Restoring;
             record(&r)?;
             for (i, c) in r.components.iter().enumerate() {
                 crossed = true;
@@ -888,7 +842,7 @@ pub(super) async fn restore(
                 .await?;
             }
             if change_release {
-                r.stage = "release-handoff".into();
+                r.stage = Stage::ReleaseHandoff;
                 record(&r)?;
                 let source = r
                     .components
@@ -907,7 +861,7 @@ pub(super) async fn restore(
                 .await?;
                 return Ok(());
             }
-            r.stage = "restore-activating".into();
+            r.stage = Stage::RestoreActivating;
             record(&r)?;
             Ok::<_, crate::docker::Failure>(())
         }
@@ -919,15 +873,15 @@ pub(super) async fn restore(
                 }
                 // External work can resume after this boundary. Do not copy old state over running components.
                 if restart(&r.components).await.is_ok() {
-                    r.stage = "restored".into();
+                    r.stage = Stage::Restored;
                 } else {
-                    r.stage = "restore-activating".into();
+                    r.stage = Stage::RestoreActivating;
                     r.error = Some("State restored; component restart needs recovery".into());
                 }
             }
             Err(e) => {
                 if change_release && product::recovery_stage(&restore_id).is_some() {
-                    r.stage = "release-handoff".into();
+                    r.stage = Stage::ReleaseHandoff;
                     r.error = Some("State restored; resume deployment recovery in Server updates or through the private controller API".into());
                     let _ = record(&r);
                     return;
@@ -936,7 +890,7 @@ pub(super) async fn restore(
                 if let Err(error) = rollback_original(&d, &mut r, crossed && captured).await {
                     r.error = Some(error.1.to_string());
                     if r.rollback_phase != Some(RollbackPhase::Activating) {
-                        r.stage = "recovery-required".into();
+                        r.stage = Stage::RecoveryRequired;
                     }
                 }
             }
@@ -953,10 +907,7 @@ pub(super) async fn restore(
 /// credentials in plaintext. Once an operation is final, only its journal and its
 /// archive remain; interrupted and recovery-required work keeps them.
 fn discard_plaintext(r: &Record) -> Result<()> {
-    if !matches!(
-        r.stage.as_str(),
-        "complete" | "failed" | "restored" | "restore-failed"
-    ) {
+    if !r.stage.finished() {
         return Ok(());
     }
     id(&r.id)?;
@@ -986,82 +937,40 @@ async fn remove_interrupted_workers(d: &Deployment, r: &Record) -> Result<()> {
 }
 /// Whether a backup or restore still has recovery work that refers to its containers.
 pub(super) fn interrupted() -> Result<bool> {
-    if !root().exists() {
-        return Ok(false);
-    }
-    for entry in std::fs::read_dir(root()).map_err(|_| unavailable())? {
-        let journal = entry
-            .map_err(|_| unavailable())?
-            .path()
-            .join("operation.json");
-        if journal.is_file() {
-            let r: Record = persisted(store::read(&journal))?;
-            if !matches!(
-                r.stage.as_str(),
-                "complete" | "failed" | "restored" | "restore-failed" | "imported"
-            ) {
-                return Ok(true);
-            }
-        }
-    }
-    Ok(false)
+    Ok(journal::all::<Record>()?
+        .iter()
+        .any(|r| !r.stage.finished()))
 }
 pub(super) async fn recover_interrupted() -> Result<()> {
-    if !root().exists() {
-        return Ok(());
-    }
-    for entry in std::fs::read_dir(root()).map_err(|_| unavailable())? {
-        let journal = entry
-            .map_err(|_| unavailable())?
-            .path()
-            .join("operation.json");
-        if !journal.exists() {
-            continue;
-        }
+    let keys = journal::keys::<Record>()?;
+    for key in &keys {
         // One operation never keeps the controller from starting: its journal says why it
         // stopped, and the next start tries again.
-        if let Err(error) = recover_operation(&journal).await {
-            eprintln!(
-                "Backup recovery of {} stopped: {}",
-                journal.display(),
-                error.1
-            );
-            if let Ok(mut r) = persisted(store::read::<Record>(&journal)) {
+        if let Err(error) = recover_operation(key).await {
+            eprintln!("Backup recovery of {key} stopped: {}", error.1);
+            if let Ok(mut r) = journal::read::<Record>(key) {
                 r.error = Some(error.1.to_string());
                 let _ = record(&r);
             }
         }
     }
     // Includes operations that finished before a crash interrupted their cleanup.
-    for entry in std::fs::read_dir(root()).map_err(|_| unavailable())? {
-        let journal = entry
-            .map_err(|_| unavailable())?
-            .path()
-            .join("operation.json");
-        if journal.is_file()
-            && let Err(error) =
-                persisted(store::read::<Record>(&journal)).and_then(|r| discard_plaintext(&r))
-        {
-            eprintln!(
-                "Backup cleanup of {} failed: {}",
-                journal.display(),
-                error.1
-            );
+    for key in &keys {
+        if let Err(error) = journal::read(key).and_then(|r| discard_plaintext(&r)) {
+            eprintln!("Backup cleanup of {key} failed: {}", error.1);
         }
     }
     Ok(())
 }
-async fn recover_operation(journal: &FsPath) -> Result<()> {
-    let mut r: Record = persisted(store::read(journal))?;
-    validate_record(&r)?;
-    if r.stage == "release-handoff" {
+async fn recover_operation(key: &str) -> Result<()> {
+    let mut r: Record = journal::read(key)?;
+    if r.stage == Stage::ReleaseHandoff {
         match r
             .release_restore
             .as_deref()
             .and_then(product::recovery_stage)
-            .as_deref()
         {
-            Some("restored") => {
+            Some(ServerUpdateStage::Restored) => {
                 let d = bootstrap().await?;
                 let server = r
                     .components
@@ -1074,49 +983,36 @@ async fn recover_operation(journal: &FsPath) -> Result<()> {
                     record(&r)?;
                     return Ok(());
                 }
-                r.stage = "restored".into();
+                r.stage = Stage::Restored;
                 r.error = None;
                 record(&r)?;
                 return Ok(());
             }
             Some(_) => return Ok(()),
             None => {
-                r.stage = "restoring".into();
+                r.stage = Stage::Restoring;
                 record(&r)?;
             }
         }
     }
-    if !matches!(
-        r.stage.as_str(),
-        "queued"
-            | "quiescing"
-            | "snapshotting"
-            | "encrypting"
-            | "archiving"
-            | "restore-queued"
-            | "restoring"
-            | "restore-activating"
-            | "rollback-activating"
-            | "rollback-copying"
-            | "recovery-required"
-    ) {
+    if !r.stage.working() && r.stage != Stage::RecoveryRequired {
         return Ok(());
     }
     id(&r.id)?;
     if r.recovery.is_none()
         || matches!(
-            r.stage.as_str(),
-            "restore-activating" | "rollback-activating"
+            r.stage,
+            Stage::RestoreActivating | Stage::RollbackActivating
         )
     {
-        let terminal = if r.stage == "restore-activating" {
-            "restored"
+        let terminal = if r.stage == Stage::RestoreActivating {
+            Stage::Restored
         } else {
             failure_stage(&r)
         };
-        if terminal != "restored" {
+        if terminal != Stage::Restored {
             r.rollback_phase = Some(RollbackPhase::Activating);
-            r.stage = "rollback-activating".into();
+            r.stage = Stage::RollbackActivating;
         }
         record(&r)?;
         let cleanup = async {
@@ -1127,7 +1023,7 @@ async fn recover_operation(journal: &FsPath) -> Result<()> {
         let restarting = restart(&r.components).await;
         match cleanup.and(restarting) {
             Ok(()) => {
-                r.stage = terminal.into();
+                r.stage = terminal;
                 r.error = Some(
                     "Controller interrupted the operation; component startup recovered".into(),
                 );
@@ -1150,8 +1046,8 @@ async fn recover_operation(journal: &FsPath) -> Result<()> {
     remove_interrupted_workers(&d, &r).await?;
     let terminal = failure_stage(&r);
     let copy = matches!(
-        r.stage.as_str(),
-        "restoring" | "recovery-required" | "rollback-copying"
+        r.stage,
+        Stage::Restoring | Stage::RecoveryRequired | Stage::RollbackCopying
     );
     if let Err(error) = rollback_original(&d, &mut r, copy).await {
         if r.rollback_phase != Some(RollbackPhase::Activating) {
@@ -1161,7 +1057,7 @@ async fn recover_operation(journal: &FsPath) -> Result<()> {
         record(&r)?;
         return Ok(());
     }
-    r.stage = terminal.into();
+    r.stage = terminal;
     r.error = Some("Controller interrupted the operation; component startup recovered".into());
     record(&r)?;
     Ok(())

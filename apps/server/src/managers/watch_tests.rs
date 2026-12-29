@@ -77,7 +77,10 @@ async fn announces_only_changes_the_services_page_shows() {
 
     state.managers.docker.lock().unwrap().insert(
         "stack".to_owned(),
-        json!({"__error":["dependency_unavailable","Controller unavailable"]}),
+        crate::controller::scripted::refusal(
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            "Controller unavailable",
+        ),
     );
     check(&state, &mut seen).await.unwrap();
     assert_eq!(

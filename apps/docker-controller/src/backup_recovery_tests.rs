@@ -72,7 +72,7 @@ async fn startup_recovers_early_restore_failure_and_accepts_the_same_archive() {
                 fixture.fault(fault);
                 assert!(rollback_original(&d, &mut r, false).await.is_err());
                 let interrupted: Record = store::read(&work(&key).join("operation.json")).unwrap();
-                assert_eq!(interrupted.stage, "rollback-activating");
+                assert_eq!(interrupted.stage, Stage::RollbackActivating);
                 assert!(!interrupted.recovery_ready);
                 if fixture.running("original") {
                     std::fs::write(fixture.root().join("appdata/marker"), "new-production-data")
@@ -80,7 +80,7 @@ async fn startup_recovers_early_restore_failure_and_accepts_the_same_archive() {
                 }
                 recover_interrupted().await.unwrap();
                 let recovered: Record = store::read(&work(&key).join("operation.json")).unwrap();
-                assert_eq!(recovered.stage, "restore-failed");
+                assert_eq!(recovered.stage, Stage::RestoreFailed);
                 assert_eq!(fixture.copies(), 0);
                 if fault == Fault::StartReply("original") {
                     assert_eq!(
@@ -104,7 +104,7 @@ async fn startup_recovers_early_restore_failure_and_accepts_the_same_archive() {
                     loop {
                         let retried: Record =
                             store::read(&work(&key).join("operation.json")).unwrap();
-                        if retried.stage == "restored" {
+                        if retried.stage == Stage::Restored {
                             break;
                         }
                         assert!(
@@ -221,7 +221,7 @@ async fn startup_never_overwrites_a_resumed_component_or_stops_on_recovery() {
             assert!(refused.error.as_deref().unwrap().contains("resumed"));
             recover_interrupted().await.unwrap();
             let settled: Record = store::read(&work(&key).join("operation.json")).unwrap();
-            assert_eq!(settled.stage, "restore-failed");
+            assert_eq!(settled.stage, Stage::RestoreFailed);
             assert_eq!(fixture.copies(), 0);
             assert_eq!(
                 std::fs::read_to_string(fixture.root().join("appdata/marker")).unwrap(),
@@ -243,7 +243,7 @@ async fn automatic_rotation_spares_manual_imported_and_unfinished_backups() {
                 let r: Record = serde_json::from_value(json!({"id":format!("00000000-0000-0000-0000-{n:012}"),"stage":stage,"created_at":n,"error":null,"components":[],"automatic":automatic,"format":format})).unwrap();
                 private_dir(&work(&r.id)).unwrap();
                 record(&r).unwrap();
-                if archived(stage) {
+                if Stage::from(stage).archived() {
                     std::fs::write(archive_path(&r.id, r.format), "archive").unwrap();
                 }
                 r
@@ -307,7 +307,7 @@ async fn deleting_removes_finished_and_imported_archives_but_never_unfinished_on
             let imported = "00000000-0000-0000-0000-000000000099";
             std::fs::write(archive_root().join(format!("{imported}.age")), "archive").unwrap();
             let held = runtime.0.try_lock_owned().unwrap();
-            assert_eq!(delete(&manual).await.unwrap_err().0, StatusCode::CONFLICT);
+            assert_eq!(delete(&manual).await.unwrap_err().0, StatusCode::LOCKED);
             drop(held);
             for key in [manual.as_str(), &failed, imported] {
                 assert_eq!(delete(key).await.unwrap().0["deleted"], true);
@@ -419,7 +419,7 @@ async fn backups_leave_held_services_running_and_restore_every_owned_service_by_
                         loop {
                             let r: Record =
                                 store::read(&work(&key).join("operation.json")).unwrap();
-                            if r.stage == stage {
+                            if r.stage.as_str() == stage {
                                 return r;
                             }
                             assert!(r.error.is_none(), "{}: {:?}", r.stage, r.error);
@@ -588,7 +588,7 @@ async fn encrypted_and_plaintext_archives_restore_side_by_side() {
                 tokio::time::timeout(std::time::Duration::from_secs(15), async {
                     loop {
                         let r: Record = store::read(&work(&key).join("operation.json")).unwrap();
-                        if r.stage == stage {
+                        if r.stage.as_str() == stage {
                             return r;
                         }
                         assert!(r.error.is_none(), "{}: {:?}", r.stage, r.error);

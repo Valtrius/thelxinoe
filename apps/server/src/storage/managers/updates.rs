@@ -34,7 +34,7 @@ pub(super) async fn enqueue(
 ) -> anyhow::Result<bool> {
     db.write("managers.updates.enqueue", move|db|{let tx=db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         // Any unfinished attempt owns the service, whatever stage its controller reports.
-        let available=tx.query_row(&format!("SELECT EXISTS(SELECT 1 FROM stack_provisions WHERE id=?1 AND state='complete' AND hold IS NULL AND (service_id IS NOT NULL OR kind='recyclarr')) AND NOT EXISTS(SELECT 1 FROM service_updates WHERE service_id=?1 AND state NOT IN ({}))",thelxinoe_core::service_update::sql(thelxinoe_core::service_update::FINISHED)),[&service],|r|r.get::<_,bool>(0))?;
+        let available=tx.query_row(&format!("SELECT EXISTS(SELECT 1 FROM stack_provisions WHERE id=?1 AND state='complete' AND hold IS NULL AND (service_id IS NOT NULL OR kind='recyclarr')) AND NOT EXISTS(SELECT 1 FROM service_updates WHERE service_id=?1 AND state NOT IN ({}))",ServiceUpdateStage::sql(ServiceUpdateStage::finished)),[&service],|r|r.get::<_,bool>(0))?;
         if !available{return Ok(false);}
         tx.execute("INSERT INTO service_updates(id,service_id,actor_id,state,created_at,updated_at,automatic,candidate) VALUES (?1,?2,?3,'queued',?4,?4,?5,(SELECT candidate FROM service_update_policy WHERE service_id=?2))",params![key,service,actor,now(),actor.is_none()])?;
         thelxinoe_jobs::enqueue_in(&tx,"service.update",&key,&json!({"id":key,"action":"preflight","actor_id":actor,"automatic":actor.is_none()}),0)?;
@@ -105,9 +105,27 @@ pub(super) async fn run_job_read_service_updates(
     db.read("managers.updates.run_job_read_service_updates", move|db|Ok(db.query_row("SELECT u.automatic,u.service_id,p.policy,p.window_start,p.window_end,u.state FROM service_updates u LEFT JOIN service_update_policy p ON p.service_id=u.service_id WHERE u.id=?1",[lookup],|r|Ok((r.get::<_,bool>(0)?,r.get::<_,String>(1)?,r.get::<_,Option<String>>(2)?,r.get::<_,Option<u32>>(3)?,r.get::<_,Option<u32>>(4)?,r.get::<_,String>(5)?)))?)).await
 }
 
-pub(super) async fn run_job_write_jobs(job_id: String, db: &Database) -> anyhow::Result<()> {
-    db.write("managers.updates.run_job_write_jobs", move |db| {
-        thelxinoe_jobs::retry(db, &job_id, 60)?;
+/// Tries the job again in a minute and shows why. An attempt nobody accepted goes back to the
+/// queue of its `action`; any other keeps its stage.
+pub(super) async fn postpone(
+    job_id: String,
+    key: String,
+    reason: String,
+    action: Option<&str>,
+    db: &Database,
+) -> anyhow::Result<()> {
+    let queue = action.map(|action| match action {
+        "preflight" => "queued".to_owned(),
+        action => format!("queued-{action}"),
+    });
+    db.write("managers.updates.postpone", move |db| {
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        thelxinoe_jobs::retry(&tx, &job_id, 60)?;
+        tx.execute(
+            "UPDATE service_updates SET state=COALESCE(?1,state),error=?2,updated_at=?3 WHERE id=?4",
+            params![queue, reason, now(), key],
+        )?;
+        tx.commit()?;
         Ok(())
     })
     .await
@@ -209,7 +227,7 @@ pub(super) async fn discovered_candidates(
     db: &Database,
 ) -> anyhow::Result<Vec<DiscoveredCandidate>> {
     db.read("managers.updates.discovered_candidates", |db| {
-        Ok(db.prepare("SELECT p.service_id,p.policy,p.window_start,p.window_end,p.candidate,b.id,b.updated_at FROM service_update_policy p JOIN stack_provisions s ON s.id=p.service_id LEFT JOIN service_updates b ON b.id=(SELECT u.id FROM service_updates u WHERE u.service_id=p.service_id AND u.automatic=1 AND u.candidate=p.candidate AND u.state='blocked' ORDER BY u.updated_at DESC,u.rowid DESC LIMIT 1) WHERE s.state='complete' AND s.hold IS NULL AND p.candidate IS NOT NULL AND p.error IS NULL AND NOT EXISTS(SELECT 1 FROM service_updates u WHERE u.service_id=p.service_id AND (u.state NOT IN ('committed','rolled-back','blocked','runtime-failure') OR (u.automatic=1 AND u.candidate=p.candidate AND u.state IN ('rolled-back','runtime-failure'))))")?
+        Ok(db.prepare(&format!("SELECT p.service_id,p.policy,p.window_start,p.window_end,p.candidate,b.id,b.updated_at FROM service_update_policy p JOIN stack_provisions s ON s.id=p.service_id LEFT JOIN service_updates b ON b.id=(SELECT u.id FROM service_updates u WHERE u.service_id=p.service_id AND u.automatic=1 AND u.candidate=p.candidate AND u.state='blocked' ORDER BY u.updated_at DESC,u.rowid DESC LIMIT 1) WHERE s.state='complete' AND s.hold IS NULL AND p.candidate IS NOT NULL AND p.error IS NULL AND NOT EXISTS(SELECT 1 FROM service_updates u WHERE u.service_id=p.service_id AND (u.state NOT IN ({}) OR (u.automatic=1 AND u.candidate=p.candidate AND u.state IN ('rolled-back','runtime-failure'))))",ServiceUpdateStage::sql(ServiceUpdateStage::finished)))?
             .query_map([], |row| Ok(DiscoveredCandidate {
                 service_id: row.get(0)?, policy: row.get(1)?, window_start: row.get(2)?, window_end: row.get(3)?, image: row.get(4)?,
                 blocked: row.get::<_, Option<String>>(5)?.zip(row.get::<_, Option<i64>>(6)?),

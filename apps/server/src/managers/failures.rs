@@ -33,14 +33,6 @@ pub(super) fn container_missing() -> ApiError {
         "The selected container no longer exists".into(),
     )
 }
-pub(super) fn controller_unreachable() -> ApiError {
-    ApiError(
-        StatusCode::CONFLICT,
-        "dependency_unavailable",
-        "Thelxinoe can't reach its Docker controller; check that the controller container is running"
-            .into(),
-    )
-}
 /// A connection that is otherwise valid, but cannot be verified until its container runs.
 pub(super) fn stopped(name: &str) -> ApiError {
     ApiError(

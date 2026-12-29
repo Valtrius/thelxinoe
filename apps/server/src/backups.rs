@@ -17,7 +17,7 @@ use axum::{
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use thelxinoe_core::{Capability, now};
+use thelxinoe_core::{Capability, now, operations::BackupStage};
 
 #[cfg(test)]
 #[path = "backups_tests.rs"]
@@ -88,7 +88,7 @@ async fn ready(state: &AppState) -> Result<bool> {
 }
 async fn list(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Value>> {
     security::require(&state, &headers, Capability::ManageServer).await?;
-    let mut value = crate::managers::controller_request(&state, "/backups", None).await?;
+    let mut value = crate::controller::read(&state, "/backups").await?;
     if storage::observe_controller(&state.db, Some(value.clone())).await? {
         state.notify_attention();
     }
@@ -187,8 +187,7 @@ async fn remove(
     if uuid::Uuid::parse_str(&key).is_err() {
         return Err(ApiError::bad("Invalid backup ID"));
     }
-    crate::managers::controller_request(&state, &format!("/backups/{key}/delete"), Some(json!({})))
-        .await?;
+    crate::controller::send(&state, &format!("/backups/{key}/delete"), json!({})).await?;
     storage::audit(&state.db, Some(p.user.id), "backup.delete").await?;
     Ok(Json(json!({"deleted":true})))
 }
@@ -243,7 +242,7 @@ async fn backup_command(
         "backup.create"
     };
     storage::audit(&state.db, Some(p.user.id), action).await?;
-    let result = crate::managers::controller_request(&state, &path, Some(body)).await?;
+    let result = crate::controller::send(&state, &path, body).await?;
     if let Some(id) = result["id"].as_str() {
         storage::accepted(&state.db, id.into(), restore.is_some()).await?;
         state.notify_attention();
@@ -254,10 +253,10 @@ async fn backup_command(
 pub(crate) async fn observe(state: &AppState) -> anyhow::Result<()> {
     let result = tokio::time::timeout(
         std::time::Duration::from_secs(5),
-        crate::managers::controller_request(state, "/backups", None),
+        crate::controller::read(state, "/backups"),
     )
     .await;
-    let observed = result.ok().and_then(Result::ok);
+    let observed = result.ok().and_then(|reply| reply.ok());
     if storage::observe_controller(&state.db, observed).await? {
         state.notify_attention();
     }
@@ -325,7 +324,7 @@ async fn tick(state: &AppState) -> Result<()> {
     Ok(())
 }
 async fn advance(state: &AppState, run: &mut Run, open: bool) -> Result<()> {
-    let observed = crate::managers::controller_request(state, "/backups", None).await;
+    let observed = crate::controller::read(state, "/backups").await;
     if let Some(item) = observed.as_ref().ok().and_then(|value| {
         value["items"]
             .as_array()
@@ -333,10 +332,9 @@ async fn advance(state: &AppState, run: &mut Run, open: bool) -> Result<()> {
             .flatten()
             .find(|item| item["id"] == run.id.as_str())
     }) {
-        let stage = item["stage"].as_str().unwrap_or("");
-        run.state = match stage {
-            "queued" | "quiescing" | "snapshotting" | "encrypting" | "archiving" => "running",
-            "failed" | "rollback-activating" => "failed",
+        run.state = match BackupStage::from(item["stage"].as_str().unwrap_or("")) {
+            stage if stage.creating() => "running",
+            BackupStage::Failed | BackupStage::RollbackActivating => "failed",
             _ => "complete",
         }
         .into();
@@ -388,19 +386,17 @@ async fn advance(state: &AppState, run: &mut Run, open: bool) -> Result<()> {
     }
     // Persist the identity first: the controller stops this server shortly after accepting.
     storage::save_run(&state.db, run.clone()).await?;
-    match crate::managers::controller_request(state, "/backups", Some(body)).await {
+    match crate::controller::send(state, "/backups", body).await {
         Ok(_) => {
             run.state = "running".into();
             storage::accepted(&state.db, run.id.clone(), false).await?;
             storage::audit(&state.db, None, "backup.create").await?;
         }
         // Contention and an unavailable controller retry with the same ID.
-        Err(e)
-            if e.1 == "dependency_unavailable"
-                || e.2.contains("Another Docker operation is active") => {}
+        Err(e) if e.unsettled() => {}
         Err(e) => {
             run.state = "failed".into();
-            run.error = Some(e.2);
+            run.error = Some(e.message);
         }
     }
     Ok(())

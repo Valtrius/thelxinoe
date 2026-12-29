@@ -3,15 +3,17 @@
 //! Each irreversible transition is journaled before it happens. After the production
 //! boundary, recovery runs one operation-bound command at a time, journaled phase by phase,
 //! so a lost reply or a restart continues that exact command instead of choosing again.
+use super::journal::{self, Journal};
 use super::*;
 use crate::transfer_plan as plan;
 use reqwest::Method;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
+use thelxinoe_core::operations::TransferStage as Stage;
 
 fn directory(key: &str) -> PathBuf {
-    store::root().join("transfers").join(key)
+    journal::directory::<Transfer>(key)
 }
 fn host(d: &Deployment, key: &str, leaf: &str) -> String {
     format!("{}/transfers/{key}/{leaf}", d.appdata_source)
@@ -19,17 +21,6 @@ fn host(d: &Deployment, key: &str, leaf: &str) -> String {
 /// A request made against evidence that changed since; it is refused before any effect.
 fn stale(message: impl Into<std::borrow::Cow<'static, str>>) -> crate::docker::Failure {
     (StatusCode::PRECONDITION_FAILED, message.into())
-}
-/// Another operation holds the service; the caller observes again rather than failing.
-fn busy() -> crate::docker::Failure {
-    (
-        StatusCode::LOCKED,
-        "This service has another active operation".into(),
-    )
-}
-/// Outcomes that end a transfer; nothing remains to recover after them.
-fn terminal(stage: &str) -> bool {
-    matches!(stage, "complete" | "returned" | "cancelled")
 }
 /// Supplementary single files are copied into a folder under this name and mounted from there.
 const SUPPLEMENTARY_FILE: &str = "file";
@@ -91,7 +82,7 @@ pub(super) struct Transfer {
     pub id: String,
     pub kind: String,
     pub review: Review,
-    pub stage: String,
+    pub stage: Stage,
     pub error: Option<String>,
     source_running: bool,
     restart_disabled: bool,
@@ -128,7 +119,7 @@ pub(super) struct Transfer {
 impl Transfer {
     /// Completion is final: nothing moves a transfer out of `complete`.
     fn completed(&self) -> bool {
-        self.stage == "complete"
+        self.stage == Stage::Complete
     }
 }
 
@@ -140,7 +131,7 @@ pub(super) struct Command {
     action: String,
     approval: Value,
     /// The stage the transfer was in when the command was accepted.
-    from: String,
+    from: Stage,
     phase: String,
     /// `running`, `applied` or `failed`.
     state: String,
@@ -154,7 +145,7 @@ impl Command {
     /// Where a command that stopped with an error leaves the transfer. Before any
     /// irreversible step it returns to where it started. A discarded replacement needs a
     /// new decision. A return already under way has no alternative and only resumes.
-    fn failure_stage(&self) -> Option<String> {
+    fn failure_stage(&self) -> Option<Stage> {
         let irreversible = match self.action.as_str() {
             "return_original" => matches!(
                 self.phase.as_str(),
@@ -168,27 +159,27 @@ impl Command {
         };
         match (irreversible, self.action.as_str()) {
             (false, _) => Some(self.from.clone()),
-            (true, "restore_snapshot") => Some("recovery-required".into()),
+            (true, "restore_snapshot") => Some(Stage::RecoveryRequired),
             _ => None,
         }
     }
 }
 
-fn read(key: &str) -> Result<Transfer> {
-    id(key)?;
-    let path = directory(key).join("transfer.json");
-    if !path.exists() {
-        return Err((StatusCode::NOT_FOUND, "Transfer not found".into()));
+impl Journal for Transfer {
+    const NAME: &'static str = "Transfer";
+    const DIRECTORY: &'static str = "transfers";
+    const FILE: &'static str = "transfer.json";
+    const SECRET: Option<&'static str> = Some("transfer");
+    fn id(&self) -> &str {
+        &self.id
     }
-    persisted(store::read_secret(&path, &format!("transfer:{key}")))
+}
+fn read(key: &str) -> Result<Transfer> {
+    journal::read(key)
 }
 fn write(t: &mut Transfer) -> Result<()> {
     t.updated_at = thelxinoe_core::now();
-    persisted(store::write_secret(
-        &directory(&t.id).join("transfer.json"),
-        &format!("transfer:{}", t.id),
-        t,
-    ))
+    journal::write(t)
 }
 fn read_review(key: &str) -> Result<Review> {
     id(key)?;
@@ -201,22 +192,9 @@ fn read_review(key: &str) -> Result<Review> {
 
 /// Unfinished transfers reserve their service kind.
 pub(super) fn active_kind(kind: &str) -> Result<bool> {
-    let root = store::root().join("transfers");
-    if !root.is_dir() {
-        return Ok(false);
-    }
-    for entry in std::fs::read_dir(root).map_err(|_| unavailable())? {
-        let name = entry.map_err(|_| unavailable())?.file_name();
-        let key = name.to_string_lossy();
-        if !directory(&key).join("transfer.json").exists() {
-            continue;
-        }
-        let t = read(&key)?;
-        if t.kind == kind && !terminal(&t.stage) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    Ok(journal::all::<Transfer>()?
+        .iter()
+        .any(|t| t.kind == kind && !t.stage.finished()))
 }
 
 fn public_review(r: &Review) -> Value {
@@ -1078,17 +1056,14 @@ pub(super) async fn start(
         }
         Ok(Json(status(t, active)))
     };
-    if directory(&key).join("transfer.json").exists() {
+    if journal::exists::<Transfer>(&key) {
         let t = read(&key)?;
         return journaled(&t, runtime.0.try_service(&t.kind).is_err());
     }
-    let guard = runtime
-        .0
-        .try_service(&read_review(&key)?.kind)
-        .map_err(|_| busy())?;
+    let guard = runtime.service(&read_review(&key)?.kind)?;
     // Only the service holder writes the journal. A cancel may have removed the review, or
     // another start written the journal, before this start took the service.
-    if directory(&key).join("transfer.json").exists() {
+    if journal::exists::<Transfer>(&key) {
         return journaled(&read(&key)?, false);
     }
     let reviewed = read_review(&key)?;
@@ -1144,7 +1119,7 @@ pub(super) async fn start(
         kind: reviewed.kind.clone(),
         source_running: current.original["State"]["Running"] == true,
         review: reviewed,
-        stage: "approved".into(),
+        stage: Stage::Approved,
         error: None,
         restart_disabled: false,
         snapshot: None,
@@ -1181,35 +1156,21 @@ pub(super) async fn resume(
     State(runtime): State<Runtime>,
     Path(key): Path<String>,
 ) -> Result<Json<Value>> {
-    let resumable = |t: &Transfer| {
-        matches!(
-            t.stage.as_str(),
-            "approved"
-                | "stopping"
-                | "copying"
-                | "validating"
-                | "building"
-                | "creating"
-                | "activating"
-                | "recovering"
-                | "restoring"
-        )
-    };
     let probe = read(&key)?;
     let Ok(guard) = runtime.0.try_service(&probe.kind) else {
         return Ok(Json(status(&probe, true)));
     };
     let mut t = read(&key)?;
-    if !resumable(&t) {
+    if !t.stage.resumable() {
         return Ok(Json(status(&t, false)));
     }
     let d = bootstrap().await?;
     let result = status(&t, true);
     crate::recovery::spawn(async move {
         let _guard = guard;
-        match t.stage.as_str() {
-            "recovering" => run_command(&d, &mut t).await,
-            "restoring" => restore_automatically(&d, &mut t).await,
+        match t.stage {
+            Stage::Recovering => run_command(&d, &mut t).await,
+            Stage::Restoring => restore_automatically(&d, &mut t).await,
             _ => run(&d, &mut t).await,
         }
     });
@@ -1221,13 +1182,13 @@ async fn run(d: &Deployment, t: &mut Transfer) {
         t.error = Some(error.1.to_string());
         t.worker = None;
         if t.boundary_at.is_some() {
-            t.stage = "recovery-required".into();
+            t.stage = Stage::RecoveryRequired;
             return record(t);
         }
         // Before the production boundary the original returns automatically when safe. The
         // restore is journaled first, so a restart finishes it instead of resuming the
         // transfer that just failed.
-        t.stage = "restoring".into();
+        t.stage = Stage::Restoring;
         record(t);
         restore_automatically(d, t).await;
     }
@@ -1236,9 +1197,9 @@ async fn run(d: &Deployment, t: &mut Transfer) {
 /// Give the original back after a failure before the boundary; `t.error` says what failed.
 async fn restore_automatically(d: &Deployment, t: &mut Transfer) {
     match restore_original(d, t).await {
-        Ok(()) => t.stage = "returned".into(),
+        Ok(()) => t.stage = Stage::Returned,
         Err(restore) => {
-            t.stage = "failed".into();
+            t.stage = Stage::Failed;
             t.error = Some(format!(
                 "{}; restoring the original also failed: {}",
                 t.error.as_deref().unwrap_or("The transfer failed"),
@@ -1247,7 +1208,7 @@ async fn restore_automatically(d: &Deployment, t: &mut Transfer) {
         }
     }
     record(t);
-    if t.stage == "returned" {
+    if t.stage == Stage::Returned {
         discard_snapshot(d, t).await;
     }
 }
@@ -1260,7 +1221,7 @@ fn record(t: &mut Transfer) {
 }
 
 async fn execute(d: &Deployment, t: &mut Transfer) -> Result<()> {
-    if t.stage == "approved" {
+    if t.stage == Stage::Approved {
         let original = source(t).await?;
         if original["State"]["Running"] == true {
             t.source_running = true;
@@ -1273,10 +1234,10 @@ async fn execute(d: &Deployment, t: &mut Transfer) -> Result<()> {
         )
         .await?;
         t.restart_disabled = true;
-        t.stage = "stopping".into();
+        t.stage = Stage::Stopping;
         write(t)?;
     }
-    if t.stage == "stopping" {
+    if t.stage == Stage::Stopping {
         let original = source(t).await?;
         if original["State"]["Running"] == true || original["State"]["Paused"] == true {
             request(
@@ -1290,37 +1251,37 @@ async fn execute(d: &Deployment, t: &mut Transfer) -> Result<()> {
         if stopped["State"]["Running"] != false {
             return Err(conflict("The original did not stop; nothing was copied"));
         }
-        t.stage = "copying".into();
+        t.stage = Stage::Copying;
         write(t)?;
     }
-    if t.stage == "copying" {
+    if t.stage == Stage::Copying {
         snapshot(d, t).await?;
-        t.stage = "validating".into();
+        t.stage = Stage::Validating;
         write(t)?;
     }
-    if t.stage == "validating" {
+    if t.stage == Stage::Validating {
         validate(d, t).await?;
-        t.stage = "building".into();
+        t.stage = Stage::Building;
         write(t)?;
     }
-    if t.stage == "building" {
+    if t.stage == Stage::Building {
         build(d, t).await?;
-        t.stage = "creating".into();
+        t.stage = Stage::Creating;
         write(t)?;
     }
-    if t.stage == "creating" {
+    if t.stage == Stage::Creating {
         // Validation can take minutes; anything may have started the original meanwhile.
         original_quiet(t).await?;
         create(d, t).await?;
         // The production boundary is durable before the replacement may reach peers or media.
         cross_boundary(t);
-        t.stage = "activating".into();
+        t.stage = Stage::Activating;
         write(t)?;
     }
-    if t.stage == "activating" {
+    if t.stage == Stage::Activating {
         activate(d, t).await?;
         t.activated = true;
-        t.stage = "activated".into();
+        t.stage = Stage::Activated;
         t.worker = None;
         write(t)?;
     }
@@ -2374,7 +2335,7 @@ pub(super) async fn commit(
     let probe = read(&key)?;
     let _guard = runtime.0.service(&probe.kind).await;
     let mut t = read(&key)?;
-    if terminal(&t.stage) || t.stage == "recovering" {
+    if t.stage.finished() || t.stage == Stage::Recovering {
         return Err(conflict(
             "This transfer can't commit a replacement in its current stage",
         ));
@@ -2384,8 +2345,8 @@ pub(super) async fn commit(
     }
     if !t.committed {
         t.committed = true;
-        if t.stage == "activated" {
-            t.stage = "committed".into();
+        if t.stage == Stage::Activated {
+            t.stage = Stage::Committed;
         }
         write(&mut t)?;
     }
@@ -2404,7 +2365,7 @@ pub(super) async fn complete(
     if t.completed() {
         return Ok(Json(status(&t, false)));
     }
-    if terminal(&t.stage) || t.stage == "recovering" {
+    if t.stage.finished() || t.stage == Stage::Recovering {
         return Err(conflict(
             "This transfer can't complete in its current stage",
         ));
@@ -2421,7 +2382,7 @@ pub(super) async fn complete(
     s.hold = None;
     s.phase = "active".into();
     save(&s)?;
-    t.stage = "complete".into();
+    t.stage = Stage::Complete;
     t.recovery = Value::Null;
     write(&mut t)?;
     discard_snapshot(&d, &t).await;
@@ -2435,7 +2396,7 @@ pub(super) async fn cancel(
     Path(key): Path<String>,
 ) -> Result<Json<Value>> {
     id(&key)?;
-    let kind = if directory(&key).join("transfer.json").exists() {
+    let kind = if journal::exists::<Transfer>(&key) {
         read(&key)?.kind
     } else {
         read_review(&key)?.kind
@@ -2443,21 +2404,21 @@ pub(super) async fn cancel(
     let _guard = runtime.0.try_service(&kind).map_err(|_| {
         conflict("The transfer is running; it can be cancelled only before the original changes")
     })?;
-    if !directory(&key).join("transfer.json").exists() {
+    if !journal::exists::<Transfer>(&key) {
         read_review(&key)?;
         persisted(std::fs::remove_dir_all(directory(&key)).map_err(Into::into))?;
         return Ok(Json(json!({"id":key,"stage":"cancelled"})));
     }
     let mut t = read(&key)?;
-    if t.stage == "cancelled" {
+    if t.stage == Stage::Cancelled {
         return Ok(Json(status(&t, false)));
     }
-    if t.stage != "approved" || t.restart_disabled {
+    if t.stage != Stage::Approved || t.restart_disabled {
         return Err(conflict(
             "The original already changed; use Restore original or recovery instead",
         ));
     }
-    t.stage = "cancelled".into();
+    t.stage = Stage::Cancelled;
     write(&mut t)?;
     Ok(Json(status(&t, false)))
 }
@@ -2468,19 +2429,19 @@ pub(super) async fn restore(
     Path(key): Path<String>,
 ) -> Result<Json<Value>> {
     let probe = read(&key)?;
-    let _guard = runtime.0.try_service(&probe.kind).map_err(|_| busy())?;
+    let _guard = runtime.service(&probe.kind)?;
     let d = bootstrap().await?;
     let mut t = read(&key)?;
-    if t.stage == "returned" {
+    if t.stage == Stage::Returned {
         return Ok(Json(status(&t, false)));
     }
-    if t.boundary_at.is_some() || !matches!(t.stage.as_str(), "failed" | "restoring") {
+    if t.boundary_at.is_some() || !matches!(t.stage, Stage::Failed | Stage::Restoring) {
         return Err(conflict(
             "Only a failed transfer before production activation restores automatically",
         ));
     }
     restore_original(&d, &mut t).await?;
-    t.stage = "returned".into();
+    t.stage = Stage::Returned;
     write(&mut t)?;
     discard_snapshot(&d, &t).await;
     Ok(Json(status(&t, false)))
@@ -2494,14 +2455,14 @@ fn plannable(t: &Transfer) -> Result<()> {
             "Recovery plans apply to activated transfers that are not complete",
         ));
     }
-    match t.stage.as_str() {
-        "returned" => Err(conflict(
+    match &t.stage {
+        Stage::Returned => Err(conflict(
             "This transfer already returned to the original; nothing remains to recover",
         )),
-        "recovering" => Err(conflict(
+        Stage::Recovering => Err(conflict(
             "A recovery is already running; it continues from its journal",
         )),
-        stage if terminal(stage) => Err(conflict(
+        stage if stage.finished() => Err(conflict(
             "This transfer already ended; nothing remains to recover",
         )),
         _ => Ok(()),
@@ -2539,7 +2500,7 @@ pub(super) async fn recovery_plan(
     Path(key): Path<String>,
 ) -> Result<Json<Value>> {
     let probe = read(&key)?;
-    let _guard = runtime.0.try_service(&probe.kind).map_err(|_| busy())?;
+    let _guard = runtime.service(&probe.kind)?;
     let d = bootstrap().await?;
     let mut t = read(&key)?;
     plannable(&t)?;
@@ -2644,7 +2605,7 @@ pub(super) async fn recover(
         // A repeated submission after a lost reply: report or continue the same command.
         return resume(State(runtime), Path(key)).await;
     }
-    let guard = runtime.0.try_service(&probe.kind).map_err(|_| busy())?;
+    let guard = runtime.service(&probe.kind)?;
     if !crate::lease::active() {
         return Err(conflict("The controller writer lease is unavailable"));
     }
@@ -2693,7 +2654,7 @@ pub(super) async fn recover(
         started_at: thelxinoe_core::now(),
         finished_at: None,
     });
-    t.stage = "recovering".into();
+    t.stage = Stage::Recovering;
     t.error = None;
     write(&mut t)?;
     let result = status(&t, true);
@@ -2732,7 +2693,7 @@ async fn run_command(d: &Deployment, t: &mut Transfer) {
     }
     t.worker = None;
     record(t);
-    if t.stage == "returned" {
+    if t.stage == Stage::Returned {
         discard_snapshot(d, t).await;
     }
 }
@@ -2757,7 +2718,7 @@ async fn execute_command(d: &Deployment, t: &mut Transfer) -> Result<()> {
         .ok_or_else(unavailable)?;
     match action.as_str() {
         "suspend" => {
-            t.stage = "suspended".into();
+            t.stage = Stage::Suspended;
             Ok(())
         }
         "repair" => repair(d, t).await,
@@ -2787,11 +2748,10 @@ async fn repair(d: &Deployment, t: &mut Transfer) -> Result<()> {
     save(&s)?;
     t.activated = true;
     t.stage = if t.committed {
-        "committed"
+        Stage::Committed
     } else {
-        "activated"
-    }
-    .into();
+        Stage::Activated
+    };
     Ok(())
 }
 
@@ -2855,7 +2815,7 @@ async fn return_original(d: &Deployment, t: &mut Transfer) -> Result<()> {
     if t.source_running && source(t).await?["State"]["Running"] != true {
         updates::start(&original_id(t)?).await?;
     }
-    t.stage = "returned".into();
+    t.stage = Stage::Returned;
     Ok(())
 }
 
@@ -2897,7 +2857,7 @@ async fn restore_snapshot(d: &Deployment, t: &mut Transfer) -> Result<()> {
     }
     activate(d, t).await?;
     t.activated = true;
-    t.stage = "activated".into();
+    t.stage = Stage::Activated;
     Ok(())
 }
 
@@ -3016,22 +2976,10 @@ pub(super) async fn remove_original(
 }
 
 pub(super) async fn list(State(runtime): State<Runtime>) -> Result<Json<Value>> {
-    let root = store::root().join("transfers");
-    let mut items = Vec::new();
-    if root.is_dir() {
-        for entry in std::fs::read_dir(root).map_err(|_| unavailable())? {
-            let key = entry
-                .map_err(|_| unavailable())?
-                .file_name()
-                .to_string_lossy()
-                .into_owned();
-            if directory(&key).join("transfer.json").exists() {
-                let t = read(&key)?;
-                let active = runtime.0.try_service(&t.kind).is_err();
-                items.push(status(&t, active));
-            }
-        }
-    }
+    let items: Vec<Value> = journal::all::<Transfer>()?
+        .iter()
+        .map(|t| status(t, runtime.0.try_service(&t.kind).is_err()))
+        .collect();
     Ok(Json(json!({"items":items})))
 }
 
@@ -3124,8 +3072,8 @@ mod tests {
             ("restore_snapshot", "stopping-replacement"),
         ] {
             assert_eq!(
-                command(action, phase).failure_stage().as_deref(),
-                Some("recovery-required"),
+                command(action, phase).failure_stage(),
+                Some(Stage::RecoveryRequired),
                 "{action} {phase}"
             );
         }
@@ -3137,15 +3085,13 @@ mod tests {
             "activating",
         ] {
             assert_eq!(
-                command("restore_snapshot", phase)
-                    .failure_stage()
-                    .as_deref(),
-                Some("recovery-required")
+                command("restore_snapshot", phase).failure_stage(),
+                Some(Stage::RecoveryRequired)
             );
         }
         let mut from_suspended = command("restore_snapshot", "accepted");
         from_suspended.from = "suspended".into();
-        assert_eq!(from_suspended.failure_stage().as_deref(), Some("suspended"));
+        assert_eq!(from_suspended.failure_stage(), Some(Stage::Suspended));
         // Once the replacement is retired, a return can only continue.
         for phase in ["retiring-replacement", "releasing", "starting-original"] {
             assert_eq!(command("return_original", phase).failure_stage(), None);

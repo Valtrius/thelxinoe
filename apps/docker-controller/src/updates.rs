@@ -1,15 +1,17 @@
 //! Journaled, isolated service updates. Production activation is an explicit one-way boundary.
+use super::journal::{self, Journal, write};
 use super::*;
 use crate::recovery::{RollbackAction, RollbackPhase};
 use reqwest::Method;
 use std::{path::PathBuf, time::Duration};
+use thelxinoe_core::operations::ServiceUpdateStage as Stage;
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Update {
     id: String,
     service: String,
     candidate: String,
-    stage: String,
+    stage: Stage,
     classification: String,
     error: Option<String>,
     old: Managed,
@@ -31,58 +33,33 @@ struct Update {
     #[serde(default)]
     timezone: Option<String>,
 }
-fn path(key: &str) -> PathBuf {
-    store::root().join("updates").join(key)
-}
-fn read(key: &str) -> Result<Update> {
-    id(key)?;
-    let update: Update = persisted(store::read(&path(key).join("update.json")))?;
-    validate_record(&update)?;
-    Ok(update)
-}
-fn validate_record(u: &Update) -> Result<()> {
-    crate::recovery::validate(u.rollback_phase, &u.stage)?;
-    if u.rollback_phase == Some(RollbackPhase::Activating) && u.activation_crossed {
-        return Err(conflict(
-            "Recovery journal mixes replacement activation and original restart",
-        ));
+impl Journal for Update {
+    const NAME: &'static str = "Service update";
+    const DIRECTORY: &'static str = "updates";
+    const FILE: &'static str = "update.json";
+    fn id(&self) -> &str {
+        &self.id
     }
-    Ok(())
+    fn check(&self) -> Result<()> {
+        crate::recovery::validate(self.rollback_phase, self.stage.as_str())?;
+        if self.rollback_phase == Some(RollbackPhase::Activating) && self.activation_crossed {
+            return Err(conflict(
+                "Recovery journal mixes replacement activation and original restart",
+            ));
+        }
+        Ok(())
+    }
 }
-fn read_listed(key: &str) -> Result<Option<Update>> {
-    id(key)?;
-    // A different service can remove its update copies after directory discovery.
-    let bytes = match std::fs::read(path(key).join("update.json")) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(_) => return Err(unavailable()),
-    };
-    let update: Update = serde_json::from_slice(&bytes).map_err(|_| unavailable())?;
-    validate_record(&update)?;
-    Ok(Some(update))
-}
-fn write(u: &Update) -> Result<()> {
-    validate_record(u)?;
-    persisted(store::write_json(&path(&u.id).join("update.json"), u))
+fn path(key: &str) -> PathBuf {
+    journal::directory::<Update>(key)
 }
 fn public(u: &Update) -> Value {
     json!({"id":u.id,"service_id":u.service,"candidate":u.candidate,"stage":u.stage,"classification":u.classification,"error":u.error,"activation_crossed":u.activation_crossed,"container_id":u.replacement})
 }
 pub(super) fn invalidate_recyclarr(service: &str) -> Result<()> {
-    let root = store::root().join("updates");
-    if !root.is_dir() {
-        return Ok(());
-    }
-    for entry in std::fs::read_dir(root).map_err(|_| unavailable())? {
-        let entry = entry.map_err(|_| unavailable())?;
-        if !entry.path().join("update.json").is_file() {
-            continue;
-        }
-        if let Some(mut update) = read_listed(&entry.file_name().to_string_lossy())?
-            && update.service == service
-            && update.stage == "ready"
-        {
-            update.stage = "blocked".into();
+    for mut update in journal::all::<Update>()? {
+        if update.service == service && update.stage == Stage::Ready {
+            update.stage = Stage::Blocked;
             update.classification = "stale-configuration".into();
             update.error = Some("Recyclarr configuration changed; run preflight again".into());
             write(&update)?;
@@ -91,30 +68,22 @@ pub(super) fn invalidate_recyclarr(service: &str) -> Result<()> {
     Ok(())
 }
 pub(super) async fn list(State(runtime): State<Runtime>) -> Result<Json<Value>> {
-    let root = store::root().join("updates");
     let mut items = Vec::new();
-    if root.exists() {
-        for entry in std::fs::read_dir(root).map_err(|_| unavailable())? {
-            let entry = entry.map_err(|_| unavailable())?;
-            if entry.path().join("update.json").is_file()
-                && let Some(update) = read_listed(&entry.file_name().to_string_lossy())?
-            {
-                // A free gate proves no worker can still copy or restart this service.
-                // Reread under that gate so a worker's terminal write cannot be mistaken for an orphan.
-                let guard = runtime.0.try_service(&update.old.kind).ok();
-                let update = if guard.is_some() {
-                    let Some(current) = read_listed(&entry.file_name().to_string_lossy())? else {
-                        continue;
-                    };
-                    current
-                } else {
-                    update
-                };
-                let mut value = public(&update);
-                value["operation_active"] = json!(guard.is_none());
-                items.push(value);
-            }
-        }
+    for update in journal::all::<Update>()? {
+        // A free gate proves no worker can still copy or restart this service.
+        // Reread under that gate so a worker's terminal write cannot be mistaken for an orphan.
+        let guard = runtime.service(&update.old.kind).ok();
+        let update = if guard.is_some() {
+            let Some(current) = journal::find(&update.id)? else {
+                continue;
+            };
+            current
+        } else {
+            update
+        };
+        let mut value = public(&update);
+        value["operation_active"] = json!(guard.is_none());
+        items.push(value);
     }
     Ok(Json(json!({"items":items})))
 }
@@ -125,25 +94,14 @@ pub(super) async fn verified(s: &Managed, d: &Deployment) -> Result<Value> {
 }
 
 pub(super) async fn retained_originals(d: &Deployment, service: &Managed) -> Result<Vec<String>> {
-    let root = store::root().join("updates");
     let mut retained = Vec::new();
-    if !root.exists() {
-        return Ok(retained);
-    }
-    for entry in std::fs::read_dir(root).map_err(|_| unavailable())? {
-        let entry = entry.map_err(|_| unavailable())?;
-        if !entry.path().join("update.json").is_file() {
-            continue;
-        }
-        let Some(update) = read_listed(&entry.file_name().to_string_lossy())? else {
-            continue;
-        };
+    for update in journal::all::<Update>()? {
         if update.service != service.id
             || update.old.container == service.container
             || !update.activation_crossed
             || !matches!(
-                update.stage.as_str(),
-                "activating" | "committed" | "runtime-failure"
+                update.stage,
+                Stage::Activating | Stage::Committed | Stage::RuntimeFailure
             )
         {
             continue;
@@ -161,25 +119,15 @@ pub(super) async fn retained_originals(d: &Deployment, service: &Managed) -> Res
     Ok(retained)
 }
 pub(super) fn removable_updates(service: &str) -> Result<Vec<String>> {
-    let root = store::root().join("updates");
     let mut keys = Vec::new();
-    if root.exists() {
-        for entry in std::fs::read_dir(root).map_err(|_| unavailable())? {
-            let entry = entry.map_err(|_| unavailable())?;
-            if !entry.path().join("update.json").is_file() {
-                continue;
+    for update in journal::all::<Update>()? {
+        if update.service == service {
+            if !update.stage.finished() {
+                return Err(conflict(
+                    "Finish or recover the service update before removal",
+                ));
             }
-            let Some(update) = read_listed(&entry.file_name().to_string_lossy())? else {
-                continue;
-            };
-            if update.service == service {
-                if !thelxinoe_core::service_update::finished(&update.stage) {
-                    return Err(conflict(
-                        "Finish or recover the service update before removal",
-                    ));
-                }
-                keys.push(update.id);
-            }
+            keys.push(update.id);
         }
     }
     Ok(keys)
@@ -232,17 +180,13 @@ pub(super) async fn preflight(
             "Updates wait until the service's ownership transfer or recovery completes",
         ));
     }
-    if path(&input.operation_id).join("update.json").exists() {
-        let existing = read(&input.operation_id)?;
+    if let Some(existing) = journal::find::<Update>(&input.operation_id)? {
         if existing.service != key {
             return Err(conflict("Update identity belongs to another service"));
         }
         return Ok(Json(public(&existing)));
     }
-    let guard = runtime
-        .0
-        .try_service(&load(&key)?.kind)
-        .map_err(|_| conflict("This service or the deployment has an active operation"))?;
+    let guard = runtime.service(&load(&key)?.kind)?;
     let d = bootstrap().await?;
     let mut s = load(&key)?;
     if s.phase != "active" {
@@ -255,7 +199,7 @@ pub(super) async fn preflight(
         id: input.operation_id,
         service: s.id.clone(),
         candidate,
-        stage: "preparing".into(),
+        stage: Stage::Preparing,
         classification: "pending".into(),
         error: None,
         old: s.clone(),
@@ -279,7 +223,7 @@ pub(super) async fn preflight(
     tokio::spawn(async move {
         let _guard = guard;
         if let Err(error) = check(&d, &mut u).await {
-            u.stage = "blocked".into();
+            u.stage = Stage::Blocked;
             u.classification = "unable-to-verify".into();
             u.error = Some(error.1.to_string());
             // The old container has not changed its spec or appdata during preflight.
@@ -567,7 +511,7 @@ async fn check(d: &Deployment, u: &mut Update) -> Result<()> {
     if image["Architecture"] != "amd64" || image["Os"] != "linux" {
         return Err(conflict("Candidate platform is unsupported"));
     }
-    u.stage = "snapshotting".into();
+    u.stage = Stage::Snapshotting;
     write(u)?;
     snapshot(d, u, "snapshot").await?;
     u.snapshot_complete = true;
@@ -583,16 +527,16 @@ async fn check(d: &Deployment, u: &mut Update) -> Result<()> {
         "clone",
     )
     .await?;
-    u.stage = "preflight".into();
+    u.stage = Stage::Preflight;
     write(u)?;
     match candidate(d, u, &host_path(d, u, "clone")).await {
         Ok(()) => {
             u.classification = "compatible".into();
-            u.stage = "ready".into();
+            u.stage = Stage::Ready;
         }
         Err(error) => {
             u.classification = "incompatible".into();
-            u.stage = "blocked".into();
+            u.stage = Stage::Blocked;
             u.error = Some(error.1.to_string());
         }
     }
@@ -610,7 +554,7 @@ async fn candidate(d: &Deployment, u: &mut Update, config: &str) -> Result<()> {
     if u.old.kind == "recyclarr" {
         let revision =
             recyclarr::configuration::read(&u.service)?.map(|configuration| configuration.revision);
-        if u.stage == "preflight" {
+        if u.stage == Stage::Preflight {
             u.configuration_revision = revision;
             write(u)?;
         } else if revision != u.configuration_revision {
@@ -620,7 +564,7 @@ async fn candidate(d: &Deployment, u: &mut Update, config: &str) -> Result<()> {
         }
         recyclarr::qualify(d, &u.id, &u.old, &u.candidate, config).await?;
         let candidate_revision = recyclarr::configuration::prepared_revision(&u.id)?;
-        if u.stage == "preflight" {
+        if u.stage == Stage::Preflight {
             u.configuration_candidate_revision = candidate_revision;
             write(u)?;
         } else if candidate_revision != u.configuration_candidate_revision {
@@ -711,14 +655,11 @@ pub(super) async fn activate(
     State(runtime): State<Runtime>,
     Path(key): Path<String>,
 ) -> Result<Json<Value>> {
-    let guard = runtime
-        .0
-        .try_service(&load(&read(&key)?.service)?.kind)
-        .map_err(|_| conflict("This service or the deployment has an active operation"))?;
+    let guard = runtime.service(&load(&journal::read::<Update>(&key)?.service)?.kind)?;
     let d = bootstrap().await?;
-    let mut u = read(&key)?;
+    let mut u = journal::read::<Update>(&key)?;
     let mut s = load(&u.service)?;
-    if u.stage != "ready"
+    if u.stage != Stage::Ready
         || u.classification != "compatible"
         || s.phase != "active"
         || s.container != u.old.container
@@ -740,7 +681,7 @@ pub(super) async fn activate(
     u.was_running = observed["State"]["Running"]
         .as_bool()
         .ok_or_else(unavailable)?;
-    u.stage = "recovery-snapshot".into();
+    u.stage = Stage::RecoverySnapshot;
     write(&u)?;
     s.phase = "updating".into();
     s.active_update = Some(u.id.clone());
@@ -751,15 +692,15 @@ pub(super) async fn activate(
         if let Err(error) = replace(&d, &mut u).await {
             u.error = Some(error.1.to_string());
             if u.activation_crossed {
-                u.stage = "runtime-failure".into();
+                u.stage = Stage::RuntimeFailure;
                 let _ = write(&u);
                 if let Err(error) = settle_crossed(&d, &mut u).await {
                     eprintln!("Service update {} needs recovery: {}", u.id, error.1);
                 }
             } else if rollback(&d, &mut u).await.is_ok() {
-                u.stage = "rolled-back".into();
+                u.stage = Stage::RolledBack;
             } else {
-                u.stage = "recovery-required".into();
+                u.stage = Stage::RecoveryRequired;
             }
             if let Err(error) = write(&u) {
                 eprintln!("Service update recovery journal failed: {}", error.1);
@@ -774,7 +715,7 @@ pub(super) async fn activate(
 async fn replace(d: &Deployment, u: &mut Update) -> Result<()> {
     snapshot(d, u, "recovery").await?;
     u.recovery_complete = true;
-    u.stage = "isolated-live-validation".into();
+    u.stage = Stage::IsolatedLiveValidation;
     write(u)?;
     let raw = verified(&u.old, d).await?;
     let source = mount(&raw, "/config")?["Source"]
@@ -791,7 +732,7 @@ async fn replace(d: &Deployment, u: &mut Update) -> Result<()> {
         .service
         .spec
         .clone();
-    u.stage = "activating".into();
+    u.stage = Stage::Activating;
     // Commit the boundary before any request that permits production side effects.
     u.activation_crossed = true;
     write(u)?;
@@ -821,7 +762,7 @@ async fn replace(d: &Deployment, u: &mut Update) -> Result<()> {
     if u.was_running && u.old.kind != "recyclarr" {
         contract(d, u, &source, &container, false).await?;
     }
-    u.stage = "committed".into();
+    u.stage = Stage::Committed;
     write(u)?;
     if u.old.kind == "recyclarr" {
         accepted.phase = "active".into();
@@ -840,7 +781,7 @@ async fn prepare_replacement(d: &Deployment, u: &mut Update) -> Result<String> {
     }
     let intent = creation::Intent::new(d, service, &u.id);
     u.replacement_intent = Some(intent.clone());
-    u.stage = "creating-replacement".into();
+    u.stage = Stage::CreatingReplacement;
     write(u)?;
     // Stopped original remains available until the accepted replacement is recorded.
     request(
@@ -856,7 +797,7 @@ async fn prepare_replacement(d: &Deployment, u: &mut Update) -> Result<String> {
     .await?;
     let container = intent.create(d).await?;
     u.replacement = Some(container.clone());
-    u.stage = "replacement-created".into();
+    u.stage = Stage::ReplacementCreated;
     write(u)?;
     Ok(container)
 }
@@ -884,8 +825,8 @@ pub(super) async fn reconcile_recyclarr(key: &str) -> Result<()> {
     let Some(operation) = &service.active_update else {
         return Err(conflict("Recyclarr update journal is missing"));
     };
-    let mut update = read(operation)?;
-    if update.stage == "committed" {
+    let mut update = journal::read::<Update>(operation)?;
+    if update.stage == Stage::Committed {
         recyclarr::configuration::activate_upgrade(&bootstrap().await?, &service, &update.id)
             .await?;
         service.phase = "active".into();
@@ -897,7 +838,7 @@ pub(super) async fn reconcile_recyclarr(key: &str) -> Result<()> {
         update.activation_crossed = false;
         write(&update)?;
         rollback(&bootstrap().await?, &mut update).await?;
-        update.stage = "rolled-back".into();
+        update.stage = Stage::RolledBack;
         write(&update)?;
     }
     Ok(())
@@ -918,7 +859,7 @@ async fn rollback(d: &Deployment, u: &mut Update) -> Result<()> {
         return save(&u.old);
     }
     u.rollback_phase = Some(RollbackPhase::Copying);
-    u.stage = "rollback-copying".into();
+    u.stage = Stage::RollbackCopying;
     write(u)?;
     cleanup_candidate(u).await?;
     if let Some(intent) = &u.replacement_intent {
@@ -968,7 +909,7 @@ async fn rollback(d: &Deployment, u: &mut Update) -> Result<()> {
         .await?;
     }
     u.rollback_phase = Some(RollbackPhase::Activating);
-    u.stage = "rollback-activating".into();
+    u.stage = Stage::RollbackActivating;
     write(u)?;
     restart_old(u).await?;
     save(&u.old)
@@ -977,12 +918,9 @@ pub(super) async fn recover(
     State(runtime): State<Runtime>,
     Path(key): Path<String>,
 ) -> Result<Json<Value>> {
-    let _guard = runtime
-        .0
-        .try_service(&load(&read(&key)?.service)?.kind)
-        .map_err(|_| conflict("This service or the deployment has an active operation"))?;
+    let _guard = runtime.service(&load(&journal::read::<Update>(&key)?.service)?.kind)?;
     let d = bootstrap().await?;
-    let mut u = read(&key)?;
+    let mut u = journal::read::<Update>(&key)?;
     let current = load(&u.service)?;
     if current.container != u.old.container
         || current.image != u.old.image
@@ -992,11 +930,13 @@ pub(super) async fn recover(
             "A newer accepted service prevents recovery of this old attempt",
         ));
     }
-    if u.activation_crossed || ["committed", "rolled-back", "ready"].contains(&u.stage.as_str()) {
+    if u.activation_crossed
+        || matches!(u.stage, Stage::Committed | Stage::RolledBack | Stage::Ready)
+    {
         return Err(conflict("This update cannot use pre-activation recovery"));
     }
     rollback(&d, &mut u).await?;
-    u.stage = "rolled-back".into();
+    u.stage = Stage::RolledBack;
     u.error = None;
     write(&u)?;
     remove_copies(&d, &u).await;
@@ -1007,11 +947,11 @@ pub(super) async fn recover(
 /// back attempt keeps nothing. A committed attempt keeps its recovery copy and stopped
 /// original until a newer update of the service commits.
 async fn remove_copies(d: &Deployment, u: &Update) {
-    let leaves: &[&str] = match u.stage.as_str() {
-        "ready" | "blocked" | "committed" | "runtime-failure" => {
+    let leaves: &[&str] = match u.stage {
+        Stage::Ready | Stage::Blocked | Stage::Committed | Stage::RuntimeFailure => {
             &["snapshot", "clone", "scratch-data"]
         }
-        "rolled-back" => &["snapshot", "clone", "scratch-data", "recovery"],
+        Stage::RolledBack => &["snapshot", "clone", "scratch-data", "recovery"],
         _ => &[],
     };
     for leaf in leaves {
@@ -1028,44 +968,24 @@ async fn remove_copies(d: &Deployment, u: &Update) {
 /// Candidates a preflight readied for the installed image, or an attempt is still working
 /// with. Settled attempts need only what their containers hold.
 pub(super) fn retained_images() -> Result<Vec<String>> {
-    let root = store::root().join("updates");
-    let mut images = vec![];
-    if !root.is_dir() {
-        return Ok(images);
-    }
-    for entry in std::fs::read_dir(root).map_err(|_| unavailable())? {
-        let entry = entry.map_err(|_| unavailable())?;
-        let Some(u) = read_listed(&entry.file_name().to_string_lossy())? else {
-            continue;
-        };
-        let retained = match u.stage.as_str() {
-            "committed" | "blocked" | "rolled-back" | "runtime-failure" | "recovery-required" => {
-                false
-            }
+    Ok(journal::all::<Update>()?
+        .into_iter()
+        .filter(|u| match u.stage {
             // Activation requires the service to still run the image the preflight started from.
-            "ready" => load(&u.service).is_ok_and(|s| s.image == u.old.image),
-            _ => true,
-        };
-        if retained {
-            images.push(u.candidate);
-        }
-    }
-    Ok(images)
+            Stage::Ready => load(&u.service).is_ok_and(|s| s.image == u.old.image),
+            _ => !u.stage.settled(),
+        })
+        .map(|u| u.candidate)
+        .collect())
 }
 
 /// Committed attempts of `newer`'s service other than it, newest last by journal time.
 fn committed_before(newer: &Update) -> Vec<Update> {
-    let Ok(entries) = std::fs::read_dir(store::root().join("updates")) else {
-        return vec![];
-    };
-    entries
-        .flatten()
-        .filter_map(|entry| {
-            read_listed(&entry.file_name().to_string_lossy())
-                .ok()
-                .flatten()
-        })
-        .filter(|u| u.id != newer.id && u.service == newer.service && u.stage == "committed")
+    journal::keys::<Update>()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|key| journal::find::<Update>(key).ok().flatten())
+        .filter(|u| u.id != newer.id && u.service == newer.service && u.stage == Stage::Committed)
         .collect()
 }
 
@@ -1119,7 +1039,7 @@ async fn retire_older(d: &Deployment, newer: &Update) {
 /// The stopped original is kept and never started.
 async fn settle_crossed(d: &Deployment, u: &mut Update) -> Result<()> {
     if !u.activation_crossed
-        || !matches!(u.stage.as_str(), "activating" | "runtime-failure")
+        || !matches!(u.stage, Stage::Activating | Stage::RuntimeFailure)
         || u.old.kind == "recyclarr"
     {
         return Ok(());
@@ -1148,8 +1068,8 @@ async fn settle_crossed(d: &Deployment, u: &mut Update) -> Result<()> {
             "Activation was interrupted after the replacement could start; it was kept without its health check".into(),
         );
     }
-    if u.stage == "activating" {
-        u.stage = "runtime-failure".into();
+    if u.stage == Stage::Activating {
+        u.stage = Stage::RuntimeFailure;
         u.error
             .get_or_insert_with(|| "Activation was interrupted".into());
     }
@@ -1160,30 +1080,19 @@ async fn settle_crossed(d: &Deployment, u: &mut Update) -> Result<()> {
 /// attempts left behind. The newest committed attempt of each service keeps what its
 /// recovery needs.
 pub(super) async fn settle() -> Result<()> {
-    let root = store::root().join("updates");
-    if !root.exists() {
+    let updates = journal::all::<Update>()?;
+    if updates.is_empty() {
         return Ok(());
     }
     let d = bootstrap().await?;
     let mut newest = std::collections::BTreeMap::<String, (std::time::SystemTime, Update)>::new();
-    for entry in std::fs::read_dir(root)
-        .map_err(|_| unavailable())?
-        .flatten()
-    {
-        let Some(mut u) = read_listed(&entry.file_name().to_string_lossy())? else {
-            continue;
-        };
+    for mut u in updates {
         if let Err(error) = settle_crossed(&d, &mut u).await {
             eprintln!("Service update {} needs recovery: {}", u.id, error.1);
         }
         remove_copies(&d, &u).await;
-        if u.stage == "committed" {
-            let time = entry
-                .path()
-                .join("update.json")
-                .metadata()
-                .and_then(|meta| meta.modified())
-                .map_err(|_| unavailable())?;
+        if u.stage == Stage::Committed {
+            let time = journal::modified::<Update>(&u.id)?;
             if newest.get(&u.service).is_none_or(|(seen, _)| time > *seen) {
                 newest.insert(u.service.clone(), (time, u));
             }

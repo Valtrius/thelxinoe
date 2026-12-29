@@ -4,7 +4,10 @@ use super::{
 use rusqlite::{OptionalExtension, params};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use thelxinoe_core::{Principal, Role, now};
+use thelxinoe_core::{
+    Principal, Role, now,
+    operations::{BackupStage, ServerUpdateStage, ServiceUpdateStage},
+};
 use thelxinoe_database::Database;
 
 fn collect(
@@ -149,13 +152,10 @@ fn collect_activity(
     let mut items = Vec::new();
     if admin {
         // Updates show as running until they finish or wait for a decision.
-        let settled = thelxinoe_core::service_update::sql(
-            &[
-                thelxinoe_core::service_update::FINISHED,
-                thelxinoe_core::service_update::WAITING,
-            ]
-            .concat(),
-        );
+        let settled = ServiceUpdateStage::sql(ServiceUpdateStage::settled);
+        let updating = ServerUpdateStage::sql(ServerUpdateStage::working);
+        let archiving = BackupStage::sql(BackupStage::working);
+        let restoring = BackupStage::sql(BackupStage::restoring);
         let sql = "SELECT 'setup:'||id,'services',kind,CASE WHEN state='queued' THEN 'queued' ELSE 'running' END,
           CASE state WHEN 'queued' THEN 'Service installation queued' WHEN 'installing' THEN 'Installing service' WHEN 'connecting' THEN 'Connecting service API' ELSE 'Retiring service installation' END,NULL
           FROM stack_provisions WHERE state IN ('queued','installing','connecting','retiring') AND error IS NULL
@@ -169,11 +169,11 @@ fn collect_activity(
           UNION ALL SELECT 'tool:'||id,'server',tool,CASE WHEN stage IN ('queued','waiting') THEN 'queued' ELSE 'running' END,
           CASE stage WHEN 'waiting' THEN 'Tool replacement waiting for idle' WHEN 'queued' THEN 'Tool operation queued' WHEN 'downloading' THEN 'Downloading tool' WHEN 'verifying' THEN 'Verifying tool' WHEN 'validating' THEN 'Validating tool' WHEN 'activating' THEN 'Activating tool' WHEN 'checking' THEN 'Checking tool updates' ELSE 'Installing tool' END,NULL
           FROM tool_jobs WHERE stage IN ('queued','waiting','checking','downloading','verifying','validating','installing','activating')
-          UNION ALL SELECT 'product:'||json_extract(j.value,'$.id'),'server',NULL,CASE WHEN json_extract(s.value,'$.available')=0 THEN 'unknown' WHEN json_extract(j.value,'$.stage')='queued' THEN 'queued' ELSE 'running' END,'Updating Thelxinoe server',NULL
-          FROM settings s,json_each(s.value,'$.items') j WHERE s.key='product.controller' AND j.key=0 AND json_extract(j.value,'$.stage') IN ('queued','preparing','snapshotting','validating','preparing-activation','isolated-migration','creating-successor','handoff','activating','recovering','restoring-release')
+          UNION ALL SELECT 'product:'||json_extract(j.value,'$.id'),'server',NULL,CASE WHEN json_extract(s.value,'$.available')=0 THEN 'unknown' ELSE 'running' END,'Updating Thelxinoe server',NULL
+          FROM settings s,json_each(s.value,'$.items') j WHERE s.key='product.controller' AND j.key=0 AND json_extract(j.value,'$.stage') IN ({updating})
           UNION ALL SELECT 'backup:'||json_extract(j.value,'$.id'),'backups',json_extract(j.value,'$.id'),CASE WHEN json_extract(s.value,'$.available')=0 THEN 'unknown' WHEN json_extract(j.value,'$.stage') IN ('queued','restore-queued') THEN 'queued' ELSE 'running' END,
-          CASE WHEN json_extract(j.value,'$.stage') IN ('restore-queued','restoring','restore-activating','release-handoff') THEN 'Restoring backup' ELSE 'Creating backup' END,NULL
-          FROM settings s,json_each(s.value,'$.items') j WHERE s.key='backups.controller' AND COALESCE(json_extract(j.value,'$.needs_attention'),0)=0 AND json_extract(j.value,'$.stage') IN ('queued','quiescing','snapshotting','encrypting','archiving','restore-queued','restoring','restore-activating','release-handoff','rollback-copying','rollback-activating')
+          CASE WHEN json_extract(j.value,'$.stage') IN ({restoring}) THEN 'Restoring backup' ELSE 'Creating backup' END,NULL
+          FROM settings s,json_each(s.value,'$.items') j WHERE s.key='backups.controller' AND COALESCE(json_extract(j.value,'$.needs_attention'),0)=0 AND json_extract(j.value,'$.stage') IN ({archiving})
           UNION ALL SELECT 'backup-wait:'||json_extract(value,'$.id'),'backups',json_extract(value,'$.id'),'queued','Automatic backup waiting for idle',NULL FROM settings WHERE key='backups.automatic' AND json_extract(value,'$.state')='waiting'
           UNION ALL SELECT 'job:'||id,'jobs',id,state,CASE kind WHEN 'library.scan' THEN 'Scanning library' WHEN 'manager.request' THEN 'Acquiring requested media' WHEN 'recyclarr.sync' THEN 'Synchronizing Recyclarr configuration' WHEN 'stack.install' THEN 'Installing service' WHEN 'service.update' THEN 'Updating service' ELSE 'Refreshing media metadata' END,json_extract(payload,'$.media_id')
           FROM jobs WHERE state IN ('queued','running') AND (kind IN ('library.scan','manager.request','recyclarr.sync','stack.install','service.update') OR (kind IN ('metadata.match','metadata.refresh') AND json_extract(payload,'$.actor_id') IS NOT NULL))
@@ -184,7 +184,10 @@ fn collect_activity(
           UNION ALL SELECT 'analysis:'||media_id||':'||file_id,'analysis',media_id,state,'Analyzing episode',media_id FROM segment_analysis WHERE state='running'
           UNION ALL SELECT 'connection:'||json_extract(value,'$.id'),'services',json_extract(value,'$.source_kind'),CASE WHEN json_extract(value,'$.state') IN ('connecting','cleaning') THEN 'running' ELSE 'queued' END,
           CASE WHEN json_extract(value,'$.cleanup')=1 THEN 'Disconnecting service connection' ELSE 'Connecting services' END,NULL
-          FROM settings WHERE key LIKE 'services.connection.%' AND json_extract(value,'$.state') IN ('pending','disconnecting','connecting','cleaning') AND (json_extract(value,'$.enabled')=1 OR json_extract(value,'$.cleanup')=1)".replace("{settled}", &settled);
+          FROM settings WHERE key LIKE 'services.connection.%' AND json_extract(value,'$.state') IN ('pending','disconnecting','connecting','cleaning') AND (json_extract(value,'$.enabled')=1 OR json_extract(value,'$.cleanup')=1)".replace("{settled}", &settled)
+.replace("{updating}", &updating)
+.replace("{archiving}", &archiving)
+.replace("{restoring}", &restoring);
         for row in db.prepare(&sql)?.query_map([], |r| {
             Ok((
                 r.get::<_, String>(0)?,

@@ -8,10 +8,9 @@ pub(super) async fn editor_assistance(
     security::require(&state, &headers, Capability::ManageServer).await?;
     let key = provision(&state).await?;
     let candidate = query.get("candidate").is_some_and(|value| value == "true");
-    let mut metadata = controller_request(
+    let mut metadata = controller::read(
         &state,
         &format!("/{key}/recyclarr/editor?candidate={candidate}"),
-        None,
     )
     .await?;
     let Some(revision) = metadata["revision"].as_str().map(str::to_owned) else {
@@ -100,7 +99,7 @@ pub(in crate::managers) async fn current_configuration(
     key: &str,
 ) -> Result<Value> {
     let mut configuration =
-        controller_request(state, &format!("/{key}/recyclarr/configuration"), None).await?;
+        controller::read(state, &format!("/{key}/recyclarr/configuration")).await?;
     if configuration["initialized"] != true {
         let targets = storage::targets(&state.db, key.into()).await?;
         let mut catalogs = std::collections::HashMap::new();
@@ -125,12 +124,12 @@ pub(in crate::managers) async fn current_configuration(
         if catalogs.is_empty() {
             fetch_catalog(state, key, "radarr").await?;
         }
-        configuration = controller_request(
+        configuration = controller::send(
             state,
             &format!("/{key}/recyclarr/configuration"),
-            Some(json!({
+            json!({
                 "operation":"initialize","targets":configuration_context(state,key).await?
-            })),
+            }),
         )
         .await?;
     }
@@ -150,10 +149,9 @@ pub(super) async fn configuration_get(
     let saved = match guard {
         Some(_) => None,
         None => Some(
-            controller_request(
+            controller::read(
                 &state,
                 &format!("/{key}/recyclarr/configuration?observe=true"),
-                None,
             )
             .await?,
         ),
@@ -204,8 +202,7 @@ pub(super) async fn change_configuration(
         } else {
             &input["files"]
         };
-        let inspected = controller_request(&state, &format!("/{key}/recyclarr/configuration"),
-            Some(json!({"operation":"inspect","revision":input["revision"],"files":files,"targets":input["targets"]}))).await?;
+        let inspected = controller::send(&state, &format!("/{key}/recyclarr/configuration"), json!({"operation":"inspect","revision":input["revision"],"files":files,"targets":input["targets"]})).await?;
         if inspected["valid"] != true {
             if operation == "validate" {
                 return Ok(Json(inspected));
@@ -236,12 +233,8 @@ pub(super) async fn change_configuration(
         }
     }
     input["required_profiles"] = json!(storage::required_profiles(&state.db).await?);
-    let result = controller_request(
-        &state,
-        &format!("/{key}/recyclarr/configuration"),
-        Some(input),
-    )
-    .await?;
+    let result =
+        controller::send(&state, &format!("/{key}/recyclarr/configuration"), input).await?;
     if result["revision"].is_string() {
         storage::configuration(&state.db, key, result.clone(), Some(actor.user.id)).await?;
         state

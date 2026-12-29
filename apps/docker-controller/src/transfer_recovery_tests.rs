@@ -107,7 +107,7 @@ async fn an_interrupted_start_copies_the_stopped_original_and_returns_it_on_fail
             // Resumed, the original stops and is copied; then validation can't proceed.
             docker.fault(Fault::JournalBefore("validating"));
             run(&d, &mut t).await;
-            assert_eq!(t.stage, "returned", "{:?}", t.error);
+            assert_eq!(t.stage, Stage::Returned, "{:?}", t.error);
             assert_eq!(t.snapshot.as_ref().unwrap()["files"], 1);
             // With the original back, nothing can use the snapshot.
             assert!(!directory(KEY).join("snapshot").exists());
@@ -166,7 +166,7 @@ async fn an_external_nzbget_queue_is_copied_with_the_snapshot() {
                 write(&mut t).unwrap();
                 docker.fault(Fault::JournalBefore("validating"));
                 run(&d, &mut t).await;
-                assert_eq!(t.stage, "returned", "{:?}", t.error);
+                assert_eq!(t.stage, Stage::Returned, "{:?}", t.error);
                 let queue = &t.snapshot.as_ref().unwrap()["queue"];
                 if existing {
                     assert_eq!(queue["files"], 1);
@@ -199,8 +199,8 @@ async fn an_original_that_can_write_again_returns_the_transfer_before_the_bounda
                 let mut t = journal("creating", false);
                 write(&mut t).unwrap();
                 run(&d, &mut t).await;
-                assert_eq!(t.stage, "returned", "{:?}", t.error);
-                assert_eq!(read(KEY).unwrap().stage, "returned");
+                assert_eq!(t.stage, Stage::Returned, "{:?}", t.error);
+                assert_eq!(read(KEY).unwrap().stage, Stage::Returned);
             })
             .await;
         assert_eq!(docker.creates(), 0);
@@ -229,7 +229,7 @@ async fn an_interrupted_restore_finishes_instead_of_resuming_the_transfer() {
             docker.fault(Fault::StartBefore("original"));
             docker.fault(Fault::JournalBefore("failed"));
             run(&d, &mut t).await;
-            assert_eq!(read(KEY).unwrap().stage, "restoring");
+            assert_eq!(read(KEY).unwrap().stage, Stage::Restoring);
             assert!(!docker.running("original"));
             let runtime = Runtime(Default::default());
             let resumed = resume(State(runtime.clone()), Path(KEY.into()))
@@ -238,7 +238,7 @@ async fn an_interrupted_restore_finishes_instead_of_resuming_the_transfer() {
             assert_eq!(resumed.0["operation_active"], true);
             drop(runtime.0.service("radarr").await);
             let t = read(KEY).unwrap();
-            assert_eq!(t.stage, "returned", "{:?}", t.error);
+            assert_eq!(t.stage, Stage::Returned, "{:?}", t.error);
             assert!(t.error.unwrap().contains("restart policy is enabled again"));
         })
         .await;
@@ -304,10 +304,10 @@ async fn a_return_to_the_original_resumes_from_its_journal() {
                 docker.fault(Fault::PhaseAfter(phase));
                 run_command(&d, &mut t).await;
                 let mut t = read(KEY).unwrap();
-                assert_eq!(t.stage, "recovering", "{phase}");
+                assert_eq!(t.stage, Stage::Recovering, "{phase}");
                 assert!(!docker.running("original"), "{phase}");
                 run_command(&d, &mut t).await;
-                assert_eq!(t.stage, "returned", "{phase}: {:?}", t.error);
+                assert_eq!(t.stage, Stage::Returned, "{phase}: {:?}", t.error);
                 assert_eq!(t.command.as_ref().unwrap().state, "applied");
                 assert_eq!(t.generations.len(), 1, "{phase}");
                 assert_eq!(t.generations[0]["from"], "returned");
@@ -366,7 +366,7 @@ async fn a_return_checks_what_could_restart_the_original_before_the_replacement_
             t.command = Some(command("return_original", "accepted"));
             write(&mut t).unwrap();
             run_command(&d, &mut t).await;
-            assert_eq!(t.stage, "recovery-required");
+            assert_eq!(t.stage, Stage::RecoveryRequired);
             let refused = t.command.as_ref().unwrap();
             assert_eq!(refused.state, "failed");
             assert!(
@@ -387,11 +387,11 @@ async fn a_return_checks_what_could_restart_the_original_before_the_replacement_
                     json!(["WATCHTOWER_LABEL_ENABLE=true"]),
                 ),
             );
-            t.stage = "recovering".into();
+            t.stage = Stage::Recovering;
             t.command = Some(command("return_original", "accepted"));
             write(&mut t).unwrap();
             run_command(&d, &mut t).await;
-            assert_eq!(t.stage, "returned", "{:?}", t.error);
+            assert_eq!(t.stage, Stage::Returned, "{:?}", t.error);
         })
         .await;
     assert!(docker.running("original"));
@@ -464,16 +464,16 @@ async fn repair_starts_the_replacement_only_while_the_original_is_quiet() {
             t.command = Some(command("repair", "accepted"));
             write(&mut t).unwrap();
             run_command(&d, &mut t).await;
-            assert_eq!(t.stage, "recovery-required");
+            assert_eq!(t.stage, Stage::RecoveryRequired);
             assert_eq!(t.command.as_ref().unwrap().state, "failed");
             assert!(!docker.running("replacement"));
             assert_eq!(docker.starts(), 0);
             docker.insert("original", original(false, "no"));
             t.command = Some(command("repair", "accepted"));
-            t.stage = "recovering".into();
+            t.stage = Stage::Recovering;
             write(&mut t).unwrap();
             run_command(&d, &mut t).await;
-            assert_eq!(t.stage, "activated", "{:?}", t.error);
+            assert_eq!(t.stage, Stage::Activated, "{:?}", t.error);
             assert!(docker.running("replacement"));
             assert_eq!(load(KEY).unwrap().phase, "active");
             // The health checker ran once and was removed.

@@ -73,7 +73,10 @@ async fn each_service_joins_its_parts_and_survives_a_controller_outage() {
 
     state.managers.docker.lock().unwrap().insert(
         "stack".to_owned(),
-        json!({"__error":["dependency_unavailable","Controller unavailable"]}),
+        crate::controller::scripted::refusal(
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            "Controller unavailable",
+        ),
     );
     let view = listing(&state).await;
     let service = radarr(&view);
