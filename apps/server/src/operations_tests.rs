@@ -829,6 +829,9 @@ async fn administration_overview_reuses_a_recent_folder_walk() {
     let admin = format!("thelxinoe_session={admin}");
     let first = call(&state, "/api/v1/admin/operations", "GET", json!({}), &admin).await;
     assert_eq!(first.0, StatusCode::OK);
+    // An unavailable media disk leaves the rest of the overview readable.
+    assert!(first.2["storage"]["media"].is_null());
+    std::fs::create_dir_all(&state.config.media).unwrap();
     std::fs::write(state.config.cache.join("segment"), [0u8; 4096]).unwrap();
     let second = call(&state, "/api/v1/admin/operations", "GET", json!({}), &admin).await;
     assert_eq!(second.0, StatusCode::OK);
@@ -837,4 +840,10 @@ async fn administration_overview_reuses_a_recent_folder_walk() {
         second.2["storage"]["cache"]["bytes"]
     );
     assert!(second.2["storage"]["cache"]["free_bytes"].as_u64().unwrap() > 0);
+    assert!(
+        second.2["storage"]["media"]["total_bytes"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
 }

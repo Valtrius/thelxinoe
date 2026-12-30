@@ -2,6 +2,7 @@
   import { api } from '../api';
   import { pageData } from '../page-data.svelte';
   import { settingsPages } from '../pages';
+  import { formatBytes } from '../providers/utils';
   import Notice from '../ui/Notice.svelte';
   import SettingsCard from '../ui/SettingsCard.svelte';
   import Skeleton from '../ui/Skeleton.svelte';
@@ -10,7 +11,7 @@
   type Health = {
     version: string;
     controller: boolean;
-    cache_free_bytes: number;
+    media_free_bytes: number | null;
   };
   // Health waits on the Docker controller; the tiles show their own loading.
   const status = pageData({
@@ -47,11 +48,11 @@
     </div>
     <div class={statTileClass}>
       {#if !loaded}<Skeleton class="h-6 w-24" />{:else}<strong
-          >{health
-            ? `${(health.cache_free_bytes / 1024 ** 3).toFixed(1)} GB`
-            : '—'}</strong
+          >{health?.media_free_bytes == null
+            ? '—'
+            : formatBytes(health.media_free_bytes)}</strong
         >{/if}
-      <small>Cache space available</small>
+      <small>Media space available</small>
     </div>
   </div>
   {#if status.error}<div class={cardBlockClass}>

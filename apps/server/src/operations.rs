@@ -340,6 +340,10 @@ async fn dashboard(State(state): State<AppState>, headers: HeaderMap) -> Result<
     result["storage"] = json!({
         "state": usage(&state.config.state, state_size)?,
         "cache": usage(&state.config.cache, cache_size)?,
+        // The media itself is too large to walk.
+        "media": fs2::statvfs(&state.config.media)
+            .ok()
+            .map(|disk| json!({"free_bytes":disk.available_space(),"total_bytes":disk.total_space()})),
     });
     result["database"] = json!(state.db.metrics());
     Ok(Json(result))

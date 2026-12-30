@@ -342,13 +342,14 @@ export async function installUiFixture(
       return json({
         version: current,
         controller: true,
-        cache_free_bytes: 1024 ** 3,
+        media_free_bytes: 1024 ** 3,
       });
     if (path === '/admin/operations')
       return json({
         storage: {
           state: { bytes: 0, free_bytes: 1024 ** 3, partial: false },
           cache: { bytes: 0, free_bytes: 1024 ** 3, partial: false },
+          media: { free_bytes: 1024 ** 3, total_bytes: 1024 ** 4 },
         },
         support: { items: [] },
         playback: [],
