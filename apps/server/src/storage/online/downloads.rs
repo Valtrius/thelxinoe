@@ -30,14 +30,14 @@ pub(super) async fn enabled(db: &Database) -> anyhow::Result<bool> {
 pub(super) async fn remove(
     db: &Database,
     video: String,
-    root: PathBuf,
+    folders: Folders,
     user: String,
 ) -> anyhow::Result<bool> {
     db.write("online.downloads.remove", move|db|{
         let tx=db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let protected=tx.query_row("SELECT EXISTS(SELECT 1 FROM youtube_video_state WHERE video_id=?1 AND user_id<>?2 AND (watchlist=1 OR pinned=1)) OR EXISTS(SELECT 1 FROM youtube_download_requests WHERE video_id=?1 AND user_id<>?2) OR EXISTS(SELECT 1 FROM playback_sessions WHERE youtube_video_id=?1 AND state IN ('ready','playing','paused') AND updated_at>?3)",params![video,user,now()-120],|r|r.get::<_,bool>(0))?;
         if protected {return Ok(false);}
-        crate::auto_delete::remove_ready(&tx,&root,&video)?;
+        crate::auto_delete::remove_ready(&tx,&folders,&video)?;
         // A running worker observes cancellation and removes its own partial output.
         tx.execute("DELETE FROM youtube_downloads WHERE video_id=?1",[&video])?;
         tx.execute("DELETE FROM youtube_download_requests WHERE video_id=?1",[&video])?;
@@ -103,14 +103,14 @@ pub(super) async fn request_for(
 
 pub(super) async fn source(
     video: String,
-    root: PathBuf,
+    folders: Folders,
     db: &Database,
 ) -> anyhow::Result<Option<Source>> {
-    db.read("online.downloads.source", move |db| Ok(db.query_row("SELECT generation,path,size,modified,probe FROM youtube_downloads WHERE video_id=?1 AND state='ready'",[&video],|r|Ok(Source {id:video.clone(),media_id:format!("youtube:{video}"),generation:r.get(0)?,edition:"public".into(),path:PathBuf::from(r.get::<_,String>(1)?),root,size:r.get::<_,i64>(2)? as u64,modified:r.get(3)?,probe:serde_json::from_str(&r.get::<_,String>(4)?).unwrap_or_default()})).optional()?)).await
+    db.read("online.downloads.source", move |db| Ok(db.query_row("SELECT generation,path,size,modified,probe FROM youtube_downloads WHERE video_id=?1 AND state='ready'",[&video],|r|{let path=PathBuf::from(r.get::<_,String>(1)?);Ok(Source {id:video.clone(),media_id:format!("youtube:{video}"),generation:r.get(0)?,edition:"public".into(),root:folders.holding(&path).to_owned(),path,size:r.get::<_,i64>(2)? as u64,modified:r.get(3)?,probe:serde_json::from_str(&r.get::<_,String>(4)?).unwrap_or_default()})}).optional()?)).await
 }
 
 /// Mark a ready download whose file is missing or changed as failed; its row no longer
-/// claims cache space, and a new request downloads it again.
+/// claims storage space, and a new request downloads it again.
 pub(super) async fn invalidate(
     video: String,
     generation: String,
@@ -196,12 +196,12 @@ pub(super) async fn publish_download(
     value: Value,
     video: String,
     generation: String,
-    root: PathBuf,
+    folders: Folders,
     db: &Database,
 ) -> anyhow::Result<bool> {
     db.write("online.downloads.publish_download", move |db| {
         ensure!(db.query_row("SELECT EXISTS(SELECT 1 FROM youtube_downloads WHERE video_id=?1 AND generation=?2 AND state='downloading')",params![video,generation],|r|r.get::<_,bool>(0))?,"Download was cancelled");
-        if !crate::auto_delete::make_room(db,&root,&video,metadata.len() as i64)? {return Ok(false);}
+        if !crate::auto_delete::make_room(db,&folders,&video,metadata.len() as i64)? {return Ok(false);}
         let tx=db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let changed=tx.execute("UPDATE youtube_downloads SET path=?3,size=?4,modified=?5,probe=?6,state='ready',error=NULL,retries=0,completed_at=?7,updated_at=?7 WHERE video_id=?1 AND generation=?2 AND state='downloading'",params![video,generation,target.to_string_lossy(),metadata.len() as i64,metadata.modified()?.duration_since(UNIX_EPOCH)?.as_nanos().to_string(),serde_json::to_string(&value)?,now()])?;
         ensure!(changed==1,"Download was cancelled");tx.commit()?;Ok(true)
@@ -263,4 +263,76 @@ pub(super) async fn has_interest(
     generation: String,
 ) -> anyhow::Result<bool> {
     db.read("online.downloads.has_interest", move |db| Ok(db.query_row("SELECT (EXISTS(SELECT 1 FROM youtube_video_state WHERE video_id=?1 AND (watchlist=1 OR pinned=1)) OR EXISTS(SELECT 1 FROM youtube_download_requests WHERE video_id=?1)) AND EXISTS(SELECT 1 FROM youtube_downloads WHERE video_id=?1 AND generation=?2 AND state='downloading')",params![video,generation],|r|r.get::<_,bool>(0))?)).await
+}
+
+/// The recorded file of a ready download.
+#[derive(Clone)]
+pub(super) struct File {
+    pub(super) video: String,
+    pub(super) generation: String,
+    pub(super) path: PathBuf,
+    pub(super) size: u64,
+    pub(super) modified: String,
+}
+
+/// The ready downloads that are still in the previous folder.
+pub(super) async fn previous_files(db: &Database, folders: Folders) -> anyhow::Result<Vec<File>> {
+    let files = db
+        .read("online.downloads.previous_files", |db| {
+            Ok(db
+                .prepare("SELECT video_id,generation,path,size,modified FROM youtube_downloads WHERE state='ready' AND path IS NOT NULL AND size IS NOT NULL AND modified IS NOT NULL ORDER BY completed_at")?
+                .query_map([], |r| {
+                    Ok(File {
+                        video: r.get(0)?,
+                        generation: r.get(1)?,
+                        path: r.get::<_, String>(2)?.into(),
+                        size: r.get::<_, i64>(3)? as u64,
+                        modified: r.get(4)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+        .await?;
+    Ok(files
+        .into_iter()
+        .filter(|file| folders.is_previous(&file.path))
+        .collect())
+}
+
+/// Whether a download is recorded in the previous folder, or one that plays may be read from it.
+pub(super) async fn uses_previous(db: &Database, folders: Folders) -> anyhow::Result<bool> {
+    let (paths, playing) = db
+        .read("online.downloads.uses_previous", |db| {
+            let paths = db
+                .prepare("SELECT path FROM youtube_downloads WHERE path IS NOT NULL")?
+                .query_map([], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let playing = db.query_row("SELECT EXISTS(SELECT 1 FROM playback_sessions WHERE youtube_video_id IS NOT NULL AND state IN ('ready','playing','paused') AND updated_at>?1)", [now() - 120], |r| r.get::<_, bool>(0))?;
+            Ok((paths, playing))
+        })
+        .await?;
+    Ok(playing || paths.iter().any(|path| folders.is_previous(path.as_ref())))
+}
+
+/// Records the new place of a download's file, unless the download changed meanwhile.
+pub(super) async fn relocated(
+    db: &Database,
+    file: File,
+    target: PathBuf,
+    modified: String,
+) -> anyhow::Result<bool> {
+    db.write("online.downloads.relocated", move |db| {
+        Ok(db.execute(
+            "UPDATE youtube_downloads SET path=?4,modified=?5 WHERE video_id=?1 AND generation=?2 AND path=?3 AND state='ready'",
+            params![file.video, file.generation, file.path.to_string_lossy(), target.to_string_lossy(), modified],
+        )? == 1)
+    })
+    .await
+}
+
+pub(super) async fn playing(db: &Database, video: String) -> anyhow::Result<bool> {
+    db.read("online.downloads.playing", move |db| {
+        crate::auto_delete::playing(db, &video)
+    })
+    .await
 }

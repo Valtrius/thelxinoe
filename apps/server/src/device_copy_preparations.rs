@@ -1,6 +1,6 @@
 //! Files the server converts for device copies, one at a time. They live in memory and in
-//! the cache only: a restart forgets them, and the devices ask again.
-use crate::{AppState, work_queue::Rank};
+//! the media folder only: a restart forgets them, and the devices ask again.
+use crate::{AppState, config::Config, work_queue::Rank};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -61,19 +61,26 @@ pub struct Preparations {
     running: Mutex<Option<(String, tokio::task::AbortHandle)>>,
 }
 impl Preparations {
-    pub fn open(cache: &Path) -> anyhow::Result<Self> {
-        let root = cache.join("device-copies");
-        // Only this subtree of the cache is ours, and nothing in it outlives the server.
-        if root.exists() {
-            std::fs::remove_dir_all(&root)?;
+    pub fn open(config: &Config) -> Self {
+        // Whole films don't fit every cache disk, which may be a small SSD.
+        let root = config
+            .media
+            .join(thelxinoe_catalog::WORK)
+            .join("device-copies");
+        // Nothing in it outlives the server. Up to 0.0.43 it was in the cache.
+        for stale in [&root, &config.cache.join("device-copies")] {
+            if let Err(error) = std::fs::remove_dir_all(stale)
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                tracing::warn!(folder = %stale.display(), %error, "Old device copies could not be removed");
+            }
         }
-        std::fs::create_dir_all(&root)?;
-        Ok(Self {
+        Self {
             root,
             jobs: Mutex::default(),
             wake: Notify::new(),
             running: Mutex::default(),
-        })
+        }
     }
 
     /// The file `user` receives of `source`, as `mode` converts it for `options` with
@@ -294,6 +301,10 @@ async fn prepare(
     let part = preparations.root.join(format!("{id}.part.mp4"));
     let turn = state.work.join(Rank::DeviceCopy);
     turn.first().await;
+    if let Err(error) = tokio::fs::create_dir_all(&preparations.root).await {
+        tracing::warn!(folder = %preparations.root.display(), %error, "The device copy folder can't be created");
+        anyhow::bail!("The server can't write to its media folder");
+    }
     let progress = {
         let preparations = preparations.clone();
         let id = id.clone();

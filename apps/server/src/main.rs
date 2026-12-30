@@ -94,6 +94,11 @@ async fn main() -> Result<()> {
         thelxinoe_server::run_downloads,
     ));
     workers.spawn(supervise(
+        "download move",
+        state.clone(),
+        thelxinoe_server::relocate_downloads,
+    ));
+    workers.spawn(supervise(
         "service updates",
         state.clone(),
         thelxinoe_server::run_service_updates,

@@ -1,3 +1,5 @@
+mod folders;
+pub(crate) mod relocate;
 #[path = "../storage/online/downloads.rs"]
 mod storage;
 
@@ -18,6 +20,7 @@ use axum::{
     extract::{Path, State},
     http::HeaderMap,
 };
+pub(crate) use folders::Folders;
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 use std::{
@@ -107,9 +110,9 @@ pub async fn remove(
 ) -> Result<Json<Value>> {
     let p = security::principal(&state, &headers).await?;
     authorize(&state, &p, &video).await?;
-    let root = state.config.cache.join("youtube");
+    let folders = Folders::of(&state.config);
     let user = p.user.id.clone();
-    let removed = storage::remove(&state.db, video, root, user).await?;
+    let removed = storage::remove(&state.db, video, folders, user).await?;
     if !removed {
         return Err(ApiError::conflict(
             "This shared download is retained by another user or is playing. Remove it after those uses finish.",
@@ -200,10 +203,13 @@ pub(crate) async fn request_for(
 }
 
 pub(crate) async fn source(state: &AppState, video: &str) -> Result<Source> {
-    let root = state.config.cache.join("youtube");
-    let source = storage::source(video.to_owned(), root, &state.db)
+    let source = storage::source(video.to_owned(), Folders::of(&state.config), &state.db)
         .await?
         .ok_or_else(|| ApiError::conflict("The public download is not ready"))?;
+    // An unmounted media disk says nothing about the file, which is back with the disk.
+    if !tokio::fs::try_exists(&source.root).await.unwrap_or(false) {
+        return Err(ApiError::conflict("Download storage is unavailable"));
+    }
     // A copy that is missing or changed on disk can't play; the video streams instead and
     // can be downloaded again.
     if let Err(error) = source.validate().await {
@@ -253,7 +259,8 @@ type Capacity = ([i64; 4], bool);
 async fn capacity(state: &AppState) -> anyhow::Result<Capacity> {
     Ok((
         crate::auto_delete::capacity(&state.db).await?,
-        fs2::available_space(&state.config.cache).is_ok_and(|free| free > START_SPACE),
+        fs2::available_space(Folders::of(&state.config).current)
+            .is_ok_and(|free| free > START_SPACE),
     ))
 }
 
@@ -289,13 +296,9 @@ async fn next(state: &AppState, parked: &mut Parked) -> anyhow::Result<()> {
     };
     if status != "ready" {
         // No playback can reference a generation until it is ready.
-        let path = state
-            .config
-            .cache
-            .join("youtube")
-            .join(&video)
-            .join(&generation);
-        if let Ok(root) = state.config.cache.join("youtube").canonicalize() {
+        let folder = Folders::of(&state.config).current;
+        let path = folder.join(&video).join(&generation);
+        if let Ok(root) = folder.canonicalize() {
             let expected = root.join(&video).join(&generation);
             if path.canonicalize().ok().as_ref() == Some(&expected) {
                 let _ = tokio::fs::remove_dir_all(&expected).await;
@@ -342,6 +345,8 @@ fn reason(status: &str) -> Option<&'static str> {
 }
 /// What users are told about a download the server itself could not finish.
 const UNFINISHED: &str = "The download could not be finished; the server log has the details";
+
+const UNWRITABLE: &str = "The server can't write to its media folder";
 
 /// The delay before a download that ended with `status`, after `retries` retries, is attempted
 /// again. A video that is unavailable or needs an account would fail the same way.
@@ -541,6 +546,8 @@ async fn fetch(
                         Err(error) if error.kind()==std::io::ErrorKind::NotFound=>continue,
                         metadata=>metadata?,
                     };
+                    // A NAS keeps its own folders beside media, such as Synology's @eaDir.
+                    if metadata.is_dir() {continue;}
                     if !metadata.is_file() {return Err(anyhow::anyhow!("Unexpected download output").into());}
                     seen.push((entry.file_name(),metadata.len(),metadata.modified().ok()));
                 }
@@ -576,13 +583,12 @@ async fn download(
     tools::verify(&bundle.ffprobe).await?;
     tools::verify(&bundle.yt_dlp).await?;
     tools::verify(&bundle.deno).await?;
-    let directory = state
-        .config
-        .cache
-        .join("youtube")
-        .join(video)
-        .join(generation);
-    tokio::fs::create_dir_all(&directory).await?;
+    let folders = Folders::of(&state.config);
+    let directory = folders.current.join(video).join(generation);
+    if let Err(error) = tokio::fs::create_dir_all(&directory).await {
+        tracing::warn!(directory = %directory.display(), %error, "The download folder can't be created");
+        return Ok(("failed", Some(UNWRITABLE.into())));
+    }
     let directory = directory.canonicalize()?;
     if fs2::available_space(&directory)? <= START_SPACE {
         return Ok(("waiting_for_space", None));
@@ -701,13 +707,7 @@ async fn download(
     let generation = generation.to_owned();
     Ok(
         if storage::publish_download(
-            target,
-            metadata,
-            value,
-            video,
-            generation,
-            state.config.cache.join("youtube"),
-            &state.db,
+            target, metadata, value, video, generation, folders, &state.db,
         )
         .await?
         {

@@ -4,7 +4,7 @@ async fn seed(state: &AppState, video: &'static str, size: usize, age: i64) -> P
     let generation = thelxinoe_core::id();
     let directory = state
         .config
-        .cache
+        .media
         .join("youtube")
         .join(video)
         .join(&generation);
@@ -457,11 +457,11 @@ async fn downloads_missing_or_changed_on_disk_stop_claiming_their_rows() {
         assert_eq!(error.0, StatusCode::CONFLICT, "{video}");
     }
     assert!(changed.exists());
-    let root = state.config.cache.join("youtube");
+    let folders = Folders::of(&state.config);
     let states = state
         .db
         .write("test.remove", move |db| {
-            crate::auto_delete::remove_ready(db, &root, "removed0001")?;
+            crate::auto_delete::remove_ready(db, &folders, "removed0001")?;
             Ok(db
                 .prepare("SELECT video_id,state FROM youtube_downloads ORDER BY video_id")?
                 .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
@@ -588,11 +588,11 @@ async fn finished_downloads_evict_older_ones_to_fit_the_limit() {
         None
     );
     let room = async |video: &'static str, size: i64| {
-        let root = state.config.cache.join("youtube");
+        let folders = Folders::of(&state.config);
         state
             .db
             .write("test.make_room", move |db| {
-                crate::auto_delete::make_room(db, &root, video, size)
+                crate::auto_delete::make_room(db, &folders, video, size)
             })
             .await
             .unwrap()
@@ -607,4 +607,125 @@ async fn finished_downloads_evict_older_ones_to_fit_the_limit() {
     assert!(room("newvideo001", 12).await);
     assert!(!oldest.exists());
     assert!(playing.exists());
+}
+
+/// Puts a seeded download where versions up to 0.0.43 kept it.
+async fn previously(state: &AppState, video: &'static str, path: &std::path::Path) -> PathBuf {
+    let folders = Folders::of(&state.config);
+    let current = folders.current.canonicalize().unwrap();
+    std::fs::create_dir_all(&folders.previous).unwrap();
+    let old = folders
+        .previous
+        .canonicalize()
+        .unwrap()
+        .join(path.strip_prefix(current).unwrap());
+    std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+    std::fs::rename(path, &old).unwrap();
+    std::fs::remove_dir_all(folders.current.join(video)).unwrap();
+    let stored = old.to_string_lossy().into_owned();
+    state
+        .db
+        .write("test.previously", move |db| {
+            db.execute(
+                "UPDATE youtube_downloads SET path=?2 WHERE video_id=?1",
+                params![video, stored],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    old
+}
+
+#[tokio::test]
+async fn downloads_move_from_the_cache_without_interrupting_playback_or_losing_files() {
+    let (_temp, state, _cookie) = fixture().await;
+    let folders = Folders::of(&state.config);
+    let current = seed(&state, "moved000001", 3_000_000, 1).await;
+    let moved = previously(&state, "moved000001", &current).await;
+    let modified = std::fs::metadata(&moved).unwrap().modified().unwrap();
+    let expected = std::fs::read(&moved).unwrap();
+    let changed = seed(&state, "changed0001", 10, 2).await;
+    let changed = previously(&state, "changed0001", &changed).await;
+    std::fs::write(&changed, b"replaced by someone else").unwrap();
+    let play = async |state_name: &'static str, at: i64| {
+        state.db.write("test.play", move |db| {
+            db.execute("DELETE FROM playback_sessions", [])?;
+            db.execute("INSERT INTO playback_sessions(id,user_id,auth_session_id,generation,edition,state,mode,options,duration,created_at,updated_at,youtube_video_id) SELECT 'playing','alice',id,'g','public',?1,'direct','{}',100,1,?2,'moved000001' FROM sessions WHERE user_id='alice' LIMIT 1", params![state_name, at])?;
+            Ok(())
+        }).await.unwrap();
+    };
+
+    let source = crate::online::downloads::source(&state, "moved000001")
+        .await
+        .unwrap();
+    assert_eq!(source.path, moved, "It plays from where it is");
+
+    // The file someone plays outlives the move of its download.
+    play("stopped", 1).await;
+    let file = relocate::File {
+        video: "moved000001".into(),
+        generation: source.generation.clone(),
+        path: moved.clone(),
+        size: source.size,
+        modified: source.modified.clone(),
+    };
+    play("playing", now()).await;
+    relocate::finish(&state, &file).await.unwrap();
+    assert!(moved.exists());
+    play("stopped", 1).await;
+
+    assert!(!relocate::pass(&state, &folders).await.unwrap());
+    let source = crate::online::downloads::source(&state, "moved000001")
+        .await
+        .unwrap();
+    assert_eq!(source.path, current);
+    assert_eq!(std::fs::read(&current).unwrap(), expected);
+    assert_eq!(
+        std::fs::metadata(&current).unwrap().modified().unwrap(),
+        modified
+    );
+    assert!(!moved.exists());
+    assert!(changed.exists(), "A file that changed is not ours to move");
+    assert!(!folders.current.join("changed0001").exists());
+
+    // Once no download refers to the former folder, it goes with what a crash left there.
+    std::fs::write(folders.previous.join("leftover"), b"partial").unwrap();
+    state
+        .db
+        .write("test.remove", |db| {
+            db.execute(
+                "DELETE FROM youtube_downloads WHERE video_id='changed0001'",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert!(relocate::pass(&state, &folders).await.unwrap());
+    assert!(!folders.previous.exists());
+}
+
+#[tokio::test]
+async fn an_unmounted_media_disk_costs_no_download() {
+    let (_temp, state, _cookie) = fixture().await;
+    let path = seed(&state, "kept0000001", 20, 1).await;
+    let folders = Folders::of(&state.config);
+    let unmounted = state.config.media.join("unmounted");
+    std::fs::rename(&folders.current, &unmounted).unwrap();
+    limit(&state, 10).await;
+    assert!(
+        crate::online::downloads::source(&state, "kept0000001")
+            .await
+            .is_err()
+    );
+    crate::auto_delete::evaluate(&state).await.unwrap();
+    std::fs::rename(&unmounted, &folders.current).unwrap();
+    assert!(
+        crate::online::downloads::source(&state, "kept0000001")
+            .await
+            .is_ok()
+    );
+    crate::auto_delete::evaluate(&state).await.unwrap();
+    assert!(!path.exists(), "The limit applies again with the disk");
 }

@@ -350,7 +350,7 @@ async fn public_file_sharing_keeps_progress_private_and_retention_fenced() {
     let generation = thelxinoe_core::id();
     let directory = state
         .config
-        .cache
+        .media
         .join("youtube")
         .join(VIDEO)
         .join(&generation);

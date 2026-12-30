@@ -27,6 +27,29 @@ pub struct Root {
 pub async fn roots(db: &Database) -> Result<Vec<Root>> {
     storage::roots(db).await
 }
+/// The folder of the media mount where the server keeps downloaded YouTube videos.
+pub const DOWNLOADS: &str = "youtube";
+/// The folder of the media mount where the server keeps its temporary files.
+pub const WORK: &str = ".thelxinoe";
+/// Whether the server itself keeps this file or folder on the media mount, so no library
+/// has it: a temporary file, or a download in its folder of a video and a version. Other
+/// files in a folder named like the downloads one are someone's library.
+pub fn kept_by_server(path: &Path) -> bool {
+    let names: Vec<_> = path.iter().map(|name| name.to_string_lossy()).collect();
+    names.iter().any(|name| name == WORK)
+        || names.windows(3).any(|names| {
+            names[0] == DOWNLOADS
+                && names[1].len() == 11
+                && names[2].len() == 36
+                && names[2].bytes().enumerate().all(|(index, byte)| {
+                    if matches!(index, 8 | 13 | 18 | 23) {
+                        byte == b'-'
+                    } else {
+                        byte.is_ascii_hexdigit()
+                    }
+                })
+        })
+}
 pub fn approved_path(path: &Path, allowed: &Path) -> Result<PathBuf> {
     let root = allowed.canonicalize()?;
     let candidate = path.canonicalize()?;
@@ -154,7 +177,11 @@ where
         // keeps what it had. An unreadable library folder or an unknown location still fails
         // the scan.
         let mut unreadable = Vec::new();
-        for entry in walkdir::WalkDir::new(&walked).follow_links(false) {
+        let walk = walkdir::WalkDir::new(&walked)
+            .follow_links(false)
+            .into_iter()
+            .filter_entry(|entry| !kept_by_server(entry.path()));
+        for entry in walk {
             let entry = match entry {
                 Ok(entry) => entry,
                 Err(error) => match error.path().filter(|_| error.depth() > 0) {
