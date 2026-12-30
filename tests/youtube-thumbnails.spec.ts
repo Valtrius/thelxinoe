@@ -120,15 +120,16 @@ test('A thumbnail that keeps failing settles on the placeholder', async ({
   await page.goto('/');
   const card = page.locator('article[data-video-id="abcdefghijk"]');
   await expect(card).toBeVisible();
-  for (const [delay, count] of [
-    [2_000, 2],
-    [10_000, 3],
-    [30_000, 4],
-  ]) {
-    await expect.poll(() => requests.length).toBe(count - 1);
+  // The image leaves once its failure is handled, which also schedules the retry.
+  const failed = async (count: number) => {
+    await expect.poll(() => requests.length).toBe(count);
+    await expect(card.locator('img')).toHaveCount(0);
+  };
+  for (const [index, delay] of [2_000, 10_000, 30_000].entries()) {
+    await failed(index + 1);
     await page.clock.runFor(delay);
   }
-  await expect.poll(() => requests.length).toBe(4);
+  await failed(4);
   await page.clock.runFor(60_000);
   expect(requests).toHaveLength(4);
   await expect(card.locator('img')).toHaveCount(0);
