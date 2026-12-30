@@ -607,6 +607,43 @@ async fn a_lost_reply_is_settled_by_the_journal_and_never_submitted_twice() {
 }
 
 #[tokio::test]
+async fn a_finished_preflight_queues_its_activation_only_when_the_policy_allows_it() {
+    for (mode, stage, activated) in [
+        ("automatic", "ready", true),
+        ("automatic", "blocked", false),
+        ("notify", "ready", false),
+    ] {
+        let (_temp, state, _cookie) = fixture().await;
+        let (service, key, job) = submitted(&state).await;
+        allow_maintenance_now(&state).await;
+        state
+            .db
+            .write("test.policy_mode", move |db| {
+                db.execute("UPDATE service_update_policy SET policy=?1", [mode])?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        state.managers.docker.lock().unwrap().extend([
+            (format!("stack/{service}/preflight"), json!({})),
+            (
+                "stack/updates".into(),
+                json!({"items":[{"id":key,"stage":stage,"candidate":"repository@new","operation_active":false}]}),
+            ),
+        ]);
+        assert!(run_job(&state, &job).await.unwrap());
+        let queue = thelxinoe_jobs::Queue(state.db.clone());
+        queue.finish(&job, None).await.unwrap();
+        let next = queue.claim_services().await.unwrap();
+        assert_eq!(
+            next.map(|job| job.payload["action"].clone()),
+            activated.then(|| json!("activate")),
+            "{mode} {stage}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn an_automatic_attempt_says_why_its_service_is_not_idle() {
     let (_temp, state, _cookie) = fixture().await;
     owned(&state, "automatic").await;

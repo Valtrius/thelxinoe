@@ -11,7 +11,11 @@ pub async fn run(config: Config) -> Result<()> {
         "Validation requires the original credential key"
     );
     let state = AppState::open(config).await?;
-    crate::tools::validate_installed(&state).await?;
+    // The controller sets this for state whose copy already passed with this release:
+    // the server is down meanwhile, and rechecks its tools once it starts.
+    if std::env::var_os("THELXINOE_LIVE_VALIDATION").is_none() {
+        crate::tools::validate_installed(&state).await?;
+    }
     let schema =
         thelxinoe_database::verify_snapshot(&state.config.state.join("thelxinoe.sqlite3"))?;
     ensure!(
