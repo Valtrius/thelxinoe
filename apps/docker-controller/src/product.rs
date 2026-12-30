@@ -888,6 +888,7 @@ async fn replace(u: &mut Update) -> Result<()> {
         json!([{"Type":"bind","Source":u.source,"Target":"/var/lib/thelxinoe"}]),
     )?;
     spec["Labels"]["app.thelxinoe.validation"] = json!("true");
+    spec["Env"] = json!(["THELXINOE_LIVE_VALIDATION=1"]);
     worker(u, "live-validation", spec, STATE_CHECK_LIMIT)
         .await
         .map_err(failed_check("The release failed its database check"))?;
@@ -1807,6 +1808,7 @@ async fn take_over(u: &mut Update, d: &Deployment) -> Result<()> {
     let activated = async {
         let key = u.next_server.as_deref().ok_or_else(unavailable)?;
         updates::start(key).await?;
+        let mut probe = Probe::Idle;
         let mut steady = 0;
         for _ in 0..180 {
             let raw = engine(&format!("/containers/{key}/json")).await?;
@@ -1822,6 +1824,10 @@ async fn take_over(u: &mut Update, d: &Deployment) -> Result<()> {
                 if steady >= 30 {
                     return Ok(());
                 }
+            }
+            probe = probe.advance(key, &raw).await;
+            if matches!(probe, Probe::Healthy) {
+                return Ok(());
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
@@ -1848,6 +1854,67 @@ async fn take_over(u: &mut Update, d: &Deployment) -> Result<()> {
     }
     remove_retired(u).await;
     Ok(())
+}
+/// Docker first runs a health check a whole interval after the start. This runs the
+/// container's own check every second instead; Docker's verdict still counts.
+enum Probe {
+    Idle,
+    Running(String),
+    Healthy,
+    Unavailable,
+}
+impl Probe {
+    async fn advance(self, container: &str, raw: &Value) -> Self {
+        let next = match self {
+            Self::Idle => Self::launch(container, raw).await,
+            Self::Running(exec) => Self::outcome(exec).await,
+            settled => return settled,
+        };
+        // Docker's own health check still settles the start.
+        next.unwrap_or(Self::Unavailable)
+    }
+    async fn launch(container: &str, raw: &Value) -> Result<Self> {
+        let Some(command) = health_command(raw) else {
+            return Ok(Self::Unavailable);
+        };
+        let created = request(
+            Method::POST,
+            &format!("/containers/{container}/exec"),
+            Some(json!({ "Cmd": command })),
+        )
+        .await?;
+        let exec = created["Id"].as_str().ok_or_else(unavailable)?.to_owned();
+        request(
+            Method::POST,
+            &format!("/exec/{exec}/start"),
+            Some(json!({"Detach":true})),
+        )
+        .await?;
+        Ok(Self::Running(exec))
+    }
+    /// A check still running keeps its place, so slow ones never pile up.
+    async fn outcome(exec: String) -> Result<Self> {
+        let state = engine(&format!("/exec/{exec}/json")).await?;
+        Ok(if state["Running"] == true {
+            Self::Running(exec)
+        } else if state["ExitCode"] == 0 {
+            Self::Healthy
+        } else {
+            Self::Idle
+        })
+    }
+}
+fn health_command(raw: &Value) -> Option<Vec<&str>> {
+    let test: Vec<&str> = raw["Config"]["Healthcheck"]["Test"]
+        .as_array()?
+        .iter()
+        .map(Value::as_str)
+        .collect::<Option<_>>()?;
+    match test.split_first()? {
+        (&"CMD", command) if !command.is_empty() => Some(command.to_vec()),
+        (&"CMD-SHELL", [command]) => Some(vec!["/bin/sh", "-c", *command]),
+        _ => None,
+    }
 }
 /// The accepted descriptor is sufficient to recreate old images offline; retired
 /// Compose containers must not compete with the accepted service names.
@@ -2209,6 +2276,43 @@ async fn hand_back(u: &mut Update) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn a_successor_is_accepted_by_its_own_health_check_or_by_docker() {
+        // Docker reports "starting" until its first check, a whole interval after the start.
+        for (exits, docker) in [(json!([null, 1, 0]), "starting"), (Value::Null, "healthy")] {
+            let fixture = crate::test_support::Docker::new();
+            fixture
+                .scope(async {
+                    fixture.insert(
+                        "successor",
+                        json!({"Id":"successor","Name":"/successor","Exits":exits,
+                            "State":{"Running":false,"Health":{"Status":docker}},
+                            "Config":{"Healthcheck":{"Test":["CMD-SHELL","check"]}}}),
+                    );
+                    let mut update: Update = serde_json::from_value(json!({
+                        "id":"00000000-0000-0000-0000-000000000001","stage":"handoff",
+                        "error":null,"manifest":null,"envelope":null,
+                        "old":{"id":"deployment","generation":1,"version":"0.1.0",
+                            "server":{"Id":"original"},"controller":{},
+                            "network":"media","media_source":"/media","appdata_source":"/deployment"},
+                        "source":"/state","snapshot_ready":true,"recovery_tested":true,
+                        "activation_crossed":false,"next_server":"successor",
+                        "next_controller":null,"generation":2
+                    }))
+                    .unwrap();
+                    let deployment = update.old.clone();
+                    take_over(&mut update, &deployment).await.unwrap();
+                    assert!(matches!(update.stage, Stage::Committed));
+                    if exits.is_array() {
+                        let successor = fixture.container("successor");
+                        assert_eq!(successor["Exits"], json!([]));
+                        assert_eq!(successor["Checked"], json!(["/bin/sh", "-c", "check"]));
+                    }
+                })
+                .await;
+        }
+    }
+
     #[test]
     fn recovery_ownership_allows_its_handoff_but_rejects_later_deployments() {
         let mut update: Update = serde_json::from_value(json!({

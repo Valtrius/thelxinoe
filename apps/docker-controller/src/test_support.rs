@@ -321,6 +321,20 @@ impl DockerContext {
             }
             return Ok(json!({"Id":id}));
         }
+        // An exec shares its container's ID; `Exits` lists what each inspection reports.
+        if let Some((id, action)) = path
+            .strip_prefix("/exec/")
+            .and_then(|tail| tail.split_once('/'))
+        {
+            if action == "start" {
+                return Ok(Value::Null);
+            }
+            let exits = e.containers.get_mut(id).unwrap()["Exits"]
+                .as_array_mut()
+                .unwrap();
+            let exit = exits.remove(0);
+            return Ok(json!({"Running":exit.is_null(),"ExitCode":exit}));
+        }
         let tail = path
             .strip_prefix("/containers/")
             .expect("unexpected Docker route");
@@ -337,6 +351,14 @@ impl DockerContext {
         }
         if action == "json" {
             return Ok(e.containers[id].clone());
+        }
+        if action == "exec" {
+            let container = e.containers.get_mut(id).unwrap();
+            if container["Exits"].is_null() {
+                return Err(unavailable());
+            }
+            container["Checked"] = body.unwrap()["Cmd"].clone();
+            return Ok(json!({ "Id": id }));
         }
         if let Some(name) = action.strip_prefix("rename?name=") {
             if e.containers

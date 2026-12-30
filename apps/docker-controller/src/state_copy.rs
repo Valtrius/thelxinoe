@@ -5,11 +5,15 @@ use std::{
     io::{ErrorKind, Read, Write},
     os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Component, Path, PathBuf},
+    sync::{Mutex, mpsc},
     time::{Duration, Instant},
 };
 
 const MAX_BYTES: u64 = 20 * 1024 * 1024 * 1024;
 const MAX_FILES: u64 = 500_000;
+/// Hard disks acknowledge one flush at a time slowly, but group concurrent ones.
+/// Stays well below the copy worker's process limit.
+const FLUSHES: usize = 16;
 /// Restores stage beside the live tree, on its filesystem, then swap entries by rename.
 const WORKSPACE: &str = ".thelxinoe-restore";
 // Restore journal markers, each durable before the step that follows it.
@@ -502,24 +506,46 @@ fn sibling_link(path: &Path) -> anyhow::Result<PathBuf> {
     );
     Ok(target)
 }
+/// Every copied file and folder is durable once this returns.
 fn copy_entries(
     entries: &[PathBuf],
     destination: &Path,
     filter: &Filter,
     progress: &mut Progress,
 ) -> anyhow::Result<()> {
-    for entry in entries {
-        let name = entry
-            .file_name()
-            .ok_or_else(|| anyhow::anyhow!("Invalid appdata entry"))?;
-        copy(entry, &destination.join(name), filter, progress)?;
-    }
-    Ok(())
+    let (flush, written) = mpsc::sync_channel::<fs::File>(FLUSHES);
+    let written = Mutex::new(written);
+    let flusher = || {
+        let mut result = Ok(());
+        loop {
+            let next = written.lock().unwrap().recv();
+            let Ok(file) = next else {
+                return result;
+            };
+            result = result.and(file.sync_all());
+        }
+    };
+    std::thread::scope(|scope| {
+        let flushers: Vec<_> = (0..FLUSHES).map(|_| scope.spawn(flusher)).collect();
+        let copied = entries.iter().try_for_each(|entry| {
+            let name = entry
+                .file_name()
+                .ok_or_else(|| anyhow::anyhow!("Invalid appdata entry"))?;
+            copy(entry, &destination.join(name), filter, &flush, progress)
+        });
+        drop(flush);
+        let flushed = flushers
+            .into_iter()
+            .try_for_each(|flusher| flusher.join().unwrap());
+        copied?;
+        Ok(flushed?)
+    })
 }
 fn copy(
     source: &Path,
     destination: &Path,
     filter: &Filter,
+    flush: &mpsc::SyncSender<fs::File>,
     progress: &mut Progress,
 ) -> anyhow::Result<()> {
     let meta = fs::symlink_metadata(source)?;
@@ -531,7 +557,7 @@ fn copy(
         source
     };
     let meta = fs::symlink_metadata(source)?;
-    if meta.is_dir() {
+    let copied = if meta.is_dir() {
         fs::create_dir_all(destination)?;
         for entry in fs::read_dir(source)? {
             let entry = entry?;
@@ -540,27 +566,31 @@ fn copy(
                     &entry.path(),
                     &destination.join(entry.file_name()),
                     filter,
+                    flush,
                     progress,
                 )?;
             }
         }
+        fs::File::open(destination)?
     } else {
         anyhow::ensure!(
             meta.is_file() && meta.nlink() == 1,
             "Appdata changed during copy"
         );
-        copy_file(source, destination, progress)?;
-    }
+        copy_file(source, destination, progress)?
+    };
     std::os::unix::fs::chown(destination, Some(meta.uid()), Some(meta.gid()))?;
     fs::set_permissions(destination, fs::Permissions::from_mode(meta.mode() & 0o777))?;
-    if meta.is_dir() {
-        sync(destination)?;
-    }
+    flush.send(copied)?;
     progress.entry();
     Ok(())
 }
 /// Chunked so a single large database still shows progress.
-fn copy_file(source: &Path, destination: &Path, progress: &mut Progress) -> anyhow::Result<()> {
+fn copy_file(
+    source: &Path,
+    destination: &Path,
+    progress: &mut Progress,
+) -> anyhow::Result<fs::File> {
     let mut input = fs::File::open(source)?;
     let mut output = fs::OpenOptions::new()
         .write(true)
@@ -577,8 +607,7 @@ fn copy_file(source: &Path, destination: &Path, progress: &mut Progress) -> anyh
         output.write_all(&buffer[..read])?;
         progress.bytes(read);
     }
-    output.sync_all()?;
-    Ok(())
+    Ok(output)
 }
 
 #[cfg(test)]
@@ -666,9 +695,11 @@ mod tests {
             &mut quiet(),
         )
         .unwrap();
-        copy(
+        fs::create_dir(root.join("copy")).unwrap();
+        copy_tree(
             &source,
             &root.join("copy"),
+            false,
             &Filter::default(),
             &mut quiet(),
         )
@@ -696,6 +727,24 @@ mod tests {
             );
             fs::remove_file(source.join("invalid")).unwrap();
         }
+    }
+    #[test]
+    fn copies_keep_modes_and_stop_on_a_conflicting_entry() {
+        let directory = tempfile::tempdir().unwrap();
+        let (source, copy) = (directory.path().join("s"), directory.path().join("c"));
+        for index in 0..100 {
+            tree(&source, &[(&format!("{}/{index}", index % 7), "content")]);
+        }
+        fs::set_permissions(source.join("3/3"), fs::Permissions::from_mode(0o640)).unwrap();
+        fs::set_permissions(source.join("4"), fs::Permissions::from_mode(0o750)).unwrap();
+        fs::create_dir(&copy).unwrap();
+        let entries = children(&source, true).unwrap();
+        let filter = Filter::default();
+        copy_entries(&entries, &copy, &filter, &mut quiet()).unwrap();
+        assert_eq!(contents(&copy), contents(&source));
+        let mode = |path: &str| fs::metadata(copy.join(path)).unwrap().mode() & 0o777;
+        assert_eq!((mode("3/3"), mode("4")), (0o640, 0o750));
+        assert!(copy_entries(&entries, &copy, &filter, &mut quiet()).is_err());
     }
     #[test]
     fn source_folders_stay_inside_their_mount() {

@@ -173,20 +173,6 @@ export function source(lab, version) {
   );
   save(capabilityPath, capability);
   // Fault points exist only in disposable source copies, never production.
-  // Distinguish the live-state check from preflight copies, so a fault can be
-  // armed before the one-click flow without failing the wrong phase.
-  const controller = join(directory, 'apps/docker-controller/src/product.rs');
-  writeFileSync(
-    controller,
-    readFileSync(controller, 'utf8').replace(
-      '    let name = format!("thelxinoe-product-',
-      `    let mut spec = spec;
-    if label == "live-validation" {
-        spec["Env"] = json!(["THELXINOE_LAB_LIVE_VALIDATION=1"]);
-    }
-    let name = format!("thelxinoe-product-`,
-    ),
-  );
   const fault = (file, needle, replacement) => {
     const path = join(directory, file);
     const code = readFileSync(path, 'utf8').replace(/\r\n/g, '\n');
@@ -269,13 +255,13 @@ export function source(lab, version) {
       readFileSync(validation, 'utf8').replace(
         '    let report =',
         `
-    if std::env::var_os("THELXINOE_LAB_LIVE_VALIDATION").is_some() && state.config.state.join("hold-live-validation").exists() {
+    if std::env::var_os("THELXINOE_LIVE_VALIDATION").is_some() && state.config.state.join("hold-live-validation").exists() {
         std::fs::write(state.config.state.join("held-validation-entered"), b"held")?;
         while state.config.state.join("hold-live-validation").exists() {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
     }
-    if std::env::var_os("THELXINOE_LAB_LIVE_VALIDATION").is_some() && state.config.state.join("fail-live-validation").exists() {
+    if std::env::var_os("THELXINOE_LIVE_VALIDATION").is_some() && state.config.state.join("fail-live-validation").exists() {
         std::fs::write(state.config.state.join("failed-validation-mutated"), b"candidate wrote state")?;
         anyhow::bail!("Deliberate update lab validation failure");
     }

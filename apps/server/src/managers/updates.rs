@@ -260,6 +260,10 @@ pub(crate) async fn run_job(state: &AppState, job: &thelxinoe_jobs::Job) -> anyh
             .await?;
         anyhow::bail!("{}", error.2);
     }
+    if action == "preflight" {
+        // The minute scheduler retries what this could not queue.
+        let _ = activate_ready(state).await;
+    }
     Ok(true)
 }
 /// Why an attempt stopped before the controller settled it.
@@ -585,6 +589,39 @@ async fn schedule_updates(state: &AppState) -> Result<()> {
     Ok(())
 }
 
+/// Queues activation of every prepared update its policy lets install now.
+async fn activate_ready(state: &AppState) -> anyhow::Result<()> {
+    let server_policy = crate::product::configured_policy(state)
+        .await
+        .map_err(|e| anyhow::anyhow!("{}", e.2))?;
+    let raw = storage::run(&state.db).await?;
+    let backup = crate::backups::holds_updates(state).await.unwrap_or(true);
+    for (key, policy, start, end) in raw {
+        let inherited = policy.as_deref().is_none_or(|value| value == "inherit");
+        let mode = if inherited {
+            server_policy.policy.as_str()
+        } else {
+            policy.as_deref().unwrap_or(server_policy.policy.as_str())
+        };
+        if backup || mode != "automatic" {
+            continue;
+        }
+        let start = if inherited {
+            server_policy.window_start as u32
+        } else {
+            start.unwrap_or(server_policy.window_start as u32)
+        };
+        let end = if inherited {
+            server_policy.window_end as u32
+        } else {
+            end.unwrap_or(server_policy.window_end as u32)
+        };
+        if crate::timezones::in_server_window(state, start, end).await? {
+            let _ = queue_action(state, key, "activate".into(), None).await;
+        }
+    }
+    Ok(())
+}
 pub(crate) async fn run(state: AppState) -> anyhow::Result<()> {
     loop {
         // Failures remain visible in policy/update state; they never terminate the server.
@@ -592,35 +629,7 @@ pub(crate) async fn run(state: AppState) -> anyhow::Result<()> {
         // Registry discovery and maintenance have separate clocks. Retain the
         // discovery until the window opens without locking service controls.
         let _ = schedule_updates(&state).await;
-        let server_policy = crate::product::configured_policy(&state)
-            .await
-            .map_err(|e| anyhow::anyhow!("{}", e.2))?;
-        let raw = storage::run(&state.db).await?;
-        let backup = crate::backups::holds_updates(&state).await.unwrap_or(true);
-        for (key, policy, start, end) in raw {
-            let inherited = policy.as_deref().is_none_or(|value| value == "inherit");
-            let mode = if inherited {
-                server_policy.policy.as_str()
-            } else {
-                policy.as_deref().unwrap_or(server_policy.policy.as_str())
-            };
-            if backup || mode != "automatic" {
-                continue;
-            }
-            let start = if inherited {
-                server_policy.window_start as u32
-            } else {
-                start.unwrap_or(server_policy.window_start as u32)
-            };
-            let end = if inherited {
-                server_policy.window_end as u32
-            } else {
-                end.unwrap_or(server_policy.window_end as u32)
-            };
-            if crate::timezones::in_server_window(&state, start, end).await? {
-                let _ = queue_action(&state, key, "activate".into(), None).await;
-            }
-        }
+        activate_ready(&state).await?;
         tokio::time::sleep(std::time::Duration::from_secs(60)).await;
     }
 }
