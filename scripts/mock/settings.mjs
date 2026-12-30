@@ -720,7 +720,7 @@ export async function settingsApi(s, c) {
     return json({
       version: s.product.version,
       controller: true,
-      cache_free_bytes: 80 * 1024 ** 3,
+      media_free_bytes: 1.2 * 1024 ** 4,
     });
   if (path === '/admin/operations')
     return json({
@@ -735,6 +735,7 @@ export async function settingsApi(s, c) {
           free_bytes: 80 * 1024 ** 3,
           partial: false,
         },
+        media: { free_bytes: 1.2 * 1024 ** 4, total_bytes: 10.9 * 1024 ** 4 },
       },
       support: {
         items: [

@@ -3,6 +3,7 @@
   import { LoaderCircle } from '@lucide/svelte';
   import { api } from './api';
   import { pageData } from './page-data.svelte';
+  import { formatBytes } from './providers/utils';
   import Button from './ui/Button.svelte';
   import LoadingSpinner from './ui/LoadingSpinner.svelte';
   import SettingsCard from './ui/SettingsCard.svelte';
@@ -16,7 +17,11 @@
   } from './ui/styles';
   type Usage = { bytes: number; free_bytes: number; partial: boolean };
   type Dashboard = {
-    storage: { state: Usage; cache: Usage };
+    storage: {
+      state: Usage;
+      cache: Usage;
+      media: { free_bytes: number; total_bytes: number } | null;
+    };
     support: {
       items: {
         id: string;
@@ -69,7 +74,6 @@
     failure = '';
     await Promise.all([overview.refresh(), connected.refresh()]);
   }
-  const size = (n: number) => `${(n / 1024 ** 3).toFixed(2)} GB`;
   async function diagnostics() {
     try {
       const value = await api('/admin/diagnostics');
@@ -127,9 +131,17 @@
         {#each ['state', 'cache'] as key (key)}{@const usage =
             data.storage[key as 'state' | 'cache']}
           <div class={statTileClass}>
-            <strong>{size(usage.bytes)}{usage.partial ? ' +' : ''}</strong
-            ><small>{key} used · {size(usage.free_bytes)} free</small>
+            <strong
+              >{formatBytes(usage.bytes)}{usage.partial ? ' +' : ''}</strong
+            ><small>{key} used · {formatBytes(usage.free_bytes)} free</small>
           </div>{/each}
+        <div class={statTileClass}>
+          {#if data.storage.media}
+            <strong>{formatBytes(data.storage.media.free_bytes)}</strong><small
+              >media free · {formatBytes(data.storage.media.total_bytes)} total</small
+            >
+          {:else}<strong>—</strong><small>media unavailable</small>{/if}
+        </div>
       </div>
     </section>
     <section>

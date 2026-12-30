@@ -429,9 +429,9 @@ async fn admin_health(
         .unwrap_or(false);
     #[cfg(not(unix))]
     let controller = false;
-    let free = fs2::available_space(&state.config.cache).map_err(anyhow::Error::from)?;
+    let free = fs2::available_space(&state.config.media).ok();
     Ok(Json(
-        json!({"version":thelxinoe_core::VERSION,"database":"ok","controller":controller,"cache_free_bytes":free}),
+        json!({"version":thelxinoe_core::VERSION,"database":"ok","controller":controller,"media_free_bytes":free}),
     ))
 }
 pub async fn run_jobs(state: AppState) -> anyhow::Result<()> {
