@@ -51,7 +51,7 @@ pub mod validation;
 mod watching;
 mod work_queue;
 pub use jellyfin::discovery::run as run_discovery;
-pub use online::downloads::run as run_downloads;
+pub use online::downloads::{relocate::run as relocate_downloads, run as run_downloads};
 pub use online::run as run_online;
 pub async fn run_service_updates(state: AppState) -> anyhow::Result<()> {
     managers::run_updates(state).await
@@ -154,7 +154,7 @@ impl AppState {
             event_epoch: Arc::new(thelxinoe_core::id()),
             playback: Arc::new(playback),
             work: work_queue::WorkQueue::default(),
-            device_preparations: Arc::new(device_copies::Preparations::open(&config.cache)?),
+            device_preparations: Arc::new(device_copies::Preparations::open(&config)),
             tools,
             transcoding: Arc::new(tokio::sync::RwLock::new(transcoding)),
             subtitle_slots: Arc::new(tokio::sync::Semaphore::new(2)),

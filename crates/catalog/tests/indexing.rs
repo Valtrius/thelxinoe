@@ -755,3 +755,43 @@ async fn a_renamed_double_episode_keeps_each_media_item_at_its_number() -> Resul
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn a_library_over_the_whole_media_mount_leaves_out_what_the_server_keeps_there() -> Result<()>
+{
+    let temp = tempfile::tempdir()?;
+    let media = temp.path().join("media");
+    let version = "0bda8982-5584-4f00-9ef1-eb90d7d256c0";
+    for (folder, name) in [
+        (format!("youtube/-fM9OMQ1Chc/{version}"), "Download.wav"),
+        (".thelxinoe/device-copies".into(), "Copy.wav"),
+        ("youtube/A channel".into(), "Kept.wav"),
+    ] {
+        std::fs::create_dir_all(media.join(&folder))?;
+        std::fs::write(media.join(folder).join(name), wav(1))?;
+    }
+    let db = Database::open(temp.path().join("db"))?;
+    let path = media.to_string_lossy().to_string();
+    let stored = path.clone();
+    db.write("test.fixture", move |c| {
+        c.execute(
+            "INSERT INTO library_roots(id,name,kind,path) VALUES ('root','Music','music',?1)",
+            [stored],
+        )?;
+        Ok(())
+    })
+    .await?;
+    let root = Root {
+        id: "root".into(),
+        name: "Music".into(),
+        kind: "music".into(),
+        path,
+        last_scan: None,
+        scan_error: None,
+    };
+    let tool_root = tempfile::tempdir()?;
+    let tools = thelxinoe_tools::Runtime::new(tool_root.path().into());
+    tool_runtime::install(&tools, tool_root.path());
+    assert_eq!(scan(&db, root, tools.media()?).await?, 1);
+    Ok(())
+}

@@ -1,12 +1,10 @@
 use super::VideoUsage;
+use crate::online::downloads::Folders;
 use anyhow::{Context, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{
-    path::{Path, PathBuf},
-    time::UNIX_EPOCH,
-};
+use std::{path::Path, time::UNIX_EPOCH};
 use thelxinoe_core::{id, now};
 use thelxinoe_database::Database;
 
@@ -50,7 +48,7 @@ fn pinned(db: &Connection, video: &str) -> anyhow::Result<bool> {
     )?)
 }
 
-fn playing(db: &Connection, video: &str) -> anyhow::Result<bool> {
+pub(crate) fn playing(db: &Connection, video: &str) -> anyhow::Result<bool> {
     Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM playback_sessions WHERE youtube_video_id=?1 AND state IN ('ready','playing','paused') AND updated_at>?2)",params![video,now()-120],|r|r.get(0))?)
 }
 
@@ -156,7 +154,12 @@ fn refresh(db: &mut Connection) -> anyhow::Result<usize> {
     Ok(changed)
 }
 
-fn delete_file(root: &Path, d: &Download) -> anyhow::Result<()> {
+/// The folder a download's file is in.
+fn folder<'a>(folders: &'a Folders, d: &Download) -> &'a Path {
+    folders.holding(Path::new(d.path.as_deref().unwrap_or_default()))
+}
+
+fn delete_file(folders: &Folders, d: &Download) -> anyhow::Result<()> {
     ensure!(
         d.video.len() == 11
             && d.video
@@ -168,7 +171,7 @@ fn delete_file(root: &Path, d: &Download) -> anyhow::Result<()> {
         uuid::Uuid::parse_str(&d.generation).is_ok(),
         "Invalid download file version"
     );
-    let root = root
+    let root = folder(folders, d)
         .canonicalize()
         .context("Download storage is unavailable")?;
     let directory = root.join(&d.video).join(&d.generation);
@@ -216,7 +219,7 @@ fn delete_file(root: &Path, d: &Download) -> anyhow::Result<()> {
 
 fn execute(
     db: &mut Connection,
-    root: &Path,
+    folders: &Folders,
     c: Candidate,
     automatic: bool,
     reserve: i64,
@@ -228,6 +231,11 @@ fn execute(
     ensure!(
         d.generation == c.generation,
         "Download file version changed"
+    );
+    // An unmounted media disk says nothing about the file, so the deletion stays scheduled.
+    ensure!(
+        folder(folders, &d).is_dir(),
+        "Download storage is unavailable"
     );
     ensure!(
         !pinned(&tx, &c.video)? && !playing(&tx, &c.video)?,
@@ -255,7 +263,7 @@ fn execute(
     tx.commit()?;
     // The storage writer remains held across the durable intent, file deletion,
     // and result. Pins, policy changes, and new playback cannot interleave.
-    let result = delete_file(root, &d);
+    let result = delete_file(folders, &d);
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     if let Err(error) = result {
         tx.execute("UPDATE video_retention_candidates SET state='cancelled',error='File requires review' WHERE video_id=?1 AND state='pending'",[&c.video])?;
@@ -296,7 +304,7 @@ fn execute(
     Ok(true)
 }
 
-fn evict(db: &mut Connection, root: &Path, reserve: i64) -> anyhow::Result<usize> {
+fn evict(db: &mut Connection, folders: &Folders, reserve: i64) -> anyhow::Result<usize> {
     if usage(db)?.unpinned_bytes.saturating_add(reserve) <= policy(db)?.limit {
         return Ok(0);
     }
@@ -312,24 +320,29 @@ fn evict(db: &mut Connection, root: &Path, reserve: i64) -> anyhow::Result<usize
         let Some(d) = download(db, &video)? else {
             continue;
         };
+        if !folder(folders, &d).is_dir() {
+            continue;
+        }
         let key = insert_candidate(db, &d, "storage_limit", &d.generation, 0, &[])?;
         let c = candidate(db, &key)?.context("Scheduled deletion disappeared")?;
-        execute(db, root, c, true, reserve, None)?;
+        execute(db, folders, c, true, reserve, None)?;
         changed += 1;
     }
     Ok(changed)
 }
 
-pub(super) async fn evaluate(db: &Database, root: PathBuf) -> anyhow::Result<usize> {
+pub(super) async fn evaluate(db: &Database, folders: Folders) -> anyhow::Result<usize> {
     db.write("auto_delete.evaluate",move|db| {
         // A crashed destructive attempt requires review, not an automatic retry.
         let mut changed=db.execute("UPDATE video_retention_candidates SET state='blocked',error='Deletion interrupted; inspect the file before retrying' WHERE state='executing'",[])?;
         changed+=refresh(db)?;
         let keys=db.prepare("SELECT id FROM video_retention_candidates WHERE state='pending' AND reason='watched' AND due_at<=?1 ORDER BY due_at")?.query_map([now()],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
         for key in keys {
-            if let Some(c)=candidate(db,&key)? { execute(db,&root,c,true,0,None)?;changed+=1; }
+            let Some(c)=candidate(db,&key)? else {continue};
+            if download(db,&c.video)?.is_some_and(|d|!folder(&folders,&d).is_dir()) {continue;}
+            execute(db,&folders,c,true,0,None)?;changed+=1;
         }
-        changed+=evict(db,&root,0)?;
+        changed+=evict(db,&folders,0)?;
         Ok(changed)
     }).await
 }
@@ -349,7 +362,7 @@ pub(super) async fn current_usage(db: &Database) -> anyhow::Result<VideoUsage> {
 
 pub(super) async fn action(
     db: &Database,
-    root: PathBuf,
+    folders: Folders,
     key: String,
     action: String,
     actor: String,
@@ -367,7 +380,7 @@ pub(super) async fn action(
             tx.commit()?;
         } else {
             ensure!(action=="delete","Unsupported deletion action");
-            ensure!(execute(db,&root,c,false,0,Some(&actor))?,"The file changed or could not be deleted; review its history");
+            ensure!(execute(db,&folders,c,false,0,Some(&actor))?,"The file changed or could not be deleted; review its history");
         }
         Ok(true)
     }).await
@@ -417,7 +430,7 @@ fn budget_of(db: &Connection, video: &str) -> anyhow::Result<Option<i64>> {
 /// Nothing is evicted when playback keeps too much space for it to fit.
 pub(crate) fn make_room(
     db: &mut Connection,
-    root: &Path,
+    folders: &Folders,
     video: &str,
     size: i64,
 ) -> anyhow::Result<bool> {
@@ -427,13 +440,13 @@ pub(crate) fn make_room(
     if size > budget {
         return Ok(false);
     }
-    evict(db, root, size)?;
+    evict(db, folders, size)?;
     Ok(usage(db)?.unpinned_bytes.saturating_add(size) <= policy(db)?.limit)
 }
 
-pub(crate) fn remove_ready(db: &Connection, root: &Path, video: &str) -> anyhow::Result<()> {
+pub(crate) fn remove_ready(db: &Connection, folders: &Folders, video: &str) -> anyhow::Result<()> {
     if let Some(d) = download(db, video)? {
-        delete_file(root, &d)?;
+        delete_file(folders, &d)?;
     }
     Ok(())
 }

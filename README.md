@@ -33,7 +33,7 @@ Thelxinoe is in **alpha**: expect bugs, and an alpha may occasionally ask you to
    THELXINOE_LISTEN=0.0.0.0
    ```
 
-3. Create `server` and `cache` under the state root, the backup directory, and `movies`, `tv`, `music` and `downloads` under the media root. Grant the account read/write access; UID/GID settings do not change existing ownership. Keep state/backups outside media. For existing media services, keep their paths and prepare shared network access below.
+3. Create `server` and `cache` under the state root, the backup directory, and `movies`, `tv`, `music`, `downloads` and `youtube` (downloaded YouTube videos) under the media root. Grant the account read/write access; UID/GID settings do not change existing ownership. Keep state/backups outside media. For existing media services, keep their paths and prepare shared network access below.
 4. Run `docker compose up -d --wait`. Open `http://<server-IP>:8484` and create the administrator right away: the first account created on a new server is the administrator.
 
 To transcode video on an Intel GPU, give the server its render node and the node's group, `<RENDER_GID>` from `stat -c %g /dev/dri/renderD128`, in `compose.override.yaml` beside `compose.yaml`, run `docker compose up -d`, then turn on **Settings → Server → Hardware video transcoding**:

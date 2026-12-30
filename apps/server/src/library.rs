@@ -669,7 +669,11 @@ fn watch(id: &str, path: &str, activity: &Activity) -> Option<notify::Recommende
                     | notify::EventKind::Modify(_)
                     | notify::EventKind::Remove(_)
                     | notify::EventKind::Any
-            )
+            ) && (event.paths.is_empty()
+                || !event
+                    .paths
+                    .iter()
+                    .all(|path| thelxinoe_catalog::kept_by_server(path)))
         }) && let Ok(mut activity) = sink.lock()
         {
             let now = std::time::Instant::now();

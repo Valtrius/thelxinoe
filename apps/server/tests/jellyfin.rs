@@ -2230,7 +2230,7 @@ async fn downloaded_watchlist_video_plays_through_jellyfin_urls_and_stops() {
     let (temp, state, first_party) = fixture().await;
     let (movie, _) = local_library(temp.path(), &state).await;
     let video = "download001";
-    let root = state.config.cache.join("youtube");
+    let root = state.config.media.join("youtube");
     std::fs::create_dir_all(&root).unwrap();
     let path = root.join("download.mkv");
     std::fs::copy(movie, &path).unwrap();

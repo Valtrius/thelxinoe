@@ -1,10 +1,11 @@
 #[path = "storage/auto_delete.rs"]
 mod storage;
-pub(crate) use storage::{make_room, remove_ready};
+pub(crate) use storage::{make_room, playing, remove_ready};
 
 use crate::{
     AppState,
     error::{ApiError, Result},
+    online::downloads::Folders,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -30,7 +31,7 @@ pub(crate) async fn usage(db: &Database) -> anyhow::Result<VideoUsage> {
 }
 
 pub(crate) async fn evaluate(state: &AppState) -> anyhow::Result<()> {
-    let changed = storage::evaluate(&state.db, state.config.cache.join("youtube")).await?;
+    let changed = storage::evaluate(&state.db, Folders::of(&state.config)).await?;
     if changed > 0 {
         state.emit(None, "retention.changed", json!({})).await?;
         state
@@ -56,7 +57,7 @@ pub(crate) async fn budget(db: &Database, video: String) -> anyhow::Result<Optio
 pub(crate) async fn action(state: &AppState, key: &str, action: &str, actor: &str) -> Result<bool> {
     storage::action(
         &state.db,
-        state.config.cache.join("youtube"),
+        Folders::of(&state.config),
         key.to_owned(),
         action.to_owned(),
         actor.to_owned(),
