@@ -1,8 +1,24 @@
 use anyhow::Result;
 use thelxinoe_server::{AppState, config::Config, router, run_jobs};
 
+fn main() -> Result<()> {
+    return_freed_memory();
+    serve()
+}
+
+/// glibc raises its mmap threshold to the largest block freed so far, after which each
+/// thread's arena keeps the image and hashing buffers it frees. Setting the threshold, here
+/// to its initial value, stops that: large buffers go back to the system at once.
+fn return_freed_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: mallopt only changes allocator settings, and no other thread runs yet.
+    unsafe {
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 128 * 1024);
+    }
+}
+
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn serve() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()

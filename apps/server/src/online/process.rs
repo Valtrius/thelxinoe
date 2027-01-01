@@ -64,6 +64,12 @@ pub(super) fn spawn_isolated(
             }
         }
         cmd.env("LANG", "C.UTF-8");
+        // Deno solves YouTube's challenges in about 24 MB of heap, and without a limit V8
+        // lets it grow past 200 MB before collecting.
+        cmd.env(
+            "DENO_V8_FLAGS",
+            "--max-old-space-size=64,--max-semi-space-size=2",
+        );
         configure(cmd);
     });
     command.wrap(KillOnDrop);
