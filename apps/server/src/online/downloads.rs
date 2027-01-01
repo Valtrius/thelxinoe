@@ -481,6 +481,20 @@ fn chapters(listed: &[u8]) -> Value {
         .collect()
 }
 
+/// Drops a download's files from the page cache, where they would push out other services'
+/// memory. Written pages are dropped and the rest start being written, for the next call.
+#[cfg(target_os = "linux")]
+fn release_cache(files: &[PathBuf]) {
+    for file in files {
+        // yt-dlp renames and removes its files as it goes.
+        if let Ok(file) = std::fs::File::open(file) {
+            let _ = rustix::fs::fadvise(&file, 0, None, rustix::fs::Advice::DontNeed);
+        }
+    }
+}
+#[cfg(not(target_os = "linux"))]
+fn release_cache(_: &[PathBuf]) {}
+
 /// Runs yt-dlp once, publishing its progress.
 async fn fetch(
     state: &AppState,
@@ -515,6 +529,8 @@ async fn fetch(
     let mut turn: Option<Turn> = None;
     // The download's files, with their sizes and change times, as last seen.
     let mut files = Vec::new();
+    // A busy disk can hold a release up, and the next waits for it.
+    let mut release: Option<tokio::task::JoinHandle<()>> = None;
     let output = loop {
         tokio::select! {
             result=&mut execution => break result.map_err(Failure::Tool)?,
@@ -550,6 +566,10 @@ async fn fetch(
                     if metadata.is_dir() {continue;}
                     if !metadata.is_file() {return Err(anyhow::anyhow!("Unexpected download output").into());}
                     seen.push((entry.file_name(),metadata.len(),metadata.modified().ok()));
+                }
+                if release.as_ref().is_none_or(|release| release.is_finished()) {
+                    let paths=seen.iter().map(|(name,..)|directory.join(name)).collect::<Vec<_>>();
+                    release=Some(tokio::task::spawn_blocking(move||release_cache(&paths)));
                 }
                 seen.sort();
                 if seen!=files {files=seen;activity.record();}
